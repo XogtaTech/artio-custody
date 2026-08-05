@@ -1,0 +1,42 @@
+// Command schemagen emits the database DDL.
+//
+// The partition bounds must agree with the shard routing in core/index, so the
+// schema is generated rather than maintained by hand. Regenerate after any
+// change to the partition count:
+//
+//	go run ./core/cmd/schemagen -partitions 64 > deploy/postgres/schema.sql
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+
+	"pci.internal/tokenization/core/pg"
+)
+
+func main() {
+	var (
+		partitions = flag.Int("partitions", pg.DefaultPartitions,
+			"number of range partitions; must match the tokenize service's shard count")
+		suffix = flag.String("suffix", "",
+			"table name suffix, e.g. _v2 for a rotation generation (section 10.1)")
+		indexTablespace = flag.String("index-tablespace", "",
+			"tablespace for pan_index partitions")
+		vaultTablespace = flag.String("vault-tablespace", "",
+			"tablespace for vault partitions")
+	)
+	flag.Parse()
+
+	if *partitions < 1 {
+		fmt.Fprintln(os.Stderr, "schemagen: -partitions must be at least 1")
+		os.Exit(2)
+	}
+
+	fmt.Print(pg.Schema(pg.Config{
+		Partitions:      *partitions,
+		Suffix:          *suffix,
+		IndexTablespace: *indexTablespace,
+		VaultTablespace: *vaultTablespace,
+	}))
+}

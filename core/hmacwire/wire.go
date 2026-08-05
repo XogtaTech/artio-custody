@@ -1,0 +1,250 @@
+// Package hmacwire is the protocol between the ETL engine and the HMAC service.
+//
+// Section 4 of the design isolates the key from the parsers:
+//
+//	The process holding k_index should not be the process parsing untrusted
+//	binary input. Parquet and Avro decoders are a productive memory-safety
+//	attack surface; a parser bug in a process holding the key is a key
+//	compromise.
+//
+// That argument applies to this protocol too. A hand-rolled variable-length
+// wire format in the key-holding process would reintroduce exactly the class of
+// bug the split exists to remove — length prefixes, offset arithmetic, and a
+// decoder loop reading attacker-influenced sizes.
+//
+// So the frame carries no variable-length structure at all. PANs travel in
+// fixed 20-byte slots, the count is bounded before a single byte of the body is
+// read, and the body is a flat array with no internal offsets. The decoder is a
+// bounds check and a slice.
+//
+// # Framing
+//
+//	request   magic 'HMQ1' | count uint32 | count × 20-byte slots
+//	slot      length uint8 (12..19) | 19 bytes of ASCII digits
+//	response  magic 'HMR1' | status uint32 | count uint32 | count × 12 bytes
+//
+// All integers are little-endian. Batched, because per-row IPC at these rates
+// would cost more than the HMAC itself — section 4 notes that batched IPC at
+// these rates is negligible.
+package hmacwire
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+
+	"pci.internal/tokenization/core/index"
+	"pci.internal/tokenization/core/pan"
+)
+
+const (
+	// SlotLen is the fixed width of one PAN on the wire.
+	//
+	// Fixed rather than length-prefixed so the key-holding process never
+	// computes an offset from a value the caller controls. It also means the
+	// frame size is a function of the count alone, which is checked before the
+	// body is read.
+	SlotLen = 1 + pan.MaxLen
+
+	// MaxBatch bounds a single request. At 65536 the request body is 1.3 MB
+	// and the response 786 KB, which keeps a malformed or hostile count from
+	// turning into an allocation.
+	MaxBatch = 65536
+
+	requestHeaderLen  = 8
+	responseHeaderLen = 12
+)
+
+var (
+	requestMagic  = [4]byte{'H', 'M', 'Q', '1'}
+	responseMagic = [4]byte{'H', 'M', 'R', '1'}
+)
+
+// Status codes. The service reports failures as a status rather than closing
+// the connection, so the caller can distinguish a bad batch from a dead socket.
+const (
+	StatusOK uint32 = iota
+	StatusBadRequest
+	StatusInvalidPAN
+	StatusInternal
+)
+
+var (
+	ErrBadMagic  = errors.New("hmacwire: bad frame magic")
+	ErrTooLarge  = errors.New("hmacwire: batch exceeds MaxBatch")
+	ErrBadSlot   = errors.New("hmacwire: malformed PAN slot")
+	ErrShortRead = errors.New("hmacwire: truncated frame")
+)
+
+// StatusError is returned by the client when the service reports a failure.
+type StatusError struct{ Status uint32 }
+
+func (e StatusError) Error() string {
+	switch e.Status {
+	case StatusBadRequest:
+		return "hmacwire: service rejected the request frame"
+	case StatusInvalidPAN:
+		return "hmacwire: batch contained a malformed PAN"
+	case StatusInternal:
+		return "hmacwire: service reported an internal error"
+	default:
+		return fmt.Sprintf("hmacwire: service returned status %d", e.Status)
+	}
+}
+
+// EncodeRequest writes a batch of PANs into buf, growing it as needed, and
+// returns the frame.
+//
+// PANs are validated here, on the ETL side, so that the key-holding process
+// receives digits it can trust. It revalidates anyway — see DecodeRequest —
+// because a service that trusts its caller's validation is only as isolated as
+// its caller.
+func EncodeRequest(buf []byte, pans [][]byte) ([]byte, error) {
+	if len(pans) > MaxBatch {
+		return nil, fmt.Errorf("%w: %d PANs, limit %d", ErrTooLarge, len(pans), MaxBatch)
+	}
+
+	need := requestHeaderLen + len(pans)*SlotLen
+	if cap(buf) < need {
+		buf = make([]byte, need)
+	}
+	buf = buf[:need]
+	clear(buf)
+
+	copy(buf[0:4], requestMagic[:])
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(len(pans)))
+
+	off := requestHeaderLen
+	for i, p := range pans {
+		if err := pan.ValidateFormat(p); err != nil {
+			return nil, fmt.Errorf("hmacwire: PAN %d: %w", i, err)
+		}
+		buf[off] = byte(len(p))
+		copy(buf[off+1:off+SlotLen], p)
+		off += SlotLen
+	}
+	return buf, nil
+}
+
+// DecodeRequest parses a request frame and returns the PAN slices, which alias
+// frame.
+//
+// The returned slices point into the caller's buffer so that no PAN is copied
+// onto the heap on the way in. The caller must zero frame once the batch is
+// hashed; the service does exactly that.
+func DecodeRequest(frame []byte, into [][]byte) ([][]byte, error) {
+	if len(frame) < requestHeaderLen {
+		return nil, ErrShortRead
+	}
+	for i := range requestMagic {
+		if frame[i] != requestMagic[i] {
+			return nil, ErrBadMagic
+		}
+	}
+
+	count := int(binary.LittleEndian.Uint32(frame[4:8]))
+	if count > MaxBatch {
+		return nil, fmt.Errorf("%w: %d", ErrTooLarge, count)
+	}
+	if len(frame) != requestHeaderLen+count*SlotLen {
+		return nil, fmt.Errorf("%w: %d bytes for %d slots", ErrShortRead, len(frame), count)
+	}
+
+	out := into[:0]
+	for i := 0; i < count; i++ {
+		off := requestHeaderLen + i*SlotLen
+		n := int(frame[off])
+
+		// Revalidated here rather than trusted from the encoder. This process
+		// holds k_index; it does not get to assume its peer is well-behaved.
+		if n < pan.MinLen || n > pan.MaxLen {
+			return nil, fmt.Errorf("%w: slot %d declares %d digits", ErrBadSlot, i, n)
+		}
+		p := frame[off+1 : off+1+n]
+		if err := pan.ValidateFormat(p); err != nil {
+			return nil, fmt.Errorf("%w: slot %d: %v", ErrBadSlot, i, err)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// RequestSize returns the frame size for a given count, so a reader can size
+// its buffer from the header alone.
+func RequestSize(count int) int { return requestHeaderLen + count*SlotLen }
+
+// RequestCount reads the count from a request header.
+func RequestCount(header []byte) (int, error) {
+	if len(header) < requestHeaderLen {
+		return 0, ErrShortRead
+	}
+	for i := range requestMagic {
+		if header[i] != requestMagic[i] {
+			return 0, ErrBadMagic
+		}
+	}
+	count := int(binary.LittleEndian.Uint32(header[4:8]))
+	if count > MaxBatch {
+		return 0, fmt.Errorf("%w: %d", ErrTooLarge, count)
+	}
+	return count, nil
+}
+
+// EncodeResponse writes a response frame into buf.
+func EncodeResponse(buf []byte, status uint32, keys []index.Key) []byte {
+	need := responseHeaderLen + len(keys)*index.Len
+	if cap(buf) < need {
+		buf = make([]byte, need)
+	}
+	buf = buf[:need]
+
+	copy(buf[0:4], responseMagic[:])
+	binary.LittleEndian.PutUint32(buf[4:8], status)
+	binary.LittleEndian.PutUint32(buf[8:12], uint32(len(keys)))
+	for i, k := range keys {
+		copy(buf[responseHeaderLen+i*index.Len:], k[:])
+	}
+	return buf
+}
+
+// ResponseHeaderLen is exported so a reader can read the header before sizing
+// the body.
+const ResponseHeaderLen = responseHeaderLen
+
+// DecodeResponseHeader returns the status and count.
+func DecodeResponseHeader(header []byte) (status uint32, count int, err error) {
+	if len(header) < responseHeaderLen {
+		return 0, 0, ErrShortRead
+	}
+	for i := range responseMagic {
+		if header[i] != responseMagic[i] {
+			return 0, 0, ErrBadMagic
+		}
+	}
+	status = binary.LittleEndian.Uint32(header[4:8])
+	count = int(binary.LittleEndian.Uint32(header[8:12]))
+	if count > MaxBatch {
+		return 0, 0, fmt.Errorf("%w: %d", ErrTooLarge, count)
+	}
+	return status, count, nil
+}
+
+// DecodeKeys fills dst from a response body.
+func DecodeKeys(dst []index.Key, body []byte) error {
+	if len(body) != len(dst)*index.Len {
+		return fmt.Errorf("%w: %d bytes for %d keys", ErrShortRead, len(body), len(dst))
+	}
+	for i := range dst {
+		copy(dst[i][:], body[i*index.Len:])
+	}
+	return nil
+}
+
+// WriteFrame writes a complete frame.
+func WriteFrame(w io.Writer, frame []byte) error {
+	if _, err := w.Write(frame); err != nil {
+		return fmt.Errorf("hmacwire: write frame: %w", err)
+	}
+	return nil
+}

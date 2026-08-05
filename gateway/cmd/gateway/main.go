@@ -1,0 +1,281 @@
+// Command gateway runs the single network entry point.
+//
+// Unlike hmacsvc and vaultsvc, this process applies no memory hygiene and
+// fetches no keys — because it holds none. Section 13 is explicit twice over
+// that the gateway holds no key material, and the startup sequence here is
+// short precisely because there is nothing sensitive to protect: TLS, a
+// principal table, two upstream addresses.
+//
+// If this file ever grows a key fetch, the architecture has been broken. A
+// service handling both directions needs k_index and the DEK, and a single
+// compromise then yields the mappings and vault decryption together.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"pci.internal/tokenization/gateway"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("gateway failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	var (
+		addr = flag.String("addr", ":8443", "listen address")
+
+		certFile = flag.String("tls-cert", "", "server certificate")
+		keyFile  = flag.String("tls-key", "", "server private key")
+		clientCA = flag.String("client-ca", "",
+			"CA bundle for mTLS; when set, a client certificate is required")
+
+		tokenizeUpstream = flag.String("tokenize-upstream", "http://127.0.0.1:8081",
+			"tokenize service base URL")
+		vaultUpstream = flag.String("vault-upstream", "http://127.0.0.1:8443",
+			"vault service base URL")
+
+		principalsFile = flag.String("principals", "", "JSON file mapping credential to principal")
+		upstreamCreds  = flag.String("upstream-credentials", "",
+			"JSON file with the gateway's own credentials for each upstream")
+
+		tokenizeFloor = flag.Duration("tokenize-floor", 100*time.Millisecond,
+			"fixed-floor response time for the creating endpoint (design section 6)")
+		upstreamTimeout = flag.Duration("upstream-timeout", 30*time.Second,
+			"timeout for a call to a backend")
+
+		devAllowPlaintext = flag.Bool("dev-allow-plaintext", false,
+			"serve without TLS — development only, never in production")
+		logLevel = flag.String("log-level", "info", "debug, info, warn or error")
+	)
+	flag.Parse()
+
+	log := newLogger(*logLevel)
+	slog.SetDefault(log)
+
+	if *tokenizeFloor <= 0 && !*devAllowPlaintext {
+		// Residual risk 3 is mitigated by this and nothing else on the
+		// creating endpoint.
+		return errors.New("refusing to start: -tokenize-floor is zero, " +
+			"which removes the timing-oracle mitigation on /tokenize (residual risk 3)")
+	}
+
+	auth, err := loadPrincipals(*principalsFile)
+	if err != nil {
+		return err
+	}
+	tokenizeCred, vaultCred, err := loadUpstreamCredentials(*upstreamCreds)
+	if err != nil {
+		return err
+	}
+
+	gw, err := gateway.New(gateway.Config{
+		TokenizeUpstream:   *tokenizeUpstream,
+		VaultUpstream:      *vaultUpstream,
+		TokenizeCredential: tokenizeCred,
+		VaultCredential:    vaultCred,
+		TokenizeFloor:      *tokenizeFloor,
+		UpstreamTimeout:    *upstreamTimeout,
+		Logger:             log,
+	}, auth, gateway.NewSlogAuditor(log))
+	if err != nil {
+		return err
+	}
+
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           gw.Routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		// Generous, because the fixed floor deliberately holds a response
+		// before releasing it.
+		WriteTimeout: 120 * time.Second,
+		IdleTimeout:  60 * time.Second,
+		ErrorLog:     slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+
+	serveTLS := *certFile != "" && *keyFile != ""
+	if !serveTLS && !*devAllowPlaintext {
+		return errors.New("refusing to start without TLS: pass -tls-cert and -tls-key, " +
+			"or -dev-allow-plaintext for local development only")
+	}
+	if serveTLS {
+		tlsCfg, err := buildTLS(*clientCA)
+		if err != nil {
+			return err
+		}
+		srv.TLSConfig = tlsCfg
+	}
+
+	// Rate-limit buckets accumulate one entry per principal that has ever
+	// called. Eviction keeps that bounded without a background timer per
+	// principal.
+	stopEvict := make(chan struct{})
+	go func() {
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				if n := gw.EvictIdleLimiters(time.Hour); n > 0 {
+					log.Debug("evicted idle rate limiters", "count", n)
+				}
+			case <-stopEvict:
+				return
+			}
+		}
+	}()
+	defer close(stopEvict)
+
+	log.Info("gateway listening",
+		"addr", *addr,
+		"tls", serveTLS,
+		"mtls", *clientCA != "",
+		"tokenize_floor", *tokenizeFloor,
+		"tokenize_upstream", *tokenizeUpstream,
+		"vault_upstream", *vaultUpstream)
+	if !serveTLS {
+		log.Warn("serving without TLS — development only; " +
+			"this is the single entry point to the CDE")
+	}
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+
+	errCh := make(chan error, 1)
+	go func() {
+		var err error
+		if serveTLS {
+			err = srv.ListenAndServeTLS(*certFile, *keyFile)
+		} else {
+			err = srv.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case sig := <-stop:
+		log.Info("shutting down", "signal", sig.String())
+	case err := <-errCh:
+		return err
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
+}
+
+// buildTLS configures TLS 1.2 as a floor, with optional client certificates.
+func buildTLS(clientCA string) (*tls.Config, error) {
+	cfg := &tls.Config{
+		// PCI DSS requires TLS 1.2 or better; 1.3 is preferred and is what
+		// modern clients will negotiate.
+		MinVersion: tls.VersionTLS12,
+	}
+	if clientCA == "" {
+		return cfg, nil
+	}
+
+	pem, err := os.ReadFile(clientCA)
+	if err != nil {
+		return nil, fmt.Errorf("reading client CA: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("client CA %s contains no usable certificates", clientCA)
+	}
+	cfg.ClientCAs = pool
+	cfg.ClientAuth = tls.RequireAndVerifyClientCert
+	return cfg, nil
+}
+
+func loadPrincipals(path string) (gateway.Authenticator, error) {
+	if path == "" {
+		return nil, errors.New("no principals configured: pass -principals")
+	}
+	table, err := readJSONFile[map[string]gateway.Principal](path)
+	if err != nil {
+		return nil, err
+	}
+	return gateway.NewStaticAuthenticator(table)
+}
+
+type upstreamCredentials struct {
+	Tokenize string `json:"tokenize"`
+	Vault    string `json:"vault"`
+}
+
+func loadUpstreamCredentials(path string) (string, string, error) {
+	if path == "" {
+		return "", "", errors.New("no upstream credentials configured: pass -upstream-credentials")
+	}
+	creds, err := readJSONFile[upstreamCredentials](path)
+	if err != nil {
+		return "", "", err
+	}
+	if creds.Tokenize == "" || creds.Vault == "" {
+		return "", "", errors.New("upstream credentials must include both tokenize and vault")
+	}
+	return creds.Tokenize, creds.Vault, nil
+}
+
+// readJSONFile reads a credential-bearing file, refusing loose permissions.
+//
+// A credential on a command line is visible in the process table to anything on
+// the host; a credential in a world-readable file is barely better.
+func readJSONFile[T any](path string) (T, error) {
+	var zero T
+
+	fi, err := os.Stat(path)
+	if err != nil {
+		return zero, fmt.Errorf("reading %s: %w", path, err)
+	}
+	if mode := fi.Mode().Perm(); mode&0o077 != 0 {
+		return zero, fmt.Errorf("%s is mode %#o; it holds credentials and must not be "+
+			"group or world readable", path, mode)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return zero, fmt.Errorf("reading %s: %w", path, err)
+	}
+	defer clear(raw)
+
+	var out T
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return zero, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	return out, nil
+}
+
+func newLogger(level string) *slog.Logger {
+	var l slog.Level
+	switch level {
+	case "debug":
+		l = slog.LevelDebug
+	case "warn":
+		l = slog.LevelWarn
+	case "error":
+		l = slog.LevelError
+	default:
+		l = slog.LevelInfo
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
+}

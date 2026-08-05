@@ -1,0 +1,404 @@
+// Package gateway is the single network entry point to the CDE.
+//
+// Section 13:
+//
+//	A single network entry point is what makes segmentation provable rather
+//	than merely asserted, and it puts every oracle control — per-caller limits,
+//	fixed-floor padding on /tokenize, dual approval for bulk detokenize — in
+//	one enforceable place.
+//
+// # It holds no key material
+//
+// The design is emphatic, in bold, twice. This process has neither k_index nor
+// the DEK, and it must not acquire either:
+//
+//	One entry point must not become one service. A service handling both
+//	directions needs k_index *and* the DEK, so a single compromise yields the
+//	mappings and vault decryption together. Consolidate at the network layer;
+//	keep separation at the service layer. The gateway holds no keys.
+//
+// This module does not import core/keys, core/index, core/gcmsiv or
+// core/hygiene, and TestGatewayHoldsNoKeyMaterial walks the import graph to
+// prove it stays that way. A gateway that gained a key would be the single
+// compromise the whole architecture is arranged to prevent.
+//
+// # It is not the only ingress
+//
+// Section 13 is careful about this and so is the deployment: the workload is
+// predominantly file-based, and files do not arrive through an API gateway.
+// The input file landing zone is a second, equally real path into the CDE, and
+// it needs the same treatment — authenticated drop, restricted source, audited.
+// Closing everything except this gateway either breaks the file path or turns
+// it into an undocumented second ingress, which is precisely what a
+// segmentation test is built to find.
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"time"
+)
+
+// MaxRequestBytes bounds a request body.
+const MaxRequestBytes = 8 << 20
+
+// Config parameterises the gateway.
+type Config struct {
+	// TokenizeUpstream is the tokenize service's base URL. It holds k_index.
+	TokenizeUpstream string
+
+	// VaultUpstream is the vault service's base URL. It holds the DEK.
+	VaultUpstream string
+
+	// TokenizeCredential and VaultCredential authenticate the gateway to each
+	// upstream. These are credentials, not key material — they authorise a
+	// call, they do not decrypt anything.
+	TokenizeCredential string
+	VaultCredential    string
+
+	// TokenizeFloor is the fixed-floor response time for the creating
+	// endpoint. Section 6 gives around 100 ms. Zero disables padding, which is
+	// only correct in tests.
+	TokenizeFloor time.Duration
+
+	// UpstreamTimeout bounds a call to a backend.
+	UpstreamTimeout time.Duration
+
+	Logger *slog.Logger
+}
+
+func (c *Config) setDefaults() error {
+	if c.TokenizeUpstream == "" || c.VaultUpstream == "" {
+		return errors.New("gateway: both upstreams must be configured")
+	}
+	if c.UpstreamTimeout <= 0 {
+		c.UpstreamTimeout = 30 * time.Second
+	}
+	if c.Logger == nil {
+		c.Logger = slog.Default()
+	}
+	return nil
+}
+
+// Gateway routes authenticated requests to the two backends.
+type Gateway struct {
+	cfg   Config
+	auth  Authenticator
+	rate  *rateLimiter
+	http  *http.Client
+	log   *slog.Logger
+	audit Auditor
+}
+
+// AuditEvent is one request. It never carries a PAN.
+//
+// Section 13 puts audit at the gateway because this is the one place every API
+// caller passes through. Row counts are recorded because section 7 needs them:
+// a 10M-row job and a 100-row job are different problems, and the audit is
+// where that difference becomes visible.
+type AuditEvent struct {
+	Time       time.Time
+	Principal  string
+	Capability Capability
+	Path       string
+	Rows       int
+	Status     int
+	Duration   time.Duration
+	Remote     string
+	Err        string
+}
+
+// Auditor records requests.
+type Auditor interface {
+	Record(ctx context.Context, ev AuditEvent)
+}
+
+type slogAuditor struct{ log *slog.Logger }
+
+// NewSlogAuditor returns an Auditor backed by a structured logger.
+func NewSlogAuditor(log *slog.Logger) Auditor { return slogAuditor{log: log} }
+
+func (a slogAuditor) Record(ctx context.Context, ev AuditEvent) {
+	level := slog.LevelInfo
+	if ev.Status >= 400 {
+		level = slog.LevelWarn
+	}
+	a.log.LogAttrs(ctx, level, "api request",
+		slog.String("principal", ev.Principal),
+		slog.String("capability", string(ev.Capability)),
+		slog.String("path", ev.Path),
+		slog.Int("rows", ev.Rows),
+		slog.Int("status", ev.Status),
+		slog.Duration("duration", ev.Duration),
+		slog.String("remote", ev.Remote),
+		slog.String("error", ev.Err))
+}
+
+// New builds a Gateway.
+func New(cfg Config, auth Authenticator, audit Auditor) (*Gateway, error) {
+	if err := cfg.setDefaults(); err != nil {
+		return nil, err
+	}
+	if auth == nil {
+		return nil, errors.New("gateway: an authenticator is required")
+	}
+	if audit == nil {
+		audit = NewSlogAuditor(cfg.Logger)
+	}
+	return &Gateway{
+		cfg:   cfg,
+		auth:  auth,
+		rate:  newRateLimiter(),
+		http:  &http.Client{Timeout: cfg.UpstreamTimeout},
+		log:   cfg.Logger,
+		audit: audit,
+	}, nil
+}
+
+// Routes returns the mux with the timing floor applied where it belongs.
+func (g *Gateway) Routes() *http.ServeMux {
+	mux := http.NewServeMux()
+
+	// /lookup is not padded. It cannot create, so there is no
+	// create-versus-resolve gap to hide; section 6 gives it full speed
+	// deliberately.
+	mux.Handle("POST /v1/lookup", http.HandlerFunc(g.handleLookup))
+
+	// /tokenize is. This is the oracle in residual risk 3, and the floor is
+	// the mitigation.
+	mux.Handle("POST /v1/tokenize",
+		FixedFloor(g.cfg.TokenizeFloor, g.log, http.HandlerFunc(g.handleTokenize)))
+
+	mux.Handle("POST /v1/detokenize", http.HandlerFunc(g.handleDetokenize))
+	mux.Handle("POST /v1/attributes", http.HandlerFunc(g.handleAttributes))
+	mux.HandleFunc("GET /health", g.handleHealth)
+	return mux
+}
+
+type panRequest struct {
+	PANs []string `json:"pans"`
+}
+
+type tokenRequest struct {
+	Tokens []string `json:"tokens"`
+}
+
+type attributesRequest struct {
+	Tokens     []string `json:"tokens"`
+	IncludeBIN bool     `json:"include_bin"`
+	BINLength  int      `json:"bin_length"`
+}
+
+func (g *Gateway) handleLookup(w http.ResponseWriter, r *http.Request) {
+	g.proxyPANs(w, r, CapLookup, g.cfg.TokenizeUpstream+"/v1/lookup", g.cfg.TokenizeCredential)
+}
+
+func (g *Gateway) handleTokenize(w http.ResponseWriter, r *http.Request) {
+	g.proxyPANs(w, r, CapTokenize, g.cfg.TokenizeUpstream+"/v1/tokenize", g.cfg.TokenizeCredential)
+}
+
+// proxyPANs handles the two PAN-bearing inbound routes.
+func (g *Gateway) proxyPANs(w http.ResponseWriter, r *http.Request, cap Capability, upstream, credential string) {
+	start := time.Now()
+
+	principal, body, ok := g.authenticate(w, r, start, cap)
+	if !ok {
+		return
+	}
+
+	var req panRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		// The body holds PANs. Neither the response nor the log may echo it.
+		g.finish(r, start, principal, cap, http.StatusBadRequest, 0, "malformed body")
+		g.fail(w, http.StatusBadRequest, "malformed request body")
+		return
+	}
+	rows := len(req.PANs)
+
+	if err := principal.Authorize(cap, rows); err != nil {
+		g.denied(w, r, start, principal, cap, rows, err)
+		return
+	}
+
+	// Rate limiting charges per PAN, not per request. Tokenizing 500 PANs in
+	// one call is 500 chances to learn something.
+	if ok, retry := g.rate.allow(principal, rows); !ok {
+		if retry > 0 {
+			w.Header().Set("Retry-After", fmt.Sprintf("%.0f", retry.Seconds()+0.5))
+		}
+		g.finish(r, start, principal, cap, http.StatusTooManyRequests, rows, "rate limited")
+		g.fail(w, http.StatusTooManyRequests, "rate limit exceeded")
+		return
+	}
+
+	status := g.forward(w, r, upstream, credential, body)
+	g.finish(r, start, principal, cap, status, rows, "")
+}
+
+func (g *Gateway) handleDetokenize(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+
+	principal, body, ok := g.authenticate(w, r, start, CapDetokenize)
+	if !ok {
+		return
+	}
+
+	var req tokenRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		g.finish(r, start, principal, CapDetokenize, http.StatusBadRequest, 0, "malformed body")
+		g.fail(w, http.StatusBadRequest, "malformed request body")
+		return
+	}
+	rows := len(req.Tokens)
+
+	if err := principal.Authorize(CapDetokenize, rows); err != nil {
+		g.denied(w, r, start, principal, CapDetokenize, rows, err)
+		return
+	}
+
+	// The response to this is a list of live card numbers, and section 7 is
+	// direct that this artifact is where a breach realistically happens. The
+	// row ceiling above is what keeps this to the point-lookup case; bulk
+	// export is a separate path that does not exist yet, deliberately.
+	status := g.forward(w, r, g.cfg.VaultUpstream+"/v1/fetch", g.cfg.VaultCredential, body)
+	g.finish(r, start, principal, CapDetokenize, status, rows, "")
+}
+
+func (g *Gateway) handleAttributes(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+
+	principal, body, ok := g.authenticate(w, r, start, CapAttributes)
+	if !ok {
+		return
+	}
+
+	var req attributesRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		g.finish(r, start, principal, CapAttributes, http.StatusBadRequest, 0, "malformed body")
+		g.fail(w, http.StatusBadRequest, "malformed request body")
+		return
+	}
+	rows := len(req.Tokens)
+
+	if err := principal.Authorize(CapAttributes, rows); err != nil {
+		g.denied(w, r, start, principal, CapAttributes, rows, err)
+		return
+	}
+	if req.IncludeBIN {
+		if err := principal.Authorize(CapAttributesBIN, rows); err != nil {
+			g.denied(w, r, start, principal, CapAttributesBIN, rows, err)
+			return
+		}
+	}
+
+	status := g.forward(w, r, g.cfg.VaultUpstream+"/v1/attributes", g.cfg.VaultCredential, body)
+	g.finish(r, start, principal, CapAttributes, status, rows, "")
+}
+
+func (g *Gateway) handleHealth(w http.ResponseWriter, r *http.Request) {
+	// Says nothing about upstreams. A health endpoint is usually the least
+	// authenticated thing on a service, and this one faces the outside.
+	g.respond(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+// authenticate resolves the principal and reads the body once.
+func (g *Gateway) authenticate(w http.ResponseWriter, r *http.Request, start time.Time, cap Capability) (Principal, []byte, bool) {
+	principal, err := g.auth.Authenticate(r)
+	if err != nil {
+		g.log.Warn("unauthenticated request", "path", r.URL.Path, "remote", r.RemoteAddr)
+		g.finish(r, start, Principal{Name: "-"}, cap, http.StatusUnauthorized, 0, "unauthenticated")
+		g.fail(w, http.StatusUnauthorized, "unauthenticated")
+		return Principal{}, nil, false
+	}
+
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBytes))
+	if err != nil {
+		g.finish(r, start, principal, cap, http.StatusBadRequest, 0, "body too large")
+		g.fail(w, http.StatusBadRequest, "request body too large")
+		return Principal{}, nil, false
+	}
+	return principal, body, true
+}
+
+// forward relays the body to an upstream and copies the response back.
+//
+// The body is passed through rather than re-encoded so that PAN-bearing content
+// is not decoded and re-serialised here — fewer copies in the process that has
+// no business holding them at all.
+func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, upstream, credential string, body []byte) int {
+	req, err := http.NewRequestWithContext(r.Context(), "POST", upstream, bytes.NewReader(body))
+	if err != nil {
+		g.log.Error("building upstream request", "upstream", upstream, "error", err)
+		g.fail(w, http.StatusInternalServerError, "internal error")
+		return http.StatusInternalServerError
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if credential != "" {
+		req.Header.Set("Authorization", "Bearer "+credential)
+	}
+
+	resp, err := g.http.Do(req)
+	if err != nil {
+		g.log.Error("upstream call failed", "upstream", upstream, "error", err)
+		g.fail(w, http.StatusBadGateway, "upstream unavailable")
+		return http.StatusBadGateway
+	}
+	defer resp.Body.Close()
+
+	w.Header().Set("Content-Type", "application/json")
+	// Responses can carry PANs. Nothing may cache them.
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(resp.StatusCode)
+	if _, err := io.Copy(w, io.LimitReader(resp.Body, MaxRequestBytes)); err != nil {
+		g.log.Debug("copying upstream response", "error", err)
+	}
+	return resp.StatusCode
+}
+
+func (g *Gateway) denied(w http.ResponseWriter, r *http.Request, start time.Time, p Principal, cap Capability, rows int, err error) {
+	g.log.Warn("request denied", "principal", p.Name, "capability", cap,
+		"rows", rows, "error", err)
+	g.finish(r, start, p, cap, http.StatusForbidden, rows, err.Error())
+
+	// The row-ceiling message is actionable and discloses nothing; a missing
+	// capability is answered with a bare "forbidden".
+	if errors.Is(err, ErrRowLimit) {
+		g.fail(w, http.StatusForbidden, err.Error())
+		return
+	}
+	g.fail(w, http.StatusForbidden, "forbidden")
+}
+
+func (g *Gateway) finish(r *http.Request, start time.Time, p Principal, cap Capability, status, rows int, errStr string) {
+	g.audit.Record(r.Context(), AuditEvent{
+		Time: start, Principal: p.Name, Capability: cap, Path: r.URL.Path,
+		Rows: rows, Status: status, Duration: time.Since(start),
+		Remote: r.RemoteAddr, Err: errStr,
+	})
+}
+
+func (g *Gateway) fail(w http.ResponseWriter, status int, msg string) {
+	g.respond(w, status, map[string]any{"error": msg})
+}
+
+func (g *Gateway) respond(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		g.log.Error("writing response", "error", err)
+	}
+}
+
+// EvictIdleLimiters drops rate-limit buckets untouched for maxIdle. Call it
+// periodically; it is not started automatically because the caller owns the
+// process's goroutines.
+func (g *Gateway) EvictIdleLimiters(maxIdle time.Duration) int {
+	return g.rate.evictIdle(maxIdle)
+}

@@ -1,0 +1,10 @@
+go 1.26
+
+use (
+	./core
+	./gateway
+	./hmacsvc
+	./rotatesvc
+	./tokenizesvc
+	./vaultsvc
+)

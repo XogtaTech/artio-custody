@@ -1,0 +1,25 @@
+# Build output
+/bin/
+*.test
+*.out
+
+# Local state — may contain shard files derived from real data
+/var/
+/data/
+*.shard
+*.delta
+
+# Go workspace sum is machine-local
+go.work.sum
+
+# Editor / OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Never commit key material or PAN-bearing samples
+*.key
+*.pem
+secrets/
+testdata/live/

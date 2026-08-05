@@ -1,0 +1,163 @@
+// Command hmacsvc runs the process that holds k_index.
+//
+// Startup order is load-bearing and is the reason this file exists separately
+// from the server:
+//
+//  1. Apply memory hygiene — mlockall, RLIMIT_CORE=0, PR_SET_DUMPABLE=0.
+//  2. Only then fetch the key.
+//  3. Serve.
+//  4. Zeroize on the way out.
+//
+// Step 1 before step 2 is not cosmetic. MCL_FUTURE covers pages faulted in
+// later, but a key read into a page that was already swapped out is on disk
+// before anything can lock it.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"pci.internal/tokenization/core/hygiene"
+	"pci.internal/tokenization/core/keys"
+	"pci.internal/tokenization/hmacsvc"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("hmacsvc failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	var (
+		socket = flag.String("socket", "/run/tokenization/hmac.sock",
+			"unix socket to listen on")
+		keyFile = flag.String("key-file", "",
+			"development key file; omit once a Vault provider exists")
+		maxConns = flag.Int("max-connections", 256,
+			"concurrent client limit")
+		idleTimeout = flag.Duration("idle-timeout", 10*time.Minute,
+			"close connections idle for this long")
+		devUnprotected = flag.Bool("dev-allow-unprotected-memory", false,
+			"start even where mlockall and prctl are unavailable — macOS only, never in production")
+		devInsecureKeyPerms = flag.Bool("dev-allow-insecure-key-permissions", false,
+			"accept a group or world readable key file — CI only")
+		logLevel = flag.String("log-level", "info", "debug, info, warn or error")
+	)
+	flag.Parse()
+
+	log := newLogger(*logLevel)
+	slog.SetDefault(log)
+
+	// 1. Hygiene first, before any key material exists in the process.
+	report, err := hygiene.MustApply(*devUnprotected)
+	if err != nil {
+		return err
+	}
+	log.Info("memory hygiene", "report", report.String())
+	if !report.Supported {
+		log.Warn("running without memory protections — development only, " +
+			"key material is readable from this process")
+	}
+
+	// 2. Fetch the key. The ring is restricted to k_index, so this process has
+	//    no code path by which it could obtain a DEK even if asked.
+	if *keyFile == "" {
+		return fmt.Errorf("no key source configured: pass -key-file " +
+			"(a Vault provider is not implemented yet)")
+	}
+	provider, err := keys.NewFileProvider(*keyFile, *devInsecureKeyPerms)
+	if err != nil {
+		return err
+	}
+	ring, err := keys.NewRing(keys.PurposeIndex, report.Supported)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	version, material, err := provider.Fetch(ctx, keys.PurposeIndex)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("fetching k_index: %w", err)
+	}
+
+	// Load takes ownership of material and zeroes it.
+	key, err := ring.Load(keys.PurposeIndex, version, material)
+	if err != nil {
+		return fmt.Errorf("loading k_index: %w", err)
+	}
+
+	// 4, declared here so it runs on every exit path including a failed
+	// Listen. Section 11's key window: between runs the key is absent from
+	// memory entirely.
+	defer func() {
+		if err := key.Destroy(); err != nil {
+			log.Error("zeroizing k_index", "error", err)
+			return
+		}
+		log.Info("k_index zeroized")
+	}()
+
+	srv, err := hmacsvc.New(hmacsvc.Config{
+		SocketPath:     *socket,
+		IdleTimeout:    *idleTimeout,
+		MaxConnections: *maxConns,
+		Logger:         log,
+	}, key)
+	if err != nil {
+		return err
+	}
+	if err := srv.Listen(); err != nil {
+		return err
+	}
+
+	// 3. Serve until signalled.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve() }()
+
+	select {
+	case sig := <-stop:
+		log.Info("shutting down", "signal", sig.String())
+	case err := <-errCh:
+		if err != nil {
+			srv.Close()
+			return err
+		}
+	}
+
+	if err := srv.Close(); err != nil {
+		return fmt.Errorf("shutdown: %w", err)
+	}
+	return nil
+}
+
+func newLogger(level string) *slog.Logger {
+	var l slog.Level
+	switch level {
+	case "debug":
+		l = slog.LevelDebug
+	case "warn":
+		l = slog.LevelWarn
+	case "error":
+		l = slog.LevelError
+	default:
+		l = slog.LevelInfo
+	}
+
+	// Text rather than JSON, and to stderr: this process should not be
+	// shipping structured logs to a collector that might also receive a crash
+	// report. Section 11 requires this process to be scrubbed from crash
+	// telemetry, and the fewer places its output lands, the easier that is.
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
+}

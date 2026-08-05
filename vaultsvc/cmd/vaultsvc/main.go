@@ -1,0 +1,269 @@
+// Command vaultsvc runs the process that holds the DEK.
+//
+// Same startup order as hmacsvc, and for the same reason: memory hygiene before
+// any key material exists in the process, because MCL_FUTURE covers pages
+// faulted in later but a key read into a page that was already swapped out is
+// on disk before anything can lock it.
+//
+//  1. Apply memory hygiene.
+//  2. Fetch every DEK version the vault still references.
+//  3. Serve.
+//  4. Zeroize on the way out.
+//
+// Step 2 is plural. Section 10 runs two versions concurrently during an online
+// re-encrypt, and section 10.1 warns that dropping a version the oldest
+// retained backup still needs makes that backup genuinely unrecoverable rather
+// than merely slow to recover.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"pci.internal/tokenization/core/hygiene"
+	"pci.internal/tokenization/core/keys"
+	"pci.internal/tokenization/vaultsvc"
+	"pci.internal/tokenization/vaultsvc/vaultstore"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("vaultsvc failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	var (
+		addr = flag.String("addr", "127.0.0.1:8443",
+			"listen address; the gateway and the tokenize service are the only permitted sources")
+		dsn = flag.String("dsn", os.Getenv("VAULT_DSN"),
+			"Postgres DSN; prefer the environment over the command line")
+		keyFile = flag.String("key-file", "",
+			"development key file; omit once a Vault provider exists")
+		dekVersions = flag.String("dek-versions", "",
+			"comma-separated DEK versions to load for decryption, e.g. 1,2; defaults to the newest alone")
+		currentDEK = flag.Int("current-dek", 0,
+			"DEK version new writes use; defaults to the newest loaded")
+		principalsFile = flag.String("principals", "",
+			"JSON file mapping credential to principal")
+		devUnprotected = flag.Bool("dev-allow-unprotected-memory", false,
+			"start even where mlockall and prctl are unavailable — macOS only, never in production")
+		devInsecureKeyPerms = flag.Bool("dev-allow-insecure-key-permissions", false,
+			"accept a group or world readable key file — CI only")
+		logLevel = flag.String("log-level", "info", "debug, info, warn or error")
+	)
+	flag.Parse()
+
+	log := newLogger(*logLevel)
+	slog.SetDefault(log)
+
+	// 1. Hygiene first.
+	report, err := hygiene.MustApply(*devUnprotected)
+	if err != nil {
+		return err
+	}
+	log.Info("memory hygiene", "report", report.String())
+	if !report.Supported {
+		log.Warn("running without memory protections — development only, " +
+			"the DEK is readable from this process")
+	}
+
+	// 2. Fetch the DEKs. The ring permits only PurposeDEK, so this process has
+	//    no code path by which it could obtain k_index.
+	if *keyFile == "" {
+		return errors.New("no key source configured: pass -key-file " +
+			"(a Vault provider is not implemented yet)")
+	}
+	provider, err := keys.NewFileProvider(*keyFile, *devInsecureKeyPerms)
+	if err != nil {
+		return err
+	}
+	ring, err := keys.NewRing(keys.PurposeDEK, report.Supported)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	newestVersion, newestMaterial, err := provider.Fetch(ctx, keys.PurposeDEK)
+	if err != nil {
+		return fmt.Errorf("fetching DEK: %w", err)
+	}
+	newest, err := ring.Load(keys.PurposeDEK, newestVersion, newestMaterial)
+	if err != nil {
+		return fmt.Errorf("loading DEK v%d: %w", newestVersion, err)
+	}
+
+	keyset, err := vaultsvc.NewKeyset(newest)
+	if err != nil {
+		newest.Destroy()
+		return err
+	}
+	// 4, declared before anything can fail below.
+	defer func() {
+		if err := keyset.Destroy(); err != nil {
+			log.Error("zeroizing DEKs", "error", err)
+			return
+		}
+		log.Info("DEKs zeroized")
+	}()
+
+	for _, v := range parseVersions(*dekVersions) {
+		if v == newestVersion {
+			continue
+		}
+		material, err := provider.FetchVersion(ctx, keys.PurposeDEK, v)
+		if err != nil {
+			return fmt.Errorf("fetching DEK v%d: %w", v, err)
+		}
+		k, err := ring.Load(keys.PurposeDEK, v, material)
+		if err != nil {
+			return fmt.Errorf("loading DEK v%d: %w", v, err)
+		}
+		if err := keyset.Add(k); err != nil {
+			return err
+		}
+	}
+	if *currentDEK != 0 {
+		if err := keyset.SetCurrent(*currentDEK); err != nil {
+			return err
+		}
+	}
+	log.Info("DEKs loaded",
+		"versions", keyset.Versions(),
+		"current", keyset.Current(),
+		"locked", newest.Locked())
+
+	if *dsn == "" {
+		return errors.New("no database configured: set VAULT_DSN or pass -dsn")
+	}
+	pool, err := pgxpool.New(ctx, *dsn)
+	if err != nil {
+		return fmt.Errorf("connecting to Postgres: %w", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		return fmt.Errorf("pinging Postgres: %w", err)
+	}
+
+	store, err := vaultstore.New(pool, "vault")
+	if err != nil {
+		return err
+	}
+	vault, err := vaultsvc.New(store, keyset, vaultsvc.NewSlogAuditor(log), log)
+	if err != nil {
+		return err
+	}
+
+	auth, err := loadPrincipals(*principalsFile)
+	if err != nil {
+		return err
+	}
+	handler, err := vaultsvc.NewHandler(vault, auth, log)
+	if err != nil {
+		return err
+	}
+
+	// 3. Serve.
+	srv := vaultsvc.Server(*addr, handler)
+	log.Info("vault service listening", "addr", *addr)
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+
+	errCh := make(chan error, 1)
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case sig := <-stop:
+		log.Info("shutting down", "signal", sig.String())
+	case err := <-errCh:
+		return err
+	}
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer shutdownCancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("shutdown: %w", err)
+	}
+	return nil
+}
+
+// loadPrincipals reads the credential table.
+//
+// A file rather than flags, because a credential on a command line is visible
+// in the process table to anything on the host — which, for the process holding
+// the DEK, is the entire point of not doing it.
+func loadPrincipals(path string) (vaultsvc.Authorizer, error) {
+	if path == "" {
+		return nil, errors.New("no principals configured: pass -principals")
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading principals: %w", err)
+	}
+	if mode := fi.Mode().Perm(); mode&0o077 != 0 {
+		return nil, fmt.Errorf("principals file %s is mode %#o; it holds credentials "+
+			"and must not be group or world readable", path, mode)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading principals: %w", err)
+	}
+	defer clear(raw)
+
+	var table map[string]vaultsvc.Principal
+	if err := json.Unmarshal(raw, &table); err != nil {
+		return nil, fmt.Errorf("parsing principals: %w", err)
+	}
+	return vaultsvc.NewStaticAuthorizer(table)
+}
+
+func parseVersions(s string) []int {
+	var out []int
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if v, err := strconv.Atoi(part); err == nil && v > 0 {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func newLogger(level string) *slog.Logger {
+	var l slog.Level
+	switch level {
+	case "debug":
+		l = slog.LevelDebug
+	case "warn":
+		l = slog.LevelWarn
+	case "error":
+		l = slog.LevelError
+	default:
+		l = slog.LevelInfo
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
+}

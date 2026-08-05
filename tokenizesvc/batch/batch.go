@@ -1,0 +1,515 @@
+// Package batch implements the file tokenization path — the dominant path in
+// section 5 of the design.
+//
+//	read batch → HMAC → sort by pan_hmac, dedupe → merge scan shards →
+//	insert misses parallel per partition → replication confirmed → emit
+//
+// Two properties are load-bearing and everything here is shaped around them.
+//
+// # Emit only after replication is confirmed
+//
+// Section 9's ordering rule. A token released before its mapping is durable on
+// both sides is a token that can outlive its own record: if the primary dies
+// before the WAL reaches DR, that card can never be detokenized, and no backfill
+// can recover it because the mapping never existed anywhere else. So nothing is
+// written to the output until every insert has committed under synchronous
+// replication.
+//
+// # No PAN ever receives two tokens
+//
+// Two hazards, per section 5. Intra-batch: the same new PAN appearing many
+// times in one file, handled by deduplicating on pan_hmac before assignment —
+// which falls out of the sort already being done for index locality. And
+// concurrency: two workers racing on the same new PAN, handled by
+// ON CONFLICT DO NOTHING plus a re-select, in pgstore.
+package batch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"runtime"
+	"sync"
+	"time"
+
+	"pci.internal/tokenization/core/hmacwire"
+	"pci.internal/tokenization/core/index"
+	"pci.internal/tokenization/core/pan"
+	"pci.internal/tokenization/core/shard"
+	"pci.internal/tokenization/core/token"
+	"pci.internal/tokenization/tokenizesvc/pgstore"
+)
+
+// HMACClient computes pan_hmac. Satisfied by hmacwire.Client.
+//
+// An interface rather than the concrete client because this process must not
+// hold k_index — the whole point of section 4's split. Depending on the
+// contract rather than the implementation keeps that visible.
+type HMACClient interface {
+	SumBatch(dst []index.Key, pans [][]byte) error
+}
+
+// VaultEntry is one PAN to be sealed under the vault's DEK.
+type VaultEntry struct {
+	Token token.Token
+	PAN   []byte
+}
+
+// VaultWriter is the narrow store(token, PAN) call from section 4.
+//
+// The tokenize service holds no DEK. When Vault performed the crypto it could
+// grant encrypt-without-decrypt, and this service could write pan_ct while
+// being structurally unable to read it. Holding raw key material removes that
+// option, so the separation falls back to a process boundary — this interface
+// is that boundary.
+type VaultWriter interface {
+	// Store must be durable before the caller records the token in pan_index.
+	// A pan_index row with no vault counterpart is an orphan: a token in a
+	// caller's hands that can never be detokenized. The reverse — a vault row
+	// with no index entry — is merely a wasted token.
+	Store(ctx context.Context, entries []VaultEntry) error
+}
+
+// Config parameterises a Tokenizer.
+type Config struct {
+	// Partitions must match the schema and the shard store.
+	Partitions int
+
+	// Workers bounds concurrency across every parallel stage. Section 15
+	// requires this to be configuration and never a constant: 14 threads
+	// locally and 128 on UCS must be a config change, not a refactor.
+	Workers int
+
+	// HMACBatchSize chunks the IPC to the HMAC service.
+	HMACBatchSize int
+
+	// RequireLuhn rejects rows whose check digit does not validate. Off by
+	// default: a rejected row is an operational incident either way, and
+	// whether a malformed stored PAN should fail a 10M-row batch is a policy
+	// call rather than a library one.
+	RequireLuhn bool
+
+	Logger *slog.Logger
+}
+
+func (c *Config) setDefaults() error {
+	if c.Partitions < 1 {
+		return fmt.Errorf("batch: partitions must be at least 1, got %d", c.Partitions)
+	}
+	if c.Workers <= 0 {
+		c.Workers = runtime.GOMAXPROCS(0)
+	}
+	if c.HMACBatchSize <= 0 || c.HMACBatchSize > hmacwire.MaxBatch {
+		c.HMACBatchSize = hmacwire.MaxBatch
+	}
+	if c.Logger == nil {
+		c.Logger = slog.Default()
+	}
+	return nil
+}
+
+// Tokenizer runs the file path.
+type Tokenizer struct {
+	cfg    Config
+	hmac   HMACClient
+	store  *pgstore.Store
+	shards *shard.Store
+	vault  VaultWriter
+	log    *slog.Logger
+}
+
+// New builds a Tokenizer.
+func New(cfg Config, hmac HMACClient, store *pgstore.Store, shards *shard.Store, vault VaultWriter) (*Tokenizer, error) {
+	if err := cfg.setDefaults(); err != nil {
+		return nil, err
+	}
+	if hmac == nil || store == nil || shards == nil || vault == nil {
+		return nil, errors.New("batch: hmac client, store, shards and vault are all required")
+	}
+	if shards.Partitions() != cfg.Partitions {
+		return nil, fmt.Errorf("batch: configured for %d partitions but the shard store has %d",
+			cfg.Partitions, shards.Partitions())
+	}
+	return &Tokenizer{cfg: cfg, hmac: hmac, store: store, shards: shards, vault: vault, log: cfg.Logger}, nil
+}
+
+// Stats describes what a batch did.
+type Stats struct {
+	Rows        int
+	UniquePANs  int
+	ResolvedHot int // found in shards or delta
+	ResolvedDB  int // found in Postgres despite missing from the lookup structure
+	Assigned    int // genuinely new
+	Duration    time.Duration
+}
+
+// Result carries the tokens for a batch, in the caller's row order.
+type Result struct {
+	Tokens []token.Token
+	Stats  Stats
+}
+
+// Tokenize resolves a batch of PANs to tokens.
+//
+// pans is in file order and the returned tokens are parallel to it. The caller
+// retains ownership of the PAN slices; this function does not zero them,
+// because the caller's reader usually owns the backing buffer. It does zero
+// every copy it makes.
+func (t *Tokenizer) Tokenize(ctx context.Context, batchID int64, pans [][]byte) (*Result, error) {
+	start := time.Now()
+	stats := Stats{Rows: len(pans)}
+	if len(pans) == 0 {
+		return &Result{Stats: stats}, nil
+	}
+
+	// The gate goes first. If the standby has dropped, no token may be
+	// assigned — failing here costs a retry, whereas assigning costs a token
+	// that may not survive a failover.
+	if err := t.store.RequireSynchronousReplication(ctx); err != nil {
+		return nil, err
+	}
+
+	if err := t.validate(pans); err != nil {
+		return nil, err
+	}
+
+	keys, err := t.hashAll(pans)
+	if err != nil {
+		return nil, err
+	}
+
+	// Dedupe and partition in one pass. Section 5: the same new PAN appearing
+	// many times in one file must be assigned once and fanned back out.
+	plan := t.plan(keys, pans)
+	stats.UniquePANs = plan.unique
+
+	resolved := make([]token.Token, plan.unique)
+	found := make([]bool, plan.unique)
+
+	// Stage 1: merge scan, one worker per hash range. Each worker's slice is
+	// already sorted and belongs to exactly one shard, so there is no
+	// cross-worker state.
+	if err := t.mergeScan(plan, resolved, found); err != nil {
+		return nil, err
+	}
+	for _, ok := range found {
+		if ok {
+			stats.ResolvedHot++
+		}
+	}
+
+	// Stage 2: everything the lookup structure missed needs a decision from
+	// Postgres, which is the authority.
+	assigned, dbHits, err := t.assign(ctx, batchID, plan, resolved, found)
+	if err != nil {
+		return nil, err
+	}
+	stats.Assigned = assigned
+	stats.ResolvedDB = dbHits
+
+	// Stage 3: fan the deduplicated tokens back out to every row.
+	out := make([]token.Token, len(pans))
+	for slot, rows := range plan.rows {
+		tok := resolved[slot]
+		if tok.IsZero() {
+			return nil, fmt.Errorf("batch: unique key %d resolved to no token", slot)
+		}
+		for _, row := range rows {
+			out[row] = tok
+		}
+	}
+	for i, tok := range out {
+		if tok.IsZero() {
+			return nil, fmt.Errorf("batch: row %d resolved to no token", i)
+		}
+	}
+
+	stats.Duration = time.Since(start)
+	t.log.Info("batch tokenized",
+		"batch_id", batchID,
+		"rows", stats.Rows,
+		"unique", stats.UniquePANs,
+		"resolved_from_shards", stats.ResolvedHot,
+		"resolved_from_db", stats.ResolvedDB,
+		"assigned", stats.Assigned,
+		"duration", stats.Duration)
+
+	return &Result{Tokens: out, Stats: stats}, nil
+}
+
+func (t *Tokenizer) validate(pans [][]byte) error {
+	check := pan.ValidateFormat
+	if t.cfg.RequireLuhn {
+		check = pan.Validate
+	}
+	for i, p := range pans {
+		if err := check(p); err != nil {
+			// The PAN itself is never in the error. A rejected row is
+			// identified by position, which is what an operator needs to find
+			// it in the source file anyway.
+			return fmt.Errorf("batch: row %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// hashAll sends the batch through the HMAC service in chunks.
+func (t *Tokenizer) hashAll(pans [][]byte) ([]index.Key, error) {
+	keys := make([]index.Key, len(pans))
+	for off := 0; off < len(pans); off += t.cfg.HMACBatchSize {
+		end := min(off+t.cfg.HMACBatchSize, len(pans))
+		if err := t.hmac.SumBatch(keys[off:end], pans[off:end]); err != nil {
+			return nil, fmt.Errorf("batch: hashing rows %d..%d: %w", off, end, err)
+		}
+	}
+	return keys, nil
+}
+
+// plan is the deduplicated, partitioned, sorted view of a batch.
+type plan struct {
+	unique int
+
+	// keys[slot] is the pan_hmac of unique entry slot.
+	keys []index.Key
+
+	// rows[slot] lists every input row carrying that key, so one assignment
+	// fans out to all of them.
+	rows [][]int32
+
+	// buckets[p] holds the slots in partition p, sorted by key. Sorted
+	// buckets are what the merge scan and the B-tree insert locality both
+	// need, and section 11's partition-then-sort gets both from one pass with
+	// no merge step.
+	buckets [][]int32
+
+	// pans aliases the caller's rows. Only the vault call needs a PAN, and
+	// only for keys that turn out to be new, so nothing is copied until then.
+	pans [][]byte
+}
+
+// panFor returns any input PAN carrying this unique key. They are all equal by
+// construction — that is what having one slot means.
+func (p plan) panFor(slot int32) []byte {
+	rows := p.rows[slot]
+	if len(rows) == 0 {
+		return nil
+	}
+	return p.pans[rows[0]]
+}
+
+func (t *Tokenizer) plan(keys []index.Key, pans [][]byte) plan {
+	p := plan{
+		buckets: make([][]int32, t.cfg.Partitions),
+		pans:    pans,
+	}
+
+	slotOf := make(map[index.Key]int32, len(keys))
+	for row, k := range keys {
+		slot, seen := slotOf[k]
+		if !seen {
+			slot = int32(len(p.keys))
+			slotOf[k] = slot
+			p.keys = append(p.keys, k)
+			p.rows = append(p.rows, nil)
+			part := k.Partition(t.cfg.Partitions)
+			p.buckets[part] = append(p.buckets[part], slot)
+		}
+		p.rows[slot] = append(p.rows[slot], int32(row))
+	}
+	p.unique = len(p.keys)
+
+	for part := range p.buckets {
+		b := p.buckets[part]
+		sortSlotsByKey(b, p.keys)
+	}
+	return p
+}
+
+// mergeScan resolves each partition's sorted slice against its own shard.
+func (t *Tokenizer) mergeScan(p plan, resolved []token.Token, found []bool) error {
+	return t.parallelPartitions(func(part int) error {
+		slots := p.buckets[part]
+		if len(slots) == 0 {
+			return nil
+		}
+
+		keys := make([]index.Key, len(slots))
+		for i, slot := range slots {
+			keys[i] = p.keys[slot]
+		}
+
+		return t.shards.MergeScanPartition(part, keys, func(i int, tok token.Token) {
+			slot := slots[i]
+			resolved[slot] = tok
+			found[slot] = true
+		})
+	})
+}
+
+// assign resolves everything the shards missed, in parallel per partition.
+//
+// Section 11 addresses the apparent conflict with "one commit per batch": a
+// single Postgres transaction is bound to one backend, so parallel inserts mean
+// multiple transactions. That does not break anything, because assignment is
+// idempotent per PAN. If some partitions commit and the job dies, the committed
+// mappings are durable and correct, nothing was emitted, and a retry finds the
+// same tokens through ON CONFLICT plus re-select. A partial batch is resumable,
+// not corrupt — which is why there is no PREPARE TRANSACTION here.
+func (t *Tokenizer) assign(ctx context.Context, batchID int64, p plan, resolved []token.Token, found []bool) (assigned, dbHits int, err error) {
+	var (
+		mu       sync.Mutex
+		totalNew int
+		totalDB  int
+	)
+	builders := make([]*shard.Builder, t.cfg.Partitions)
+
+	err = t.parallelPartitions(func(part int) error {
+		var misses []int32
+		for _, slot := range p.buckets[part] {
+			if !found[slot] {
+				misses = append(misses, slot)
+			}
+		}
+		if len(misses) == 0 {
+			return nil
+		}
+
+		// A token per miss. Distinctness within the batch is enforced by
+		// GenerateBatch; UNIQUE on the vault's primary key remains the
+		// backstop.
+		tokens := make([]token.Token, len(misses))
+		if err := token.GenerateBatch(tokens); err != nil {
+			return err
+		}
+
+		assignments := make([]pgstore.Assignment, len(misses))
+		for i, slot := range misses {
+			assignments[i] = pgstore.Assignment{Key: p.keys[slot], Token: tokens[i]}
+		}
+
+		// The vault first. A vault row without an index entry wastes a token;
+		// an index entry without a vault row is a token that can never be
+		// detokenized.
+		if err := t.storeInVault(ctx, misses, tokens, p); err != nil {
+			return err
+		}
+
+		results, err := t.store.Assign(ctx, batchID, assignments)
+		if err != nil {
+			return err
+		}
+
+		byKey := make(map[index.Key]pgstore.Result, len(results))
+		for _, r := range results {
+			byKey[r.Key] = r
+		}
+
+		builder := shard.NewBuilder(len(misses))
+		newHere, dbHere := 0, 0
+		for _, slot := range misses {
+			r, ok := byKey[p.keys[slot]]
+			if !ok {
+				return fmt.Errorf("batch: partition %d: key %v missing from the assignment result",
+					part, p.keys[slot])
+			}
+			// r.Token is authoritative. When this worker lost a race it is the
+			// winner's token, not the one proposed above.
+			resolved[slot] = r.Token
+			found[slot] = true
+			builder.Add(r.TokenID, r.Key, r.Token)
+			if r.Assigned {
+				newHere++
+			} else {
+				dbHere++
+			}
+		}
+
+		mu.Lock()
+		builders[part] = builder
+		totalNew += newHere
+		totalDB += dbHere
+		mu.Unlock()
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+
+	// Every insert has committed. Under synchronous replication that means the
+	// standby has confirmed, which is the ordering rule satisfied — so the
+	// delta may now be published and, after that, the caller may emit.
+	//
+	// Merging before the commits confirmed would publish mappings that are not
+	// yet durable.
+	if err := t.shards.Delta().Merge(builders...); err != nil {
+		return 0, 0, fmt.Errorf("batch: publishing delta: %w", err)
+	}
+	return totalNew, totalDB, nil
+}
+
+// storeInVault hands the new PANs to the vault service.
+//
+// The PANs are re-derived from the plan rather than carried through the
+// pipeline, so the only copies live for the duration of this call and are
+// zeroed on the way out.
+func (t *Tokenizer) storeInVault(ctx context.Context, misses []int32, tokens []token.Token, p plan) error {
+	entries := make([]VaultEntry, len(misses))
+	defer func() {
+		for i := range entries {
+			pan.Zero(entries[i].PAN)
+		}
+	}()
+
+	for i, slot := range misses {
+		src := p.panFor(slot)
+		if src == nil {
+			return fmt.Errorf("batch: no PAN retained for unique key %d", slot)
+		}
+		entries[i] = VaultEntry{Token: tokens[i], PAN: append([]byte(nil), src...)}
+	}
+	if err := t.vault.Store(ctx, entries); err != nil {
+		return fmt.Errorf("batch: storing %d PANs in the vault: %w", len(entries), err)
+	}
+	return nil
+}
+
+// parallelPartitions runs fn once per partition across a bounded worker pool.
+func (t *Tokenizer) parallelPartitions(fn func(part int) error) error {
+	workers := min(t.cfg.Workers, t.cfg.Partitions)
+	parts := make(chan int, t.cfg.Partitions)
+	for p := 0; p < t.cfg.Partitions; p++ {
+		parts <- p
+	}
+	close(parts)
+
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for part := range parts {
+				mu.Lock()
+				stop := firstErr != nil
+				mu.Unlock()
+				if stop {
+					return
+				}
+				if err := fn(part); err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
+}

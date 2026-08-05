@@ -1,0 +1,372 @@
+// Command rotate runs the k_index recompute from section 10.1.
+//
+// It is a short-lived operator tool, not a service, and it is deliberately
+// split into the phases the runbook names. Each subcommand is one step an
+// operator performs and can stop after:
+//
+//	watermark  A1  record max(token_id) before the bulk build
+//	build      A3-A5  the crypto pass and the v2 load, online, rollback-able
+//	verify     B3  the gate — counts, checksums, sampled round-trip
+//	swap       B4  promote v2 shards, then rename the tables
+//	smoke      B5  confirm the live generation answers under k2
+//	rollback   abort — put v1 back
+//	drop-v1    C4  release the retired generation
+//
+// # This process holds both keys
+//
+// Section 10 is explicit that the recompute "needs decrypt-DEK and k_index
+// simultaneously — exactly the combination the capability split in section 4
+// exists to prevent, running over every card you hold."
+//
+// So: run it on the crypto node that already holds the DEK, run it for as short
+// a time as the job takes, and do not leave it running. The controls that
+// substitute for an enclave are streaming one row at a time, zeroizing between
+// rows, and never staging plaintext to disk — all of which the library does.
+// The one thing only the operator can do is not run this on a general-purpose
+// host.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"pci.internal/tokenization/core/hygiene"
+	"pci.internal/tokenization/core/keys"
+	"pci.internal/tokenization/rotatesvc"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("rotation failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `usage: rotate <phase> [flags]
+
+phases:
+  watermark   A1  record max(token_id) before the bulk build
+  build       A3  crypto pass and v2 load — online, fully rollback-able
+  verify      B3  the gate: counts, checksums, sampled round-trip
+  swap        B4  promote v2 shards, then rename the tables
+  smoke       B5  confirm the live generation answers under k2
+  rollback        abort a swap and put v1 back
+  drop-v1     C4  drop the retired generation
+
+Run with -h after a phase for its flags.
+`)
+}
+
+func run() error {
+	if len(os.Args) < 2 {
+		usage()
+		return errors.New("no phase given")
+	}
+	phase := os.Args[1]
+	if phase == "-h" || phase == "--help" || phase == "help" {
+		usage()
+		return nil
+	}
+
+	fs := flag.NewFlagSet("rotate "+phase, flag.ExitOnError)
+	var (
+		dsn        = fs.String("dsn", os.Getenv("ROTATE_DSN"), "Postgres DSN")
+		keyFile    = fs.String("key-file", "", "development key file holding the DEK and k2")
+		v1Table    = fs.String("v1-table", "pan_index", "the live generation")
+		v2Table    = fs.String("v2-table", "pan_index_v2", "the generation being built")
+		vaultTable = fs.String("vault-table", "vault", "table holding pan_ct")
+		partitions = fs.Int("partitions", 64, "partition count; must match both generations")
+		workers    = fs.Int("workers", 0, "crypto pass parallelism; defaults to GOMAXPROCS")
+		batchSize  = fs.Int("batch-size", 5000, "rows per read and write")
+		shardDir   = fs.String("shard-dir", "", "where to emit the v2 shard generation")
+
+		k2Version   = fs.Int("k2-version", 0, "k_index version to build under; required")
+		dekVersions = fs.String("dek-versions", "", "comma-separated DEK versions to load for decryption")
+
+		watermark  = fs.Int64("watermark", 0, "token_id boundary from phase A1")
+		sampleSize = fs.Int("sample", 1000, "sampled round-trips in the verify gate")
+
+		lockTimeout = fs.Duration("lock-timeout", 2*time.Second,
+			"per-attempt lock timeout for the rename; short by design")
+		retryFor = fs.Duration("retry-for", 5*time.Minute,
+			"how long to retry the rename before aborting")
+
+		devUnprotected = fs.Bool("dev-allow-unprotected-memory", false,
+			"run where mlockall and prctl are unavailable — never in production")
+		devInsecureKeyPerms = fs.Bool("dev-allow-insecure-key-permissions", false,
+			"accept a group or world readable key file — CI only")
+		yes = fs.Bool("yes", false, "skip the confirmation prompt for destructive phases")
+	)
+	fs.Parse(os.Args[2:])
+
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log)
+
+	if *dsn == "" {
+		return errors.New("no database configured: set ROTATE_DSN or pass -dsn")
+	}
+
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, *dsn)
+	if err != nil {
+		return fmt.Errorf("connecting to Postgres: %w", err)
+	}
+	defer pool.Close()
+
+	cfg := rotatesvc.Config{
+		V1Table: *v1Table, V2Table: *v2Table, VaultTable: *vaultTable,
+		Partitions: *partitions, Workers: *workers, BatchSize: *batchSize,
+		ShardDir: *shardDir, Logger: log,
+	}
+
+	// Phases that need no keys are handled before any key is fetched. The
+	// window in which this process holds both should be as narrow as possible.
+	switch phase {
+	case "watermark", "verify-checksums":
+		r, err := rotatesvc.New(cfg, pool, mustDummyKeyset(), mustDummyK2())
+		if err != nil {
+			return err
+		}
+		defer r.Destroy()
+		w, err := r.Watermark(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Println(w)
+		log.Info("A1: watermark recorded — everything above this must be covered "+
+			"by dual-write until the final catch-up", "watermark", w)
+		return nil
+	}
+
+	// Everything below needs real keys.
+	if *keyFile == "" {
+		return errors.New("no key source configured: pass -key-file")
+	}
+	if *k2Version == 0 {
+		return errors.New("-k2-version is required: the new k_index generation")
+	}
+
+	report, err := hygiene.MustApply(*devUnprotected)
+	if err != nil {
+		return err
+	}
+	log.Info("memory hygiene", "report", report.String())
+	if !report.Supported {
+		log.Warn("running without memory protections — this process holds BOTH " +
+			"k_index and the DEK, which is the combination the design exists to prevent")
+	}
+
+	provider, err := keys.NewFileProvider(*keyFile, *devInsecureKeyPerms)
+	if err != nil {
+		return err
+	}
+
+	dekRing, err := keys.NewRing(keys.PurposeDEK, report.Supported)
+	if err != nil {
+		return err
+	}
+	var dekKeys []*keys.Key
+	versions := parseVersions(*dekVersions)
+	if len(versions) == 0 {
+		v, material, err := provider.Fetch(ctx, keys.PurposeDEK)
+		if err != nil {
+			return fmt.Errorf("fetching DEK: %w", err)
+		}
+		k, err := dekRing.Load(keys.PurposeDEK, v, material)
+		if err != nil {
+			return err
+		}
+		dekKeys = append(dekKeys, k)
+	}
+	for _, v := range versions {
+		material, err := provider.FetchVersion(ctx, keys.PurposeDEK, v)
+		if err != nil {
+			return fmt.Errorf("fetching DEK v%d: %w", v, err)
+		}
+		k, err := dekRing.Load(keys.PurposeDEK, v, material)
+		if err != nil {
+			return err
+		}
+		dekKeys = append(dekKeys, k)
+	}
+	keyset, err := rotatesvc.NewKeyset(dekKeys...)
+	if err != nil {
+		return err
+	}
+
+	indexRing, err := keys.NewRing(keys.PurposeIndex, report.Supported)
+	if err != nil {
+		return err
+	}
+	k2Material, err := provider.FetchVersion(ctx, keys.PurposeIndex, *k2Version)
+	if err != nil {
+		return fmt.Errorf("fetching k_index v%d: %w", *k2Version, err)
+	}
+	k2, err := indexRing.Load(keys.PurposeIndex, *k2Version, k2Material)
+	if err != nil {
+		return err
+	}
+
+	r, err := rotatesvc.New(cfg, pool, keyset, k2)
+	if err != nil {
+		return err
+	}
+	// The key window: both keys are gone the moment this returns.
+	defer func() {
+		if err := r.Destroy(); err != nil {
+			log.Error("zeroizing keys", "error", err)
+			return
+		}
+		log.Info("k_index and DEK zeroized")
+	}()
+
+	switch phase {
+	case "build":
+		w := *watermark
+		if w == 0 {
+			if w, err = r.Watermark(ctx); err != nil {
+				return err
+			}
+			log.Warn("no -watermark given; using the current max(token_id). "+
+				"In a live rotation this must be the value recorded at A1, before "+
+				"dual-write was enabled", "watermark", w)
+		}
+		stats, err := r.Build(ctx, w)
+		if err != nil {
+			return err
+		}
+		log.Info("A5 complete", "rows", stats.Rows, "duration", stats.Duration,
+			"shards", stats.ShardsPath)
+		return nil
+
+	case "verify":
+		rep, err := r.Verify(ctx, *sampleSize)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("v1 %s\nv2 %s\nsampled round-trips: %d\nVERIFIED\n",
+			rep.V1, rep.V2, rep.Sampled)
+		return nil
+
+	case "swap":
+		// The gate again, immediately before the swap. Section 10.1's abort
+		// criteria are all "abort before swap", so re-running the check here
+		// costs seconds and removes the chance of swapping on a stale verdict.
+		if _, err := r.Verify(ctx, *sampleSize); err != nil {
+			return fmt.Errorf("refusing to swap: %w", err)
+		}
+		if !*yes && !confirm("swap the live generation to v2") {
+			return errors.New("aborted")
+		}
+		if *shardDir != "" {
+			// Shard pointer first: an atomic swap of which files are mmap'd,
+			// no database lock, and the cheaper half to reverse.
+			if err := rotatesvc.PromoteShards(*shardDir, *partitions); err != nil {
+				return err
+			}
+			log.Info("B4: v2 shards promoted")
+		}
+		if err := r.Swap(ctx, *lockTimeout, *retryFor); err != nil {
+			if *shardDir != "" {
+				log.Warn("rolling the shard pointer back after a failed rename")
+				if rbErr := rotatesvc.RollbackShards(*shardDir, *partitions); rbErr != nil {
+					log.Error("shard rollback failed", "error", rbErr)
+				}
+			}
+			return err
+		}
+		log.Info("B4 complete — resume writes under k2 only")
+		return nil
+
+	case "smoke":
+		if err := r.SmokeTest(ctx, *sampleSize); err != nil {
+			return err
+		}
+		fmt.Println("SMOKE TEST PASSED")
+		return nil
+
+	case "rollback":
+		if !*yes && !confirm("roll back to v1") {
+			return errors.New("aborted")
+		}
+		if *shardDir != "" {
+			if err := rotatesvc.RollbackShards(*shardDir, *partitions); err != nil {
+				log.Error("shard rollback failed", "error", err)
+			}
+		}
+		return r.Rollback(ctx, *lockTimeout)
+
+	case "drop-v1":
+		// Section 10.1 is emphatic that this is the wrong place to save space.
+		log.Warn("dropping the retired generation degrades rollback from an " +
+			"instant pointer flip to a 2-3 hour rebuild from the vault")
+		if !*yes && !confirm("drop the retired v1 generation") {
+			return errors.New("aborted")
+		}
+		if *shardDir != "" {
+			if err := rotatesvc.DropRetainedShards(*shardDir, *partitions); err != nil {
+				return err
+			}
+		}
+		return r.DropRetiredTable(ctx)
+
+	default:
+		usage()
+		return fmt.Errorf("unknown phase %q", phase)
+	}
+}
+
+// confirm requires an explicit yes on stdin.
+//
+// Section 14 leaves dual control as an open policy question. This is not dual
+// control — one operator's confirmation is not two — but it does stop a
+// destructive phase from running because a shell history entry was recalled.
+func confirm(what string) bool {
+	fmt.Fprintf(os.Stderr, "About to %s. Type 'yes' to continue: ", what)
+	var answer string
+	fmt.Scanln(&answer)
+	return strings.TrimSpace(answer) == "yes"
+}
+
+func parseVersions(s string) []int {
+	var out []int
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if v, err := strconv.Atoi(part); err == nil && v > 0 {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// The watermark phase needs a Rotator only for its database handle, and holding
+// real keys to read one integer would widen the window for no reason.
+func mustDummyKeyset() *rotatesvc.Keyset {
+	ring, _ := keys.NewRing(keys.PurposeDEK, false)
+	material := make([]byte, keys.Size)
+	material[0] = 1
+	k, _ := ring.Load(keys.PurposeDEK, 1, material)
+	ks, _ := rotatesvc.NewKeyset(k)
+	return ks
+}
+
+func mustDummyK2() *keys.Key {
+	ring, _ := keys.NewRing(keys.PurposeIndex, false)
+	material := make([]byte, keys.Size)
+	material[0] = 1
+	k, _ := ring.Load(keys.PurposeIndex, 1, material)
+	return k
+}

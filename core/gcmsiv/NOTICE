@@ -1,0 +1,27 @@
+This package contains code derived from Tink (https://github.com/tink-crypto/tink-go),
+Copyright 2020 Google LLC, licensed under the Apache License, Version 2.0.
+The full licence text is in LICENSE-tink.
+
+Derived files, from tink-go v2.7.0:
+
+  polyval.go    from internal/aead/polyval.go   — unchanged except the package clause
+  aesgcmsiv.go  from internal/aead/aesgcmsiv.go — modified; every change is marked
+                                                  with a MODIFIED comment
+
+Summary of modifications to aesgcmsiv.go:
+
+  - The nonce is a caller-supplied parameter rather than being drawn from
+    crypto/rand inside Encrypt, and it is no longer prefixed to the output.
+    This platform uses the token as the nonce and stores it as the row's
+    primary key, so writing it into the ciphertext would be redundant.
+  - Encrypt/Decrypt became Seal/Open matching the crypto/cipher.AEAD signature,
+    appending to dst rather than requiring pre-reserved capacity.
+  - Open zeroes speculatively decrypted bytes when authentication fails, and
+    returns a single sentinel error for every failure mode.
+  - Derived per-nonce key material is zeroed before return.
+  - Internal helpers whose preconditions are now caller invariants no longer
+    return errors.
+  - ValidateAESKeySize was inlined from internal/aead/aead.go.
+
+The RFC 8452 primitives — derive_keys, POLYVAL, the tag computation and the
+non-standard CTR counter — are unmodified.

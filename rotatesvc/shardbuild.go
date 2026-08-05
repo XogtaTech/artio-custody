@@ -1,0 +1,203 @@
+package rotatesvc
+
+import (
+	"fmt"
+	"os"
+	"slices"
+	"sync"
+
+	"pci.internal/tokenization/core/index"
+	"pci.internal/tokenization/core/shard"
+	"pci.internal/tokenization/core/token"
+)
+
+// shardBuilder accumulates the v2 shard generation from the same crypto pass
+// that loads Postgres.
+//
+// Section 10.1 step A4: "From that single pass, emit both the Postgres v2 load
+// and the v2 shard sort input — avoids a second full read and halves temp
+// space." Reading 500M rows twice is the thing being avoided; the crypto is
+// cheap, the read is not.
+//
+// # Why this buffers in memory
+//
+// The whole v2 shard set is 20 bytes per row — 10 GB at 500M rows, against the
+// 1 TB in section 11's hardware. Buffering it costs about 1% of memory and
+// removes a temp-file stage entirely, which is a better trade than an external
+// sort on a box with this much headroom.
+//
+// It is bounded and predictable rather than open-ended: the size is exactly
+// rows × 20 bytes and nothing else accumulates. If a future corpus makes that
+// uncomfortable, the fix is a spill-to-disk merge here, not a second pass.
+type shardBuilder struct {
+	dir        string
+	partitions int
+	watermark  int64
+
+	mu      sync.Mutex
+	buckets [][]shard.Entry
+
+	written []string
+	done    bool
+}
+
+func newShardBuilder(dir string, partitions int, watermark int64) (*shardBuilder, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("rotatesvc: creating shard directory: %w", err)
+	}
+	return &shardBuilder{
+		dir:        dir,
+		partitions: partitions,
+		watermark:  watermark,
+		buckets:    make([][]shard.Entry, partitions),
+	}, nil
+}
+
+// add records one mapping. Safe for concurrent use across the crypto workers.
+//
+// Routing uses the same Partition function the schema bounds and the live
+// lookup path use, so a key lands in the same partition here as it will when
+// the service reads it back.
+func (b *shardBuilder) add(k index.Key, t token.Token) {
+	p := k.Partition(b.partitions)
+
+	b.mu.Lock()
+	b.buckets[p] = append(b.buckets[p], shard.Entry{Key: k, Token: t})
+	b.mu.Unlock()
+}
+
+// finish sorts each partition and writes its shard.
+//
+// The files are written with a .new suffix so the live generation keeps
+// serving. The pointer flip in Phase B is what makes them visible, and it is an
+// atomic swap of which files are mmap'd rather than a database operation.
+func (b *shardBuilder) finish() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.done {
+		return nil
+	}
+
+	for p := 0; p < b.partitions; p++ {
+		entries := b.buckets[p]
+		slices.SortFunc(entries, func(x, y shard.Entry) int { return x.Key.Compare(y.Key) })
+
+		path := shard.ShardPath(b.dir, p, b.partitions) + ".new"
+		w, err := shard.Create(path, shard.CreateOptions{
+			Partition:  p,
+			Partitions: b.partitions,
+			Watermark:  b.watermark,
+		})
+		if err != nil {
+			return err
+		}
+
+		for _, e := range entries {
+			if err := w.Append(e.Key, e.Token); err != nil {
+				w.Abort()
+				// Append rejects duplicate and out-of-range keys, which at
+				// this point means the v2 index is not what it should be.
+				// Section 10.1 makes that a hard stop.
+				return fmt.Errorf("%w: partition %d: %v", ErrUniqueViolation, p, err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			return err
+		}
+
+		b.written = append(b.written, path)
+		b.buckets[p] = nil // release as we go
+	}
+
+	b.done = true
+	return nil
+}
+
+// abort removes any partial output. Safe to defer alongside finish.
+func (b *shardBuilder) abort() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.done {
+		return
+	}
+	for _, p := range b.written {
+		os.Remove(p)
+	}
+	b.written = nil
+	b.buckets = nil
+}
+
+// PromoteShards renames the .new generation into place.
+//
+// Section 10.1 step B4: "Shard pointer first — that is an atomic swap of which
+// files are mmap'd, no database lock." The rename happens before the Postgres
+// swap because it is the cheaper half to reverse.
+func PromoteShards(dir string, partitions int) error {
+	// Verify the whole generation is present before moving any of it. A
+	// half-promoted shard set answers "not found" for the missing partitions,
+	// which mints duplicate tokens rather than raising an error.
+	for p := 0; p < partitions; p++ {
+		src := shard.ShardPath(dir, p, partitions) + ".new"
+		if _, err := os.Stat(src); err != nil {
+			return fmt.Errorf("rotatesvc: v2 shard for partition %d is missing; "+
+				"refusing to promote a partial generation: %w", p, err)
+		}
+	}
+
+	for p := 0; p < partitions; p++ {
+		src := shard.ShardPath(dir, p, partitions) + ".new"
+		dst := shard.ShardPath(dir, p, partitions)
+		old := dst + ".v1"
+
+		// Keep the v1 file under a suffix rather than deleting it. Section
+		// 10.1 keeps v1 shards until after the smoke test precisely so a
+		// rollback is a rename rather than a rebuild.
+		if _, err := os.Stat(dst); err == nil {
+			if err := os.Rename(dst, old); err != nil {
+				return fmt.Errorf("rotatesvc: setting aside v1 shard %d: %w", p, err)
+			}
+		}
+		if err := os.Rename(src, dst); err != nil {
+			return fmt.Errorf("rotatesvc: promoting v2 shard %d: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// RollbackShards puts the v1 generation back.
+//
+// Section 10.1's abort criteria: "Smoke test failure — flip pointer back,
+// rename back." This is that flip.
+func RollbackShards(dir string, partitions int) error {
+	for p := 0; p < partitions; p++ {
+		live := shard.ShardPath(dir, p, partitions)
+		old := live + ".v1"
+		if _, err := os.Stat(old); err != nil {
+			return fmt.Errorf("rotatesvc: no retained v1 shard for partition %d; "+
+				"rollback would need a rebuild from Postgres: %w", p, err)
+		}
+		if err := os.Rename(live, live+".new"); err != nil {
+			return fmt.Errorf("rotatesvc: setting aside v2 shard %d: %w", p, err)
+		}
+		if err := os.Rename(old, live); err != nil {
+			return fmt.Errorf("rotatesvc: restoring v1 shard %d: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// DropRetainedShards removes the retained v1 generation.
+//
+// Section 10.1 step C1, after the smoke test passes. It frees 10 GB, and the
+// files are rebuildable from Postgres in about 20 minutes if that turns out to
+// have been premature.
+func DropRetainedShards(dir string, partitions int) error {
+	for p := 0; p < partitions; p++ {
+		old := shard.ShardPath(dir, p, partitions) + ".v1"
+		if err := os.Remove(old); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("rotatesvc: dropping retained v1 shard %d: %w", p, err)
+		}
+	}
+	return nil
+}
