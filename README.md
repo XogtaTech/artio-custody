@@ -25,6 +25,7 @@ core/         shared library — no non-stdlib dependencies, test or otherwise
   hmacwire/   fixed-width protocol to the HMAC service, and its client
   envelope/   HPKE streaming encryption to a recipient's key, for bulk export
   reqid/      request correlation across service boundaries
+  keys/vault  HashiCorp Vault KV v2 + AppRole, over stdlib http
   cmd/schemagen
 
 hmacsvc/      holds k_index, unix socket only
@@ -74,6 +75,8 @@ contain Go files.
 | Bulk detokenize export | done — HPKE to the recipient's key, dual approval, TTL |
 | Rotation dual-write | done — Phase A now runs against a live system |
 | Cross-service audit correlation | done — one request id joins both trails |
+| HashiCorp Vault key provider | done — KV v2, AppRole, stdlib-only |
+| Containerised test environment | done — 22 checks, full rotation rehearsal |
 | `k_index` rotation | done — full A1→C4 runbook, 12 tests, walked live on the CLI |
 | API path (`/lookup`, `/tokenize`) | done — micro-batched, split endpoints |
 | `k_index` rotation tooling | not started |
@@ -176,6 +179,65 @@ Deliberately still a library call rather than an HTTP route: an export needs a
 recipient key, approvals and a destination to stream to, none of which fit a
 JSON request. Whether it becomes an operator tool or a job submission is a
 deployment decision.
+
+## The containerised test environment
+
+Unit tests cannot check that Vault refuses the wrong key, or that the network
+topology denies the wrong path. Those are properties of a deployment. So there
+is one:
+
+```sh
+./deploy/testenv/up.sh        real Vault + Postgres primary/standby + 4 services
+./deploy/testenv/verify.sh    22 checks
+./deploy/testenv/rotate.sh    a full section 10.1 rotation rehearsal
+./deploy/testenv/down.sh
+```
+
+Each service runs in its own scratch container (5.7–14.6 MB, non-root, no shell
+— section 11's "no shell or package manager at runtime", literally) on four
+networks. **Membership is the segmentation:**
+
+| Container | Networks | Cannot reach |
+|---|---|---|
+| `tok-hmac` | secrets | anything but Vault; no listener at all |
+| `tok-vaultsvc` | app, data, secrets | — |
+| `tok-tokenize` | app, data | Vault — it holds no keys and needs none |
+| `tok-gateway` | edge, app | Postgres and Vault, by topology |
+
+**Vault enforces the capability split, not the code.** Each service gets its own
+AppRole bound to a policy granting exactly one key path. `verify.sh` proves it
+both ways round: hmacsvc reads `k_index` and is refused the DEK; vaultsvc reads
+the DEK and is refused `k_index`; only the rotation tool holds both, which is
+the documented section 10 exception.
+
+**A Vault KV version is a key generation.** `k_index` v1 and v2 are two versions
+of one KV path, so "fetch the current key" and "fetch the generation I am
+migrating from" are the same read with a different query parameter — and Vault's
+audit log records which one each service asked for.
+
+### What it does not model
+
+Vault runs in dev mode: in-memory, auto-unseal, known root token. That
+deliberately sidesteps section 14's open decision — Shamir custodians versus
+Transit auto-unseal — because the unseal ceremony is a human process a script
+cannot rehearse. Everything downstream of "Vault is unsealed" is real; the
+unseal is not. There is also no TLS between services.
+
+### The rotation rehearsal
+
+`rotate.sh` runs section 10.1 end to end against the live stack. The
+verification gate is the interesting line:
+
+```
+v1 pan_index:    count=150 sum=11325 distinct_tokens=150
+v2 pan_index_v2: count=150 sum=11325 distinct_tokens=150
+```
+
+100 of those rows were rebuilt by the crypto pass from the vault. The other 50
+were assigned *while the pass was running* and exist in v2 only because
+dual-write caught them — which is exactly what step A2 is for. After the swap
+the stack restarts under k2 alone and all 100 seeded cards resolve to their
+original tokens.
 
 ## Invariant coverage
 

@@ -53,7 +53,7 @@ func run() error {
 		dsn = flag.String("dsn", os.Getenv("VAULT_DSN"),
 			"Postgres DSN; prefer the environment over the command line")
 		keyFile = flag.String("key-file", "",
-			"development key file; omit once a Vault provider exists")
+			"development key file; prefer Vault")
 		dekVersions = flag.String("dek-versions", "",
 			"comma-separated DEK versions to load for decryption, e.g. 1,2; defaults to the newest alone")
 		currentDEK = flag.Int("current-dek", 0,
@@ -64,6 +64,24 @@ func run() error {
 			"start even where mlockall and prctl are unavailable — macOS only, never in production")
 		devInsecureKeyPerms = flag.Bool("dev-allow-insecure-key-permissions", false,
 			"accept a group or world readable key file — CI only")
+		vaultAddr = flag.String("vault-addr", os.Getenv("VAULT_ADDR"),
+			"HashiCorp Vault address; selects Vault over the development key file")
+		vaultMount = flag.String("vault-mount", envOr("VAULT_MOUNT", "secret"),
+			"KV v2 mount point")
+		vaultPrefix = flag.String("vault-prefix", envOr("VAULT_PREFIX", "tokenization"),
+			"path under the mount holding this platform's keys")
+		vaultRoleID = flag.String("vault-role-id", os.Getenv("VAULT_ROLE_ID"),
+			"AppRole role_id")
+		vaultSecretID = flag.String("vault-secret-id", os.Getenv("VAULT_SECRET_ID"),
+			"AppRole secret_id; prefer -vault-secret-id-file, a command line is public")
+		vaultSecretIDFile = flag.String("vault-secret-id-file", os.Getenv("VAULT_SECRET_ID_FILE"),
+			"file holding the AppRole secret_id")
+		vaultToken = flag.String("vault-token", os.Getenv("VAULT_TOKEN"),
+			"static Vault token; development and break-glass only")
+		vaultCACert = flag.String("vault-ca-cert", os.Getenv("VAULT_CACERT"),
+			"CA bundle pinning Vault's certificate")
+		vaultInsecure = flag.Bool("vault-insecure", os.Getenv("VAULT_SKIP_VERIFY") != "",
+			"skip Vault TLS verification — development only")
 		logLevel = flag.String("log-level", "info", "debug, info, warn or error")
 	)
 	flag.Parse()
@@ -84,11 +102,20 @@ func run() error {
 
 	// 2. Fetch the DEKs. The ring permits only PurposeDEK, so this process has
 	//    no code path by which it could obtain k_index.
-	if *keyFile == "" {
-		return errors.New("no key source configured: pass -key-file " +
-			"(a Vault provider is not implemented yet)")
-	}
-	provider, err := keys.NewFileProvider(*keyFile, *devInsecureKeyPerms)
+	provider, err := keys.NewProvider(context.Background(), keys.ProviderConfig{
+		VaultAddress:              *vaultAddr,
+		VaultMount:                *vaultMount,
+		VaultPrefix:               *vaultPrefix,
+		RoleID:                    *vaultRoleID,
+		SecretID:                  *vaultSecretID,
+		SecretIDFile:              *vaultSecretIDFile,
+		Token:                     *vaultToken,
+		VaultCACertFile:           *vaultCACert,
+		VaultInsecureSkipTLS:      *vaultInsecure,
+		KeyFile:                   *keyFile,
+		AllowInsecureKeyFilePerms: *devInsecureKeyPerms,
+		Logger:                    log,
+	})
 	if err != nil {
 		return err
 	}
@@ -266,4 +293,12 @@ func newLogger(level string) *slog.Logger {
 		l = slog.LevelInfo
 	}
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
+}
+
+// envOr returns the environment value or a default.
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
 }

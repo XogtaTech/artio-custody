@@ -81,7 +81,7 @@ func run() error {
 	fs := flag.NewFlagSet("rotate "+phase, flag.ExitOnError)
 	var (
 		dsn        = fs.String("dsn", os.Getenv("ROTATE_DSN"), "Postgres DSN")
-		keyFile    = fs.String("key-file", "", "development key file holding the DEK and k2")
+		keyFile    = fs.String("key-file", "", "development key file holding the DEK and k2; prefer Vault")
 		v1Table    = fs.String("v1-table", "pan_index", "the live generation")
 		v2Table    = fs.String("v2-table", "pan_index_v2", "the generation being built")
 		vaultTable = fs.String("vault-table", "vault", "table holding pan_ct")
@@ -105,6 +105,24 @@ func run() error {
 			"run where mlockall and prctl are unavailable — never in production")
 		devInsecureKeyPerms = fs.Bool("dev-allow-insecure-key-permissions", false,
 			"accept a group or world readable key file — CI only")
+		vaultAddr = fs.String("vault-addr", os.Getenv("VAULT_ADDR"),
+			"HashiCorp Vault address; selects Vault over the development key file")
+		vaultMount = fs.String("vault-mount", envOr("VAULT_MOUNT", "secret"),
+			"KV v2 mount point")
+		vaultPrefix = fs.String("vault-prefix", envOr("VAULT_PREFIX", "tokenization"),
+			"path under the mount holding this platform's keys")
+		vaultRoleID = fs.String("vault-role-id", os.Getenv("VAULT_ROLE_ID"),
+			"AppRole role_id")
+		vaultSecretID = fs.String("vault-secret-id", os.Getenv("VAULT_SECRET_ID"),
+			"AppRole secret_id; prefer -vault-secret-id-file, a command line is public")
+		vaultSecretIDFile = fs.String("vault-secret-id-file", os.Getenv("VAULT_SECRET_ID_FILE"),
+			"file holding the AppRole secret_id")
+		vaultToken = fs.String("vault-token", os.Getenv("VAULT_TOKEN"),
+			"static Vault token; development and break-glass only")
+		vaultCACert = fs.String("vault-ca-cert", os.Getenv("VAULT_CACERT"),
+			"CA bundle pinning Vault's certificate")
+		vaultInsecure = fs.Bool("vault-insecure", os.Getenv("VAULT_SKIP_VERIFY") != "",
+			"skip Vault TLS verification — development only")
 		yes = fs.Bool("yes", false, "skip the confirmation prompt for destructive phases")
 	)
 	fs.Parse(os.Args[2:])
@@ -149,9 +167,6 @@ func run() error {
 	}
 
 	// Everything below needs real keys.
-	if *keyFile == "" {
-		return errors.New("no key source configured: pass -key-file")
-	}
 	if *k2Version == 0 {
 		return errors.New("-k2-version is required: the new k_index generation")
 	}
@@ -166,7 +181,20 @@ func run() error {
 			"k_index and the DEK, which is the combination the design exists to prevent")
 	}
 
-	provider, err := keys.NewFileProvider(*keyFile, *devInsecureKeyPerms)
+	provider, err := keys.NewProvider(ctx, keys.ProviderConfig{
+		VaultAddress:              *vaultAddr,
+		VaultMount:                *vaultMount,
+		VaultPrefix:               *vaultPrefix,
+		RoleID:                    *vaultRoleID,
+		SecretID:                  *vaultSecretID,
+		SecretIDFile:              *vaultSecretIDFile,
+		Token:                     *vaultToken,
+		VaultCACertFile:           *vaultCACert,
+		VaultInsecureSkipTLS:      *vaultInsecure,
+		KeyFile:                   *keyFile,
+		AllowInsecureKeyFilePerms: *devInsecureKeyPerms,
+		Logger:                    log,
+	})
 	if err != nil {
 		return err
 	}
@@ -369,4 +397,12 @@ func mustDummyK2() *keys.Key {
 	material[0] = 1
 	k, _ := ring.Load(keys.PurposeIndex, 1, material)
 	return k
+}
+
+// envOr returns the environment value or a default.
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
 }

@@ -121,11 +121,15 @@ fixable without replacing a standard library primitive:
 |---|---|---|
 | `aes.NewCipher` | the AES key schedule, ~240 bytes derived from the DEK | the standard library allocates and owns it; GCM-SIV also rebuilds one per nonce inside `Seal`/`Open` |
 | `hmac.New` | the ipad/opad state, equivalent to `k_index` | same |
-| Vault client | the response body, JSON scratch buffers, any base64 intermediate | the key is in transit through `net/http` and `encoding/json` before `keys.Ring.Load` can take ownership |
+| Vault client | TLS record buffers inside `net/http` | the key is in transit before this code can take ownership |
 
-`Ring.Load` zeroes the buffer it is handed, including on rejection, which
-shortens the last one as far as the code can. The first two persist for the
-lifetime of the cipher object.
+`Ring.Load` zeroes the buffer it is handed, including on rejection. The Vault
+provider narrows its own contribution further than first written: the response
+body is read into a buffer this code owns, the hex material is extracted as
+bytes rather than unmarshalled into an immutable string, and every intermediate
+is zeroed. What remains outside our control is the TLS record buffer inside
+`net/http`. The AES key schedule and the HMAC ipad/opad persist for the lifetime
+of the cipher object and cannot be avoided at all.
 
 This does not change residual risk 1 — the design already accepts that host root
 reads the key. It does mean the mitigation is narrower than "the key is never on
@@ -313,3 +317,28 @@ choices:
    distinct approvers above a row threshold for bulk export. Rotation cutover and
    key provisioning still have no dual-control mechanism, and whether they need
    one is a policy call.
+
+---
+
+## 13. The test environment does not model the Vault unseal
+
+**Design:** section 14's second open decision is Shamir custodians versus
+Transit auto-unseal, and section 9 warns that "unseal sits ahead of everything"
+on the DR critical path — under Shamir it is a human step before Vault serves
+anything at all.
+
+**Code:** `deploy/testenv` runs Vault in dev mode: in-memory storage,
+auto-unseal, a known root token. Everything downstream of "Vault is unsealed and
+serving" is exercised for real — AppRole authentication, per-service policies,
+KV v2 versioning, and the key fetch on every service start. The unseal itself is
+not modelled.
+
+That is a deliberate limit rather than an oversight. The unseal ceremony is a
+human process — assembling custodians, or standing up a Transit cluster that
+must itself survive the failure — and a script that pretended to rehearse it
+would give false confidence about the thing section 9 says is on the RTO
+critical path.
+
+**What still needs a real rehearsal:** the DR drill in section 9, which the
+design is explicit must include Vault promotion and unseal, not just a database
+failover. That needs the decision in section 14 made first.
