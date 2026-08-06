@@ -18,10 +18,13 @@ package main
 
 import (
 	"context"
+	"crypto/ecdh"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -35,6 +38,8 @@ import (
 
 	"pci.internal/tokenization/core/hygiene"
 	"pci.internal/tokenization/core/keys"
+	"pci.internal/tokenization/core/token"
+	"pci.internal/tokenization/fileio"
 	"pci.internal/tokenization/vaultsvc"
 	"pci.internal/tokenization/vaultsvc/vaultstore"
 )
@@ -82,6 +87,21 @@ func run() error {
 			"CA bundle pinning Vault's certificate")
 		vaultInsecure = flag.Bool("vault-insecure", os.Getenv("VAULT_SKIP_VERIFY") != "",
 			"skip Vault TLS verification — development only")
+		// Bulk export file mode (design section 7). When -export-in is set, the
+		// process reads a token column from a file, seals the detokenized PANs to
+		// the recipient's key, writes the artifact, and exits. It runs here, on
+		// the node that already holds the DEK, and its output is envelope-
+		// encrypted — never a plaintext table on our disk.
+		exportIn      = flag.String("export-in", "", "read a token column from this parquet/avro file, bulk-export and exit")
+		exportOut     = flag.String("export-out", "", "write the sealed export here")
+		exportTokCol  = flag.String("token-column", "token", "name of the token column in the input file")
+		recipientKey  = flag.String("recipient-key", "", "file holding the recipient's X25519 public key (32 raw bytes or hex)")
+		recipientName = flag.String("recipient-name", "", "recipient identity, for the manifest and audit")
+		exportPrin    = flag.String("export-principal", "", "principal requesting the export (must not be an approver)")
+		exportApprov  = flag.String("approvals", "", "comma-separated approver identities (dual control)")
+		exportTTL     = flag.Duration("export-ttl", 0, "artifact lifetime; 0 uses the policy default")
+		exportBatch   = flag.Int("export-batch", fileio.DefaultBatchRows, "rows per read batch in export mode")
+
 		logLevel = flag.String("log-level", "info", "debug, info, warn or error")
 	)
 	flag.Parse()
@@ -197,6 +217,17 @@ func run() error {
 		return err
 	}
 
+	// Export file mode: seal one file and exit. The DEK is already loaded above,
+	// which is exactly where section 7 says this belongs.
+	if *exportIn != "" {
+		return runFileExport(log, vault, fileExportConfig{
+			in: *exportIn, out: *exportOut, tokenCol: *exportTokCol,
+			recipientKeyFile: *recipientKey, recipientName: *recipientName,
+			principal: *exportPrin, approvals: splitCSV(*exportApprov),
+			ttl: *exportTTL, batchRows: *exportBatch,
+		})
+	}
+
 	auth, err := loadPrincipals(*principalsFile)
 	if err != nil {
 		return err
@@ -233,6 +264,179 @@ func run() error {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	return nil
+}
+
+type fileExportConfig struct {
+	in, out          string
+	tokenCol         string
+	recipientKeyFile string
+	recipientName    string
+	principal        string
+	approvals        []string
+	ttl              time.Duration
+	batchRows        int
+}
+
+// runFileExport reads a token column from a file and writes a sealed bulk export
+// (design section 7). The output is envelope-encrypted to the recipient's key
+// before it touches the output path, so a killed run or a misconfigured
+// destination leaks ciphertext, not card numbers. It is written to a temp file
+// and renamed on success so a partial artifact is never left where a downstream
+// job could read it.
+func runFileExport(log *slog.Logger, vault *vaultsvc.Vault, cfg fileExportConfig) error {
+	if cfg.out == "" {
+		return errors.New("-export-in requires -export-out")
+	}
+	if cfg.principal == "" {
+		return errors.New("-export-in requires -export-principal, for the audit trail")
+	}
+	pub, err := loadRecipientKey(cfg.recipientKeyFile)
+	if err != nil {
+		return err
+	}
+
+	tokens, err := readTokenColumn(cfg.in, cfg.tokenCol, cfg.batchRows)
+	if err != nil {
+		return err
+	}
+	if len(tokens) == 0 {
+		return errors.New("export: the input file yielded no tokens")
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
+	tmp := cfg.out + ".partial"
+	outF, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+
+	stats, xerr := vault.Export(ctx, cfg.principal, vaultsvc.DefaultExportPolicy, vaultsvc.ExportRequest{
+		Tokens:        tokens,
+		RecipientName: cfg.recipientName,
+		RecipientKey:  pub,
+		Approvals:     cfg.approvals,
+		TTL:           cfg.ttl,
+	}, outF)
+	// A not-found error still produces a well-formed artifact, so close and keep
+	// it, but surface the error. Any other error discards the partial output.
+	closeErr := outF.Close()
+	var notFound *vaultsvc.ErrTokensNotFound
+	if xerr != nil && !errors.As(xerr, &notFound) {
+		os.Remove(tmp)
+		return fmt.Errorf("export: %w", xerr)
+	}
+	if closeErr != nil {
+		os.Remove(tmp)
+		return closeErr
+	}
+	if err := os.Rename(tmp, cfg.out); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+
+	log.Info("bulk export written",
+		"out", cfg.out, "rows", stats.Rows, "missing", stats.Missing,
+		"bytes", stats.Bytes, "expires_at", stats.ExpiresAt)
+	if xerr != nil {
+		// Report the missing-token condition without failing the artifact.
+		log.Warn("export completed with missing tokens — see section 7 on orphans",
+			"missing", stats.Missing)
+		return xerr
+	}
+	return nil
+}
+
+// readTokenColumn streams the token column out of a parquet/avro file and parses
+// each into a token. Malformed tokens fail the export rather than silently
+// dropping rows — a skipped row in a bulk job is how an orphan hides for months.
+func readTokenColumn(path, column string, batchRows int) ([]token.Token, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var cr fileio.ColumnReader
+	switch fileio.DetectFormat(path) {
+	case fileio.Parquet:
+		info, serr := f.Stat()
+		if serr != nil {
+			return nil, serr
+		}
+		cr, err = fileio.OpenParquetColumn(f, info.Size(), column)
+	case fileio.Avro:
+		cr, err = fileio.OpenAvroColumn(f, column)
+	default:
+		return nil, fmt.Errorf("cannot tell the format of %q from its extension", path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer cr.Close()
+
+	if batchRows <= 0 {
+		batchRows = fileio.DefaultBatchRows
+	}
+	var tokens []token.Token
+	for {
+		buf := make([][]byte, 0, batchRows)
+		buf, rerr := cr.Read(buf, batchRows)
+		for i, b := range buf {
+			t, perr := token.Parse(string(b))
+			if perr != nil {
+				return nil, fmt.Errorf("export: row %d has an invalid token: %w", len(tokens)+i, perr)
+			}
+			tokens = append(tokens, t)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+	}
+	return tokens, nil
+}
+
+// loadRecipientKey reads an X25519 public key: 32 raw bytes, or their hex.
+func loadRecipientKey(path string) (*ecdh.PublicKey, error) {
+	if path == "" {
+		return nil, errors.New("export: -recipient-key is required; the output must be sealed to someone")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	b := raw
+	if len(b) != 32 {
+		// Try hex, tolerating a trailing newline.
+		decoded, derr := hex.DecodeString(strings.TrimSpace(string(raw)))
+		if derr != nil || len(decoded) != 32 {
+			return nil, fmt.Errorf("export: recipient key must be 32 raw bytes or 64 hex chars (X25519), got %d bytes", len(raw))
+		}
+		b = decoded
+	}
+	pub, err := ecdh.X25519().NewPublicKey(b)
+	if err != nil {
+		return nil, fmt.Errorf("export: invalid X25519 public key: %w", err)
+	}
+	return pub, nil
+}
+
+func splitCSV(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // loadPrincipals reads the credential table.

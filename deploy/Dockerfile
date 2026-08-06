@@ -21,6 +21,7 @@ WORKDIR /src
 # The module files first, so a source-only change does not re-resolve modules.
 COPY go.work ./
 COPY core/go.mod core/go.sum* core/
+COPY fileio/go.mod fileio/go.sum* fileio/
 COPY hmacsvc/go.mod hmacsvc/go.sum* hmacsvc/
 COPY vaultsvc/go.mod vaultsvc/go.sum* vaultsvc/
 COPY tokenizesvc/go.mod tokenizesvc/go.sum* tokenizesvc/

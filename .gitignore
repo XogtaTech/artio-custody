@@ -24,3 +24,7 @@ go.work.sum
 secrets/
 testdata/live/
 .testenv/
+
+# stray go build artifacts (binaries share their dir name)
+/core/envtool
+/fileio/feedgen

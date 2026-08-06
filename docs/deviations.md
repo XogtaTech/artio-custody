@@ -627,3 +627,55 @@ not the external penetration test and segmentation test PCI DSS requires. It did
 not exercise the mTLS client-cert path, the file-ingest ingress, OS-level or
 container-escape attacks, sustained load, or fuzzing. It is the floor, not the
 ceiling.
+
+## 21. File paths built and tested — parquet and avro, both directions
+
+The coverage review found that the file ingress the design calls the *dominant*
+path (section 5) was unbuilt, and that bulk export (section 7) existed only as a
+library called from tests. Both are now built and tested end to end, in both
+parquet and avro.
+
+**Where the parser lives, and why.** Section 4 is explicit and in bold: the
+process holding `k_index` must not parse attacker-influenced binary, because
+"Parquet and Avro decoders are a productive memory-safety attack surface." So the
+new code is a separate module, `fileio`, with its own dependencies
+(`parquet-go`, `hamba/avro` — both pure Go, confirmed by `make cgo-audit`). It is
+imported by the tokenize service (which holds no key) and the vault service's
+export path. It never imports `core/keys`. The live suite proves the tokenize
+file job runs off the secrets network — a parser bug there is a crash, not a key.
+
+**What it does.** A flat wide table streams through with one designated column
+transformed in place and every other column passed through:
+
+- **Ingest** (`tokenize -file-in`): the PAN column becomes a token column; the
+  engine hashes over the HMAC socket, merge-scans the shards, and assigns misses
+  under the replication gate. Emit-after-replication falls out of the engine —
+  `Tokenize` returns only once its commits are confirmed by the standby.
+- **Export** (`vaultsvc -export-in`): a token column is read and the PANs are
+  sealed to the recipient's key with the existing envelope. The output is never a
+  plaintext table on our disk — it is envelope-encrypted before it reaches the
+  destination, and written to a temp file renamed on success.
+
+**What it refuses.** Flat scalar tables only. Nested groups, repeated fields and
+non-string key columns are rejected with a clear error rather than parsed —
+every type accepted is more decoder to attack. A single cell is capped at 1 MiB.
+Malformed input is `ErrMalformed` (a 400-class error), never a 500 or a panic:
+every entry point recovers parser panics into errors.
+
+**Testing.** `fileio` has unit tests for the in-place round-trip (both formats,
+passthrough columns, nulls, dup PANs) and for the hardening: garbage, truncation,
+missing column, wrong-type column, oversized cell, nested schema, and no PAN in
+any error. `deploy/testenv/filepath.sh` runs it live: 50 rows tokenized through
+the real engine in each format, a token detokenized back to its original PAN to
+prove the mapping is real, idempotency on re-run, a sealed export that only the
+recipient key can open and a non-recipient key cannot, and six malformed-file
+attacks that each fail cleanly with no panic and no PAN in the logs. It is wired
+into `runall.sh`.
+
+**Still open.** The landing zone itself — authenticated drop, restricted source,
+scheduling — is deployment, not code, and remains for the platform team. The
+schema is flat wide tables; nested/repeated data would need explicit design. And
+avro decodes string cells into Go strings the library owns, so a PAN read from an
+avro file lingers on the heap until GC — the same accepted residual as
+docs/deviations.md §5, and the reason the parser runs on the hardened,
+keyless node.

@@ -8,6 +8,7 @@
 #   verify    properties of a fresh deployment
 #   matrix    54 permutation cells
 #   races     concurrency, multi-process
+#   filepath  parquet/avro tokenize + export end to end, and parser attacks
 #   failures  each dependency removed in turn (ends by wiping dev-mode Vault)
 #   rotate    the section 10.1 runbook
 #   drdrill   failover to site B
@@ -47,7 +48,7 @@ fi
 make verify-no-faults >/tmp/all-nofault.log 2>&1
 record "production binary is fault-free" $? "$(tail -1 /tmp/all-nofault.log)"
 
-for stage in verify matrix races; do
+for stage in verify matrix races filepath; do
   banner "$stage"
   ./deploy/testenv/up.sh >/tmp/all-up.log 2>&1 || { record "$stage" 1 "environment failed to build"; continue; }
   ./deploy/testenv/$stage.sh >/tmp/all-$stage.log 2>&1
