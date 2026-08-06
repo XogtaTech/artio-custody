@@ -6,6 +6,16 @@ design first — this file says what exists in code, not what the system is.
 Where the code departs from the design, it is recorded in
 [`docs/deviations.md`](docs/deviations.md) rather than absorbed silently.
 
+## Guides
+
+- [`docs/implementation-guide.md`](docs/implementation-guide.md) — deploying and
+  operating the platform: components, segmentation, keys, runbooks, testing.
+- [`docs/user-guide.md`](docs/user-guide.md) — for application teams: the API,
+  the file paths, error handling, and staying out of PCI scope.
+- [`docs/security-audit.md`](docs/security-audit.md) — internal security audit.
+- [`docs/pentest.md`](docs/pentest.md) — internal penetration test.
+- [`docs/deviations.md`](docs/deviations.md) — every deviation and finding.
+
 ## Layout
 
 Separate Go modules per service over one shared library, tied together by
@@ -47,9 +57,15 @@ rotatesvc/    the k_index recompute. THE ONE COMPONENT THAT HOLDS BOTH KEYS —
 gateway/      the single entry point — TLS, authn, authz, rate limits,
               fixed-floor timing padding, audit. Holds no key material.
   cmd/gateway
+fileio/       parquet/avro parser — pure Go, its own module, imports no key.
+              The separated file parser (deviations §22): holds nothing.
+  cmd/filetokenize  parser client -> tokenize /v1/batch/tokenize
+  cmd/fileexport    parser client -> vaultsvc /v1/export (sealed)
+  cmd/feedgen       test-feed generator
 
 deploy/postgres/   schema.sql (generated)
-docs/deviations.md
+docs/              implementation-guide, user-guide, security-audit,
+                   pentest, deviations
 ```
 
 All five modules now carry code. `make` targets expand only to directories that
