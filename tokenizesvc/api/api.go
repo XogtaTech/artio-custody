@@ -15,8 +15,13 @@ import (
 	"pci.internal/tokenization/tokenizesvc/pgstore"
 )
 
-// MaxRequestBytes bounds a request body.
+// MaxRequestBytes bounds an interactive request body.
 const MaxRequestBytes = 4 << 20
+
+// MaxBatchRequestBytes bounds a bulk batch body. The file parser is a separate,
+// keyless process that speaks this endpoint; a batch of tens of thousands of
+// PANs is ~20 bytes each, so this is generous.
+const MaxBatchRequestBytes = 64 << 20
 
 // Config parameterises the API.
 type Config struct {
@@ -42,11 +47,12 @@ type HMACClient interface {
 // unix socket, and sealing goes to the vault service over the network. This
 // process holds the lookup structure and talks to Postgres.
 type Server struct {
-	hmac    HMACClient
-	shards  *shard.Store
-	store   *pgstore.Store
-	batcher *microBatcher
-	log     *slog.Logger
+	hmac      HMACClient
+	shards    *shard.Store
+	store     *pgstore.Store
+	tokenizer *batch.Tokenizer
+	batcher   *microBatcher
+	log       *slog.Logger
 }
 
 // NewServer builds the API.
@@ -58,11 +64,12 @@ func NewServer(cfg Config, hmac HMACClient, tokenizer *batch.Tokenizer, shards *
 		cfg.Logger = slog.Default()
 	}
 	return &Server{
-		hmac:    hmac,
-		shards:  shards,
-		store:   store,
-		batcher: newMicroBatcher(tokenizer, cfg.MicroBatchWindow, cfg.MaxMicroBatch),
-		log:     cfg.Logger,
+		hmac:      hmac,
+		shards:    shards,
+		store:     store,
+		tokenizer: tokenizer,
+		batcher:   newMicroBatcher(tokenizer, cfg.MicroBatchWindow, cfg.MaxMicroBatch),
+		log:       cfg.Logger,
 	}, nil
 }
 
@@ -71,6 +78,12 @@ func (s *Server) Routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/lookup", s.handleLookup)
 	mux.HandleFunc("POST /v1/tokenize", s.handleTokenize)
+	// The bulk path for the separated file parser. It runs the whole batch
+	// through the engine at once rather than the micro-batcher, and it is not
+	// padded — the parser is a trusted in-CDE client, not an external caller, so
+	// the timing-oracle mitigation that /v1/tokenize needs does not apply. It is
+	// never exposed at the gateway.
+	mux.HandleFunc("POST /v1/batch/tokenize", s.handleBatchTokenize)
 	mux.HandleFunc("GET /health", s.handleHealth)
 	return mux
 }
@@ -175,6 +188,55 @@ func (s *Server) handleTokenize(w http.ResponseWriter, r *http.Request) {
 		tokens[i] = tok.String()
 	}
 
+	s.respond(w, http.StatusOK, tokenizeResponse{Tokens: tokens})
+}
+
+type batchTokenizeRequest struct {
+	PANs    []string `json:"pans"`
+	BatchID int64    `json:"batch_id"`
+}
+
+// handleBatchTokenize is the bulk endpoint the separated file parser calls. It
+// runs one whole batch through the engine — dedupe, merge-scan, replication-
+// gated assign — and returns the tokens in request order.
+//
+// This is the point of the split: the parser holds no key, no shards and no
+// database. It parses the hostile file and speaks only this KV request; the
+// engine that holds the lookup structure never touches a parquet.
+func (s *Server) handleBatchTokenize(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, MaxBatchRequestBytes)
+	var req batchTokenizeRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		s.log.Warn("malformed batch body", "path", r.URL.Path)
+		s.fail(w, http.StatusBadRequest, "malformed request body")
+		return
+	}
+
+	pans, ok := s.parsePANs(w, req.PANs)
+	if !ok {
+		return
+	}
+	defer zeroAll(pans)
+
+	res, err := s.tokenizer.Tokenize(r.Context(), req.BatchID, pans)
+	if err != nil {
+		if errors.Is(err, pgstore.ErrReplicationNotEnforced) {
+			s.log.Error("batch assignment refused, replication not enforced", "error", err)
+			s.fail(w, http.StatusServiceUnavailable,
+				"token assignment is suspended: no confirmed standby")
+			return
+		}
+		s.log.Error("batch tokenize failed", "error", err, "rows", len(pans))
+		s.fail(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	tokens := make([]string, len(res.Tokens))
+	for i, t := range res.Tokens {
+		tokens[i] = t.String()
+	}
 	s.respond(w, http.StatusOK, tokenizeResponse{Tokens: tokens})
 }
 

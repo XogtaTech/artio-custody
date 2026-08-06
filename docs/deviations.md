@@ -637,24 +637,27 @@ parquet and avro.
 
 **Where the parser lives, and why.** Section 4 is explicit and in bold: the
 process holding `k_index` must not parse attacker-influenced binary, because
-"Parquet and Avro decoders are a productive memory-safety attack surface." So the
-new code is a separate module, `fileio`, with its own dependencies
-(`parquet-go`, `hamba/avro` — both pure Go, confirmed by `make cgo-audit`). It is
-imported by the tokenize service (which holds no key) and the vault service's
-export path. It never imports `core/keys`. The live suite proves the tokenize
-file job runs off the secrets network — a parser bug there is a crash, not a key.
+"Parquet and Avro decoders are a productive memory-safety attack surface." The
+parser code is a separate module, `fileio`, with its own dependencies
+(`parquet-go`, `hamba/avro` — both pure Go, confirmed by `make cgo-audit`) and it
+never imports `core/keys`. It runs in its **own process**, separate not just from
+the key-holder but from the engine — see §22 for why that split is stronger than
+the design's co-located "ETL engine" box.
 
 **What it does.** A flat wide table streams through with one designated column
 transformed in place and every other column passed through:
 
-- **Ingest** (`tokenize -file-in`): the PAN column becomes a token column; the
-  engine hashes over the HMAC socket, merge-scans the shards, and assigns misses
-  under the replication gate. Emit-after-replication falls out of the engine —
-  `Tokenize` returns only once its commits are confirmed by the standby.
-- **Export** (`vaultsvc -export-in`): a token column is read and the PANs are
-  sealed to the recipient's key with the existing envelope. The output is never a
-  plaintext table on our disk — it is envelope-encrypted before it reaches the
-  destination, and written to a temp file renamed on success.
+- **Ingest** (`filetokenize` client → tokenize `/v1/batch/tokenize`): the parser
+  reads the file, sends a batch of PANs, and writes the returned tokens into the
+  PAN column's place. The engine hashes over the HMAC socket, merge-scans the
+  shards, and assigns misses under the replication gate. Emit-after-replication
+  falls out of the engine — the batch call returns only once its commits are
+  confirmed by the standby.
+- **Export** (`fileexport` client → vaultsvc `/v1/export`): the parser reads the
+  token column and receives a sealed stream. Decryption and re-sealing happen in
+  the vault service, on the node that holds the DEK; the parser handles only
+  tokens and ciphertext and never sees a PAN. The output is envelope-encrypted
+  before it reaches disk, written to a temp file renamed on success.
 
 **What it refuses.** Flat scalar tables only. Nested groups, repeated fields and
 non-string key columns are rejected with a clear error rather than parsed —
@@ -665,17 +668,55 @@ every entry point recovers parser panics into errors.
 **Testing.** `fileio` has unit tests for the in-place round-trip (both formats,
 passthrough columns, nulls, dup PANs) and for the hardening: garbage, truncation,
 missing column, wrong-type column, oversized cell, nested schema, and no PAN in
-any error. `deploy/testenv/filepath.sh` runs it live: 50 rows tokenized through
-the real engine in each format, a token detokenized back to its original PAN to
-prove the mapping is real, idempotency on re-run, a sealed export that only the
-recipient key can open and a non-recipient key cannot, and six malformed-file
-attacks that each fail cleanly with no panic and no PAN in the logs. It is wired
-into `runall.sh`.
+any error. `deploy/testenv/filepath.sh` runs it live through the separated
+clients (see §22): 50 rows tokenized in each format, a token detokenized back to
+its original PAN to prove the mapping is real, idempotency, a sealed export only
+the recipient key can open, and six malformed-file attacks that fail cleanly. It
+is wired into `runall.sh`.
 
 **Still open.** The landing zone itself — authenticated drop, restricted source,
 scheduling — is deployment, not code, and remains for the platform team. The
-schema is flat wide tables; nested/repeated data would need explicit design. And
-avro decodes string cells into Go strings the library owns, so a PAN read from an
-avro file lingers on the heap until GC — the same accepted residual as
-docs/deviations.md §5, and the reason the parser runs on the hardened,
-keyless node.
+schema is flat wide tables; nested/repeated data would need explicit design (the
+key/value split in §22 makes that the parser's problem alone, not the engine's).
+And avro decodes string cells into Go strings the library owns, so a PAN read
+from an avro file lingers on the heap until GC — the same accepted residual as §5.
+
+## 22. The file parser is a separate process, not just a separate module
+
+§21 first put the parser inside the tokenize service — a separate module, but the
+same process that holds the shard lookup structure, the HMAC socket and the
+database connection. That co-locates the untrusted decoder with nearly everything
+sensitive except the keys themselves, which is a smaller version of the exact
+problem §4 warns about. The design's own "ETL engine" box does the same: it
+parses *and* holds the shards and the DB.
+
+So the parser was pulled out into its own process that holds **nothing**. It
+parses the hostile file, speaks a key/value request to the engine, and writes the
+result. Its whole world is the file it reads and one client credential.
+
+- **Ingest.** A new unpadded batch endpoint, `POST /v1/batch/tokenize` on the
+  tokenize service, runs a whole batch through the engine at once. It is internal
+  and never exposed at the gateway, so it does not need the interactive
+  endpoint's timing-oracle padding. The `filetokenize` client calls it.
+- **Export.** A new streaming endpoint, `POST /v1/export` on the vault service,
+  takes tokens and a recipient key and streams back the sealed artifact. The
+  `fileexport` client calls it and only ever holds tokens and ciphertext.
+
+**What the split buys.** A parquet/avro CVE in the co-located version was RCE with
+the HMAC oracle, the full `pan_hmac → token` lookup structure, a Postgres
+connection and the vault-store credential all in reach. In the split, the same
+CVE yields a process with the file, the current batch, and a rate-limited,
+audited API credential — nothing more. It does **not** remove the parser from PCI
+scope (it still touches plaintext PANs on ingest), but it collapses the blast
+radius, and the export parser touches no PAN at all.
+
+Both client binaries import only `fileio` and the standard library — no engine,
+key, or crypto packages — so the separation is enforced by the compiler, not just
+the deployment. `filepath.sh` proves the parser container runs on the app network
+only, with no shard, hmac or config volume: a parser bug is a crash in an empty
+box, not a key.
+
+**Enforced by mTLS on the PAN hop.** PANs now cross a network boundary
+(parser → engine) instead of a function call. The clients speak TLS 1.2+ with an
+optional client certificate; the dev environment runs plaintext like the rest of
+it, and production supplies `-client-cert`/`-ca-cert`.

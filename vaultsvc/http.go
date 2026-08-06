@@ -1,11 +1,14 @@
 package vaultsvc
 
 import (
+	"crypto/ecdh"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"pci.internal/tokenization/core/pan"
@@ -29,6 +32,10 @@ import (
 // 16-hex-character tokens; 8 MB is roughly 250k of them, comfortably above any
 // legitimate batch and far below anything that threatens the process.
 const MaxRequestBytes = 8 << 20
+
+// MaxExportRequestBytes bounds a bulk export request. The body is a list of
+// tokens (16 hex chars each), so this holds a few million.
+const MaxExportRequestBytes = 128 << 20
 
 // Handler serves the vault API.
 type Handler struct {
@@ -54,6 +61,11 @@ func (h *Handler) Routes() *http.ServeMux {
 	mux.HandleFunc("POST /v1/store", h.handleStore)
 	mux.HandleFunc("POST /v1/fetch", h.handleFetch)
 	mux.HandleFunc("POST /v1/attributes", h.handleAttributes)
+	// Bulk export streams a sealed artifact. The separated export parser calls
+	// this with a list of tokens and a recipient key; the PANs are decrypted and
+	// re-sealed here, on the node that holds the DEK, and only ciphertext leaves.
+	// The parser never sees a PAN.
+	mux.HandleFunc("POST /v1/export", h.handleExport)
 	mux.HandleFunc("GET /health", h.handleHealth)
 
 	// The gateway stamps every call it forwards; this picks the id up so the
@@ -250,6 +262,118 @@ func (h *Handler) handleAttributes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.respond(w, http.StatusOK, map[string]any{"attributes": attrs})
+}
+
+type exportRequestJSON struct {
+	Tokens        []string `json:"tokens"`
+	RecipientKey  string   `json:"recipient_key"` // hex X25519 public key
+	RecipientName string   `json:"recipient_name"`
+	Approvals     []string `json:"approvals"`
+	TTLSeconds    int      `json:"ttl_seconds"`
+}
+
+// deferredResponse holds back the 200 until the first byte is written, so a
+// policy rejection that happens before any output can still send a 4xx.
+type deferredResponse struct {
+	w     http.ResponseWriter
+	wrote bool
+}
+
+func (d *deferredResponse) Write(b []byte) (int, error) {
+	if !d.wrote {
+		d.wrote = true
+		d.w.WriteHeader(http.StatusOK)
+	}
+	return d.w.Write(b)
+}
+
+// handleExport streams a sealed bulk export to the caller. The caller is the
+// separated export parser: it sends tokens and a recipient key and receives the
+// envelope-encrypted artifact. Decryption and re-sealing happen here, where the
+// DEK is; the parser handles only tokens and ciphertext.
+func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request) {
+	principal, ok := h.authenticate(w, r)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, MaxExportRequestBytes)
+	var req exportRequestJSON
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		h.respond(w, http.StatusBadRequest, map[string]any{"error": "malformed request body"})
+		return
+	}
+
+	if err := principal.Authorize(CapFetchBulk, len(req.Tokens)); err != nil {
+		h.fail(w, r, principal, err)
+		return
+	}
+	tokens, err := parseTokens(req.Tokens)
+	if err != nil {
+		h.fail(w, r, principal, err)
+		return
+	}
+	pub, err := parseX25519Hex(req.RecipientKey)
+	if err != nil {
+		h.respond(w, http.StatusBadRequest, map[string]any{"error": "invalid recipient key"})
+		return
+	}
+
+	// Trailers carry the row/missing counts, which are only known once the whole
+	// stream has been produced.
+	w.Header().Set("Trailer", "X-Rows, X-Missing-Count")
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+
+	dw := &deferredResponse{w: w}
+	stats, xerr := h.vault.Export(r.Context(), principal.Name, DefaultExportPolicy, ExportRequest{
+		Tokens:        tokens,
+		RecipientName: req.RecipientName,
+		RecipientKey:  pub,
+		Approvals:     req.Approvals,
+		TTL:           time.Duration(req.TTLSeconds) * time.Second,
+	}, dw)
+
+	if dw.wrote {
+		w.Header().Set("X-Rows", strconv.Itoa(stats.Rows))
+		w.Header().Set("X-Missing-Count", strconv.Itoa(stats.Missing))
+	}
+
+	var notFound *ErrTokensNotFound
+	switch {
+	case xerr == nil:
+		return
+	case errors.As(xerr, &notFound):
+		// A well-formed artifact was still written; the missing count is in the
+		// trailer. Section 7: a silently skipped row is how an orphan hides.
+		h.log.Warn("bulk export completed with missing tokens", "missing", stats.Missing)
+	case !dw.wrote:
+		// Nothing was streamed, so a status line is still ours to send. Policy
+		// rejections are the caller's fault; anything else is ours.
+		if errors.Is(xerr, ErrApprovalRequired) {
+			h.log.Warn("export denied: approval", "principal", principal.Name)
+			h.respond(w, http.StatusForbidden, map[string]any{"error": "export requires additional approval"})
+		} else if errors.Is(xerr, ErrNoRecipientKey) {
+			h.respond(w, http.StatusBadRequest, map[string]any{"error": "export requires a recipient key"})
+		} else {
+			h.log.Warn("export refused by policy", "principal", principal.Name, "error", xerr)
+			h.respond(w, http.StatusBadRequest, map[string]any{"error": "export refused by policy"})
+		}
+	default:
+		// The stream had already begun, so the status is 200 and cannot change.
+		// The artifact is incomplete; log it — the client will see a short body.
+		h.log.Error("bulk export failed mid-stream", "principal", principal.Name, "error", xerr)
+	}
+}
+
+// parseX25519Hex decodes a hex-encoded X25519 public key.
+func parseX25519Hex(s string) (*ecdh.PublicKey, error) {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		return nil, fmt.Errorf("recipient key is not hex")
+	}
+	return ecdh.X25519().NewPublicKey(b)
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {

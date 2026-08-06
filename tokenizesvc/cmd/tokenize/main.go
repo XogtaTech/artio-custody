@@ -37,7 +37,6 @@ import (
 
 	"pci.internal/tokenization/core/hmacwire"
 	"pci.internal/tokenization/core/shard"
-	"pci.internal/tokenization/fileio"
 	"pci.internal/tokenization/tokenizesvc/api"
 	"pci.internal/tokenization/tokenizesvc/batch"
 	"pci.internal/tokenization/tokenizesvc/pgstore"
@@ -80,16 +79,6 @@ func run() error {
 		dualWriteKeyVersion = flag.Int("dual-write-key-version", 0,
 			"k_index version for the generation being built; the HMAC service "+
 				"must have it loaded")
-
-		// File mode (design section 5, the dominant path). When -file-in is set,
-		// the process runs one file through the batch engine and exits instead of
-		// serving. The parser runs here, in the process that holds no key.
-		fileIn      = flag.String("file-in", "", "tokenize this parquet/avro file and exit (section 5)")
-		fileOut     = flag.String("file-out", "", "write the tokenized file here; format must match -file-in")
-		panColumn   = flag.String("pan-column", "pan", "name of the PAN column in the input file")
-		tokenColumn = flag.String("token-column", "token", "name of the token column in the output file")
-		fileBatch   = flag.Int("file-batch", fileio.DefaultBatchRows, "rows per batch in file mode")
-		batchIDBase = flag.Int64("batch-id-base", 0, "batch_id of the first batch in file mode")
 
 		requireLuhn = flag.Bool("require-luhn", false,
 			"reject rows whose check digit does not validate")
@@ -196,19 +185,6 @@ func run() error {
 		return err
 	}
 
-	// File mode: run one file and exit. This is the section 5 path — the parser
-	// is here, in the process that holds no key.
-	if *fileIn != "" {
-		if *fileOut == "" {
-			return errors.New("-file-in requires -file-out")
-		}
-		return runFileTokenize(log, tokenizer, fileTokenizeConfig{
-			in: *fileIn, out: *fileOut,
-			panCol: *panColumn, tokenCol: *tokenColumn,
-			batchRows: *fileBatch, batchIDBase: *batchIDBase,
-		})
-	}
-
 	apiServer, err := api.NewServer(api.Config{
 		MicroBatchWindow: *microBatchWindow,
 		MaxMicroBatch:    *maxMicroBatch,
@@ -261,109 +237,6 @@ func run() error {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer shutdownCancel()
 	return srv.Shutdown(shutdownCtx)
-}
-
-type fileTokenizeConfig struct {
-	in, out          string
-	panCol, tokenCol string
-	batchRows        int
-	batchIDBase      int64
-}
-
-// runFileTokenize is the section 5 flow end to end: read a file, hand each batch
-// of PANs to the tokenizer (which hashes via the HMAC socket, merge-scans the
-// shards, and assigns misses under the replication gate), and write the file
-// back with the PAN column replaced by the token column.
-//
-// Emit-after-replication falls out of the engine: Tokenize returns only once its
-// commits are confirmed by the synchronous standby, and only then is the batch's
-// output written. A crash mid-file leaves a partial output and fully-committed,
-// idempotent assignments — re-running produces the same tokens.
-func runFileTokenize(log *slog.Logger, tokenizer *batch.Tokenizer, cfg fileTokenizeConfig) error {
-	inFmt := fileio.DetectFormat(cfg.in)
-	outFmt := fileio.DetectFormat(cfg.out)
-	if inFmt == fileio.Unknown {
-		return fmt.Errorf("cannot tell the format of %q from its extension (.parquet or .avro)", cfg.in)
-	}
-	if outFmt != inFmt {
-		return fmt.Errorf("input is %s but output %q is %s; they must match", inFmt, cfg.out, outFmt)
-	}
-
-	// A signal-cancellable context: a file run can be long, and Ctrl-C should
-	// stop it between batches, not corrupt one.
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
-
-	inF, err := os.Open(cfg.in)
-	if err != nil {
-		return err
-	}
-	defer inF.Close()
-	info, err := inF.Stat()
-	if err != nil {
-		return err
-	}
-
-	// Write to a temporary file and rename on success, so a failed or killed run
-	// never leaves a half-written output that a downstream job might pick up.
-	tmp := cfg.out + ".partial"
-	outF, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	cleanup := func() { outF.Close(); os.Remove(tmp) }
-
-	// The transform callback. Null cells carry no PAN and must stay null, so they
-	// are compacted out before tokenization and left out of the output value.
-	batchIdx := cfg.batchIDBase
-	fn := func(_ int64, pans [][]byte) ([]string, error) {
-		out := make([]string, len(pans))
-		real := make([][]byte, 0, len(pans))
-		idx := make([]int, 0, len(pans))
-		for i, p := range pans {
-			if p != nil {
-				real = append(real, p)
-				idx = append(idx, i)
-			}
-		}
-		if len(real) > 0 {
-			res, err := tokenizer.Tokenize(ctx, batchIdx, real)
-			if err != nil {
-				return nil, err
-			}
-			for j, tk := range res.Tokens {
-				out[idx[j]] = tk.String()
-			}
-		}
-		batchIdx++
-		return out, nil
-	}
-
-	start := time.Now()
-	var st fileio.Stats
-	switch inFmt {
-	case fileio.Parquet:
-		st, err = fileio.TransformParquet(inF, info.Size(), outF, cfg.panCol, cfg.tokenCol, cfg.batchRows, fn)
-	case fileio.Avro:
-		st, err = fileio.TransformAvro(inF, outF, cfg.panCol, cfg.tokenCol, cfg.batchRows, fn)
-	}
-	if err != nil {
-		cleanup()
-		return fmt.Errorf("tokenizing %s: %w", cfg.in, err)
-	}
-	if err := outF.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, cfg.out); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-
-	log.Info("file tokenized",
-		"in", cfg.in, "out", cfg.out, "format", inFmt.String(),
-		"rows", st.Rows, "batches", st.Batches, "duration", time.Since(start))
-	return nil
 }
 
 func newLogger(level string) *slog.Logger {

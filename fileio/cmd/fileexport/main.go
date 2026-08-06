@@ -1,0 +1,259 @@
+// Command fileexport is the export parser, separated from the DEK.
+//
+// It reads a token column from a parquet/avro file and asks the vault service to
+// seal the corresponding PANs to a recipient key. What comes back is ciphertext,
+// which it writes out. This process never holds the DEK and never sees a PAN:
+// its input is tokens, its output is an envelope. A decoder bug here is a crash
+// in a box with a token list and a sealed blob — not a key.
+//
+//	file -> [parse token column] -> POST /v1/export -> [sealed stream] -> file
+//
+// The old co-located mode ran this parsing on the DEK-holding node; moving it
+// out is the same separation the ingest path got, applied to the more sensitive
+// side. Imports are fileio and the standard library only.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"pci.internal/tokenization/fileio"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "fileexport:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	var (
+		in            = flag.String("in", "", "input parquet/avro file with a token column")
+		out           = flag.String("out", "", "write the sealed export here")
+		endpoint      = flag.String("endpoint", "", "vault service base URL, e.g. http://tok-vaultsvc:8443")
+		tokenColumn   = flag.String("token-column", "token", "token column in the input")
+		recipientFile = flag.String("recipient-key", "", "recipient X25519 public key file (32 raw bytes or hex)")
+		recipientName = flag.String("recipient-name", "", "recipient identity for the manifest")
+		approvals     = flag.String("approvals", "", "comma-separated approver identities")
+		ttl           = flag.Duration("ttl", 0, "artifact lifetime; 0 uses the policy default")
+		credential    = flag.String("credential", os.Getenv("VAULT_EXPORT_CREDENTIAL"), "bearer credential for the endpoint")
+		batchRows     = flag.Int("batch", fileio.DefaultBatchRows, "rows per read batch")
+		timeout       = flag.Duration("timeout", 30*time.Minute, "overall timeout")
+		clientCert    = flag.String("client-cert", "", "client certificate for mTLS")
+		clientKey     = flag.String("client-key", "", "client key for mTLS")
+		caCert        = flag.String("ca-cert", "", "CA bundle pinning the vault service certificate")
+	)
+	flag.Parse()
+
+	if *in == "" || *out == "" || *endpoint == "" || *recipientFile == "" {
+		return errors.New("-in, -out, -endpoint and -recipient-key are required")
+	}
+
+	recipientHex, err := loadRecipientHex(*recipientFile)
+	if err != nil {
+		return err
+	}
+	tokens, err := readTokenColumn(*in, *tokenColumn, *batchRows)
+	if err != nil {
+		return err
+	}
+	if len(tokens) == 0 {
+		return errors.New("the input file yielded no tokens")
+	}
+
+	client, err := buildClient(*timeout, *clientCert, *clientKey, *caCert)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
+	body, err := json.Marshal(map[string]any{
+		"tokens":         tokens,
+		"recipient_key":  recipientHex,
+		"recipient_name": *recipientName,
+		"approvals":      splitCSV(*approvals),
+		"ttl_seconds":    int(ttl.Seconds()),
+	})
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "POST", *endpoint+"/v1/export", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if *credential != "" {
+		req.Header.Set("Authorization", "Bearer "+*credential)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		var e struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&e)
+		if e.Error != "" {
+			return fmt.Errorf("vault service returned %d: %s", resp.StatusCode, e.Error)
+		}
+		return fmt.Errorf("vault service returned %d", resp.StatusCode)
+	}
+
+	// Stream the sealed bytes to a temp file, renamed on success.
+	tmp := *out + ".partial"
+	outF, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	n, cerr := io.Copy(outF, resp.Body)
+	closeErr := outF.Close()
+	if cerr != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("streaming sealed export: %w", cerr)
+	}
+	if closeErr != nil {
+		os.Remove(tmp)
+		return closeErr
+	}
+	if err := os.Rename(tmp, *out); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+
+	// Trailers arrive after the body is fully read.
+	missing := resp.Trailer.Get("X-Missing-Count")
+	rows := resp.Trailer.Get("X-Rows")
+	fmt.Printf("exported in=%s out=%s bytes=%d rows=%s missing=%s\n", *in, *out, n, rows, missing)
+	if missing != "" && missing != "0" {
+		fmt.Fprintf(os.Stderr, "warning: %s tokens were not found — see section 7 on orphans\n", missing)
+	}
+	return nil
+}
+
+// readTokenColumn extracts the token column as a list of strings. It reads only
+// tokens; no PAN is ever in this process.
+func readTokenColumn(path, column string, batchRows int) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var cr fileio.ColumnReader
+	switch fileio.DetectFormat(path) {
+	case fileio.Parquet:
+		info, serr := f.Stat()
+		if serr != nil {
+			return nil, serr
+		}
+		cr, err = fileio.OpenParquetColumn(f, info.Size(), column)
+	case fileio.Avro:
+		cr, err = fileio.OpenAvroColumn(f, column)
+	default:
+		return nil, fmt.Errorf("cannot tell the format of %q", path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer cr.Close()
+
+	if batchRows <= 0 {
+		batchRows = fileio.DefaultBatchRows
+	}
+	var tokens []string
+	for {
+		buf := make([][]byte, 0, batchRows)
+		buf, rerr := cr.Read(buf, batchRows)
+		for _, b := range buf {
+			if b != nil {
+				tokens = append(tokens, string(b))
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+	}
+	return tokens, nil
+}
+
+// loadRecipientHex reads an X25519 public key (32 raw bytes or hex) and returns
+// its hex form for the request body.
+func loadRecipientHex(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) == 32 {
+		return hex.EncodeToString(raw), nil
+	}
+	s := strings.TrimSpace(string(raw))
+	if b, derr := hex.DecodeString(s); derr == nil && len(b) == 32 {
+		return s, nil
+	}
+	return "", fmt.Errorf("recipient key must be 32 raw bytes or 64 hex chars, got %d bytes", len(raw))
+}
+
+func splitCSV(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func buildClient(timeout time.Duration, certFile, keyFile, caFile string) (*http.Client, error) {
+	if certFile == "" && keyFile == "" && caFile == "" {
+		return &http.Client{Timeout: timeout}, nil
+	}
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if certFile != "" || keyFile != "" {
+		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return nil, fmt.Errorf("loading client certificate: %w", err)
+		}
+		tlsCfg.Certificates = []tls.Certificate{cert}
+	}
+	if caFile != "" {
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("no certificates in %s", caFile)
+		}
+		tlsCfg.RootCAs = pool
+	}
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{TLSClientConfig: tlsCfg}}, nil
+}

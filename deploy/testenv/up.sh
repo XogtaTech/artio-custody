@@ -191,6 +191,11 @@ cat > "$STATE/vault-principals.json" <<'EOF'
     "Name": "gateway",
     "Capabilities": ["vault:fetch", "vault:attributes", "vault:attributes:bin"],
     "MaxRows": 1000, "CDEAttested": true
+  },
+  "vault-export-credential-00000001": {
+    "Name": "batch-exporter",
+    "Capabilities": ["vault:fetch:bulk"],
+    "MaxRows": 1000000, "CDEAttested": true
   }
 }
 EOF
@@ -226,7 +231,8 @@ ok "shards, config and socket volumes prepared"
 say "images"
 for spec in hmacsvc:hmacsvc/cmd/hmacsvc vaultsvc:vaultsvc/cmd/vaultsvc \
             tokenize:tokenizesvc/cmd/tokenize gateway:gateway/cmd/gateway \
-            rotate:rotatesvc/cmd/rotate; do
+            rotate:rotatesvc/cmd/rotate \
+            filetokenize:fileio/cmd/filetokenize fileexport:fileio/cmd/fileexport; do
   docker build -q --build-arg SERVICE="${spec#*:}" -t "tok/${spec%%:*}" \
     -f deploy/Dockerfile . >/dev/null
   ok "tok/${spec%%:*}"
