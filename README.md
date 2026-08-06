@@ -229,14 +229,19 @@ unseal is not. There is also no TLS between services.
 ./deploy/testenv/up.sh && ./deploy/testenv/drdrill.sh
 ```
 
-Pulls the primary, promotes the standby, and restarts the platform against it —
-with every service re-authenticating to Vault and re-fetching its key. Then the
-two assertions section 9 actually requires: **tokenize a NEW PAN and detokenize
-a token issued BEFORE the failover.** 12 checks.
+Two complete sites. Site B runs warm against the read-only standby — serving
+detokenization but refusing to assign — then site A is stopped entirely, every
+process and not just Postgres, and site B takes over.
 
-It also surfaces an operational trap worth knowing before you need it: the
-promoted node has no standby, so the replication gate blocks writes until one
-exists or the risk is explicitly accepted. See `docs/deviations.md` §17.
+Vault's own DR is out of scope: that is the Vault team's, and their contract is
+that a DR-site service's endpoint resolves to the right keys. What this tests is
+ours — that our processes at the DR site fetch their own keys, serve reads
+throughout, and can **tokenize a NEW PAN and detokenize a token issued on the
+lost site**.
+
+Two things it surfaces, both in `docs/deviations.md` §17: the DR tokenize tier
+needs a restart at promotion to rebuild its delta, and the promoted node has no
+standby so the replication gate blocks writes until one exists.
 
 ### The rotation rehearsal
 

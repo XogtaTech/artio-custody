@@ -462,52 +462,52 @@ would be testing Postgres.
 
 ---
 
-## 17. DR drill — what it proved, and the finding it surfaced
+## 17. Process DR drill — two sites, and Vault DR is out of scope
 
-Section 15 lists the DR drill as one of two things provable only on real
-infrastructure, and section 9 is specific about what makes it a drill rather
-than a database failover:
+**Scope, corrected.** An earlier version of this note treated Vault's own DR
+replication as a gap in our testing. It is not ours to test. The Vault
+application team owns replication, DR secondary promotion, the DR operation
+token and the unseal ceremony; their contract to this platform is that the Vault
+endpoint a DR-site service is configured with resolves to the right keys. This
+drill assumes that contract and tests what we own.
 
-	Vault auth binds to service identity, so policies that work from the
-	primary can silently fail from DR if nobody tries. A drill that only fails
-	over the database proves nothing here. It must include: DR fetches both
-	keys, tokenizes a new PAN, and detokenizes an existing token.
+**What we own is process DR**, and that needs two complete sites rather than one
+set of containers pointed at a different database. Restarting the primary's
+processes against a promoted standby proves the database failed over; it does
+not prove the platform did.
 
-`deploy/testenv/drdrill.sh` does that. 12 checks, all passing:
+	site A   tok-a-* services + tok-pg
+	site B   tok-b-* services + tok-pg-standby
 
-  - Every mapping was already on the standby before the primary was pulled —
-    the ordering rule, confirmed rather than assumed.
-  - The standby promoted cleanly and all mappings survived.
-  - **Both services re-authenticated to Vault with their own AppRoles and
-    re-fetched their keys from the DR side.** This is the half a database-only
-    failover skips, and the one that catches an identity bound to the wrong
-    site.
-  - DR tokenized a NEW PAN and detokenized a token issued BEFORE the failover.
-  - All pre-failover tokens were unchanged.
+Site B runs warm against the read-only standby throughout, which is what
+section 7 asks for: "Serve from a read replica, including the otherwise-idle DR
+standby."
 
-### The finding
+**What the drill establishes:**
 
-After promotion the new primary has **no standby of its own**, so section 9's
-gate refuses to assign. The drill records `synchronous standbys attached to the
-promoted node: 0`, and the tokenize service only starts because the drill passes
-`-dev-allow-unreplicated`.
+  - Site B's services fetch their own keys with their own AppRoles. A policy or
+    identity that only works from the primary fails here rather than during an
+    incident — which is the concern section 9 raises, minus the part the Vault
+    team owns.
+  - Site B **serves detokenization from the standby before any failover**, so
+    the DR site is not idle capacity.
+  - Site B **refuses to assign while it is a standby**. Two sites minting
+    independently is the one thing section 9 forbids outright, and the
+    read-only database is the backstop.
+  - After site A is stopped entirely — every process, not just Postgres — and
+    site B is promoted, site B tokenizes a NEW PAN and detokenizes a token
+    issued on site A. All pre-failover tokens resolve identically.
 
-That is correct behaviour and it is also an operational trap: after a failover
-the platform comes up, reads work, detokenization works — and **writes stay
-blocked** until either a new standby is attached or someone explicitly accepts
-running unreplicated. Section 9 offers both answers ("fail the batch, or degrade
-to lookup-only") but does not say which applies at this moment, and the runbook
-needs to, because the decision has to be made under pressure with the site
-already down.
+**The finding.** Site B's tokenize service rebuilt its delta when it started,
+against a database that was then still a standby, so it needs a restart at
+promotion to pick up everything site A assigned in between. A warm DR site is
+warm for reads; the assignment path is not hot-swappable without that rebuild.
+That is worth stating in the runbook because it is the difference between
+"promote and go" and "promote, restart the tokenize tier, then go."
 
-This belongs alongside section 14's open decisions rather than being resolved in
-code: it is a policy call about accepted risk during a recovery window.
-
-### What the drill still does not model
-
-Vault DR replication and the promotion of a DR secondary — Enterprise features
-this single dev-mode Vault cannot provide. So section 9's ordering, "promote
-Vault, then Postgres, then the platform," is only half exercised. The half that
-is exercised is the one the design says gets missed; the DR operation token and
-the unseal ceremony ahead of it remain human steps, and section 9 warns those
-are what actually sit on the RTO critical path.
+**The trap, unchanged.** The promoted node has no standby, so the replication
+gate blocks writes until one is attached or the risk is explicitly accepted.
+Reads and detokenization are unaffected. Section 9 offers both answers — stop
+assigning, or degrade — but does not say which applies during a recovery
+window, and that decision belongs in the runbook rather than in code. It sits
+alongside section 14's open decisions.

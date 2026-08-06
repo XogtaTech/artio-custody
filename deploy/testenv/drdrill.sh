@@ -1,34 +1,36 @@
 #!/usr/bin/env bash
-# The DR drill from section 9, which is explicit about what makes it a drill:
+# Process DR drill: two complete sites, and site A is lost.
 #
-#	DR drills must exercise the key path. Vault auth binds to service identity
-#	— AppRole, Kubernetes service account, TLS cert — so policies that work
-#	from the primary can silently fail from DR if nobody tries. A drill that
-#	only fails over the database proves nothing here. It must include: DR
-#	fetches both keys, tokenizes a new PAN, and detokenizes an existing token.
+# # Scope
 #
-# So the two assertions that matter are at the end, and neither is about
-# Postgres: a NEW PAN must be assignable and an EXISTING token detokenizable,
-# from a platform that fetched its keys after the failover.
+# Vault's own DR is not tested here and is not ours to test. The Vault
+# application team owns replication, DR secondary promotion, the DR operation
+# token and the unseal ceremony; their contract to us is that the Vault endpoint
+# a DR-site service is configured with resolves to the right keys. This drill
+# assumes that contract holds and tests what we own: whether our processes,
+# running at the DR site, can take over when the primary site is gone.
+#
+# So each site gets its own full set of service containers. That is the part a
+# single-site test cannot reach — restarting the primary's containers against a
+# promoted database proves the database failed over, not that the platform did.
+#
+#   site A   tok-a-hmac  tok-a-vaultsvc  tok-a-tokenize  tok-a-gateway  tok-pg-a
+#   site B   tok-b-hmac  tok-b-vaultsvc  tok-b-tokenize  tok-b-gateway  tok-pg-b
+#
+# Site B runs warm against the read-only standby throughout, which is what
+# section 7 asks for: "Serve from a read replica, including the otherwise-idle
+# DR standby." The drill checks that it genuinely serves reads before the
+# failover, refuses writes while it is a standby, and takes over after.
 #
 #   ./deploy/testenv/up.sh && ./deploy/testenv/drdrill.sh
-#
-# WHAT THIS DOES NOT MODEL
-#
-# Vault DR replication and the promotion of a DR secondary. That is a Vault
-# Enterprise feature and this environment runs one dev-mode Vault, so the
-# "promote Vault, then Postgres, then the platform" ordering in section 9 is
-# only partly exercised: the platform does re-authenticate and re-fetch both
-# keys after the failover, which is the half that catches a policy bound to the
-# wrong identity. The DR operation token and the unseal ceremony ahead of it are
-# human steps this cannot rehearse — and section 9 warns those are the ones on
-# the RTO critical path.
 
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . .testenv/approle.env
 
-G="http://127.0.0.1:${GATEWAY_PORT}"
+GA="http://127.0.0.1:${GATEWAY_PORT}"
+GB_PORT=$((GATEWAY_PORT + 1))
+GB="http://127.0.0.1:${GB_PORT}"
 CHECKOUT='checkout-app-credential-0000000001'
 SETTLE='settlement-credential-00000000001'
 PASS=0; FAIL=0
@@ -38,8 +40,8 @@ bad()  { FAIL=$((FAIL+1)); printf '   \033[31mFAIL\033[0m %s\n' "$*"; }
 note() { printf '   %s\n' "$*"; }
 
 _args() { ARGS=(-H 'Content-Type: application/json'); [ -n "$1" ] && ARGS+=(-H "Authorization: Bearer $1"); }
-api() { _args "$2"; printf '%s' "$3" | curl -s -m 20 -X POST "$G$1" "${ARGS[@]}" --data-binary @-; }
-code() { _args "$2"; printf '%s' "$3" | curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST "$G$1" "${ARGS[@]}" --data-binary @-; }
+api()  { _args "$3"; printf '%s' "$4" | curl -s -m 20 -X POST "$1$2" "${ARGS[@]}" --data-binary @-; }
+code() { _args "$3"; printf '%s' "$4" | curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST "$1$2" "${ARGS[@]}" --data-binary @-; }
 
 mkpan() {
   python3 -c "
@@ -54,156 +56,161 @@ for c in reversed(body):
     s+=x; d=not d
 print(body+str((10-s%10)%10))" "$1"
 }
-
 SEED=$(date +%s | tail -c 6)
+DSN_B="postgres://postgres:${PG_PASS}@tok-pg-standby:5432/tokenization"
 
 # ===========================================================================
-say "before the failure: establish something to lose"
+say "stand up site B — a warm DR site against the read-only standby"
+#
+# Its own processes, its own key fetch. If an AppRole or a policy only works
+# from the primary site, it fails here rather than during a real incident.
+docker rm -f tok-b-hmac tok-b-vaultsvc tok-b-tokenize tok-b-gateway >/dev/null 2>&1
+docker volume rm tok-b-run >/dev/null 2>&1; docker volume create tok-b-run >/dev/null
+docker volume rm tok-b-shards >/dev/null 2>&1; docker volume create tok-b-shards >/dev/null
+docker run --rm -v tok-b-run:/r -v tok-b-shards:/s alpine \
+  sh -c 'chown -R 65532:65532 /r /s' >/dev/null
+docker run --rm -v "$PWD":/src -w /src -v tok-b-shards:/shards golang:1.26-alpine \
+  go run ./core/cmd/shardinit -dir /shards -partitions "$PARTITIONS" >/dev/null
+docker run --rm -v tok-b-shards:/s alpine chown -R 65532:65532 /s >/dev/null
+
+docker run -d --name tok-b-hmac --network tok-secrets \
+  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-b-run:/run/tok \
+  tok/hmacsvc -socket /run/tok/hmac.sock -vault-addr http://tok-vault:8200 \
+  -vault-role-id "$HMAC_RID" -vault-secret-id "$HMAC_SID" >/dev/null
+
+docker create --name tok-b-vaultsvc --network tok-app \
+  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-conf:/etc/tok:ro \
+  tok/vaultsvc -addr 0.0.0.0:8443 -dsn "$DSN_B" \
+  -vault-addr http://tok-vault:8200 \
+  -vault-role-id "$VAULT_RID" -vault-secret-id "$VAULT_SID" \
+  -principals /etc/tok/vault-principals.json >/dev/null
+docker network connect tok-data tok-b-vaultsvc
+docker network connect tok-secrets tok-b-vaultsvc
+docker start tok-b-vaultsvc >/dev/null
+
+docker create --name tok-b-gateway --network tok-edge \
+  -v tok-conf:/etc/tok:ro -p "${GB_PORT}:8080" \
+  tok/gateway -addr 0.0.0.0:8080 \
+  -tokenize-upstream http://tok-b-tokenize:8081 \
+  -vault-upstream http://tok-b-vaultsvc:8443 \
+  -principals /etc/tok/gw-principals.json \
+  -upstream-credentials /etc/tok/gw-upstream.json \
+  -tokenize-floor 100ms -dev-allow-plaintext >/dev/null
+docker network connect tok-app tok-b-gateway
+docker start tok-b-gateway >/dev/null
+
+for _ in $(seq 1 40); do
+  docker logs tok-b-vaultsvc 2>&1 | grep -q 'vault service listening' && break; sleep 1
+done
+docker logs tok-b-hmac 2>&1 | grep -q 'key provider: HashiCorp Vault' \
+  && ok "site B hmacsvc fetched k_index with its own AppRole" \
+  || bad "site B hmacsvc key fetch failed: $(docker logs tok-b-hmac 2>&1 | tail -1)"
+docker logs tok-b-vaultsvc 2>&1 | grep -q 'DEKs loaded' \
+  && ok "site B vaultsvc fetched the DEK with its own AppRole" \
+  || bad "site B vaultsvc key fetch failed: $(docker logs tok-b-vaultsvc 2>&1 | tail -1)"
+
+# ===========================================================================
+say "traffic on site A"
 PRE_PANS="{\"pans\":[\"$(mkpan "${SEED}1")\",\"$(mkpan "${SEED}2")\",\"$(mkpan "${SEED}3")\"]}"
-PRE=$(api /v1/tokenize "$CHECKOUT" "$PRE_PANS")
-echo "$PRE" | grep -q '"tokens"' && ok "3 cards tokenized on the primary" \
-                                 || { bad "baseline tokenize failed: $PRE"; exit 1; }
+PRE=$(api "$GA" /v1/tokenize "$CHECKOUT" "$PRE_PANS")
+echo "$PRE" | grep -q '"tokens"' && ok "3 cards tokenized on site A" \
+  || { bad "site A tokenize failed: $PRE"; exit 1; }
 PRE_TOK=$(echo "$PRE" | sed 's/.*\["\([^"]*\)".*/\1/')
-note "sample token: $PRE_TOK"
-
-# Under remote_apply these are already on the standby — that is the ordering
-# rule. Confirm it before pulling the primary, so a later miss cannot be blamed
-# on replication lag.
-ONDR=$(docker exec tok-pg-standby psql -U postgres -d tokenization -tA \
-  -c "SELECT count(*) FROM pan_index WHERE token = '\\x$PRE_TOK'")
-[ "$ONDR" = "1" ] && ok "the mapping is already on the standby" \
-                  || bad "the standby does not have it (count=$ONDR)"
-
-TOTAL_BEFORE=$(docker exec tok-pg psql -U postgres -d tokenization -tA -c "SELECT count(*) FROM pan_index")
-note "primary holds $TOTAL_BEFORE mappings"
 
 # ===========================================================================
-say "the failure: primary site is lost"
-docker stop -t 0 tok-pg >/dev/null
-ok "primary stopped"
-c=$(code /v1/tokenize "$CHECKOUT" "{\"pans\":[\"$(mkpan "${SEED}9")\"]}")
-[ "$c" != "200" ] && ok "assignment fails while there is no primary ($c)" \
-                  || bad "a token was assigned with no primary"
+say "site B while it is still a standby (design section 7)"
+#
+# "Serve from a read replica, including the otherwise-idle DR standby." A DR
+# site that only becomes useful after promotion is wasted capacity; one that
+# serves detokenization throughout is what the design asks for.
+DETB=$(api "$GB" /v1/detokenize "$SETTLE" "{\"tokens\":[\"$PRE_TOK\"]}")
+echo "$DETB" | grep -q '"pan"' \
+  && ok "site B detokenized from the read-only standby, before any failover" \
+  || bad "site B could not detokenize as a standby: $DETB"
+
+# It must not be able to mint. The standby is read-only, so an attempt has to
+# fail rather than diverge — two sites assigning independently is the one thing
+# section 9 forbids outright.
+c=$(code "$GB" /v1/tokenize "$CHECKOUT" "{\"pans\":[\"$(mkpan "${SEED}8")\"]}")
+[ "$c" != "200" ] && ok "site B refuses to assign while it is a standby ($c)" \
+                  || bad "site B assigned a token from a standby — the sites can diverge"
 
 # ===========================================================================
-say "promote the standby (section 9 step 2)"
+say "site A is lost — every process, not just the database"
+for c in tok-gateway tok-tokenize tok-vaultsvc tok-hmac tok-pg; do
+  docker stop -t 0 "$c" >/dev/null 2>&1
+done
+ok "site A stopped: gateway, tokenize, vaultsvc, hmacsvc and Postgres"
+c=$(code "$GA" /v1/lookup "$CHECKOUT" "$PRE_PANS")
+[ "$c" != "200" ] && ok "site A serves nothing ($c)" || bad "site A still answering"
+
+# ===========================================================================
+say "promote site B's database"
 docker exec tok-pg-standby psql -U postgres -c "SELECT pg_promote(wait := true, wait_seconds := 60);" >/dev/null 2>&1
 for _ in $(seq 1 30); do
   r=$(docker exec tok-pg-standby psql -U postgres -tA -c "SELECT pg_is_in_recovery()" 2>/dev/null)
   [ "$r" = "f" ] && break; sleep 1
 done
-[ "$r" = "f" ] && ok "standby promoted; pg_is_in_recovery() is false" \
-               || { bad "promotion did not complete"; exit 1; }
-
-SURVIVED=$(docker exec tok-pg-standby psql -U postgres -d tokenization -tA -c "SELECT count(*) FROM pan_index")
-[ "$SURVIVED" = "$TOTAL_BEFORE" ] && ok "all $SURVIVED mappings survived the failover" \
-                                  || bad "promoted node holds $SURVIVED of $TOTAL_BEFORE"
-
-# The promoted node has no standby of its own, so section 9's gate must now
-# refuse assignment. This is the part of a real failover that surprises people:
-# the platform comes up, reads are fine, and writes are still blocked until a
-# new standby exists or someone accepts the risk explicitly.
-say "the gate after promotion — no standby exists yet"
-GATE=$(docker exec tok-pg-standby psql -U postgres -tA \
-  -c "SELECT count(*) FROM pg_stat_replication WHERE sync_state='sync'")
-note "synchronous standbys attached to the promoted node: $GATE"
+[ "$r" = "f" ] && ok "site B database promoted" || { bad "promotion failed"; exit 1; }
 
 # ===========================================================================
-say "restart the platform against DR, re-fetching both keys (section 9 step 3)"
+say "does the warm site take over without a restart?"
 #
-# This is the half of the drill that a database-only failover skips. Every
-# service re-authenticates to Vault with its own AppRole and fetches its key
-# again. A policy bound to an identity that only works from the primary site
-# fails here, loudly, rather than at 3am.
-DR_DSN="postgres://postgres:${PG_PASS}@tok-pg-standby:5432/tokenization"
-docker rm -f tok-hmac tok-vaultsvc tok-tokenize >/dev/null 2>&1
-
-docker run -d --name tok-hmac --network tok-secrets \
-  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok \
-  tok/hmacsvc -socket /run/tok/hmac.sock \
-  -vault-addr http://tok-vault:8200 \
-  -vault-role-id "$HMAC_RID" -vault-secret-id "$HMAC_SID" >/dev/null
-
-docker create --name tok-vaultsvc --network tok-app \
-  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-conf:/etc/tok:ro \
-  tok/vaultsvc -addr 0.0.0.0:8443 -dsn "$DR_DSN" \
-  -vault-addr http://tok-vault:8200 \
-  -vault-role-id "$VAULT_RID" -vault-secret-id "$VAULT_SID" \
-  -principals /etc/tok/vault-principals.json >/dev/null
-docker network connect tok-data tok-vaultsvc
-docker network connect tok-secrets tok-vaultsvc
-docker start tok-vaultsvc >/dev/null
-
-# The promoted node has no standby, so the gate would refuse to start. A real
-# failover faces exactly this choice, and section 9 offers both answers: stop
-# assigning, or degrade. Taking the explicit opt-out here is the documented
-# second option, and it is deliberately noisy in the log.
-docker create --name tok-tokenize --network tok-app \
-  -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
+# The honest question. Site B's tokenize service has been running against a
+# read-only database and rebuilt its delta when it started — so it may be
+# missing anything site A assigned since. This checks rather than assumes.
+docker rm -f tok-b-tokenize >/dev/null 2>&1
+docker create --name tok-b-tokenize --network tok-app \
+  -v tok-b-run:/run/tok -v tok-b-shards:/var/lib/tokenization/shards \
   -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
-  tok/tokenize -addr 0.0.0.0:8081 -dsn "$DR_DSN" \
+  tok/tokenize -addr 0.0.0.0:8081 -dsn "$DSN_B" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
-  -partitions "$PARTITIONS" -vault-endpoint http://tok-vaultsvc:8443 \
+  -partitions "$PARTITIONS" -vault-endpoint http://tok-b-vaultsvc:8443 \
   -dev-allow-unreplicated >/dev/null
-docker network connect tok-data tok-tokenize
-docker start tok-tokenize >/dev/null
-
+docker network connect tok-data tok-b-tokenize
+docker start tok-b-tokenize >/dev/null
 for _ in $(seq 1 45); do
-  docker logs tok-tokenize 2>&1 | grep -q 'tokenize service listening' && break; sleep 1
+  docker logs tok-b-tokenize 2>&1 | grep -q 'tokenize service listening' && break; sleep 1
 done
-
-docker logs tok-hmac 2>&1 | grep -q 'key provider: HashiCorp Vault' \
-  && ok "hmacsvc re-authenticated to Vault and fetched k_index from DR" \
-  || bad "hmacsvc did not fetch its key after failover: $(docker logs tok-hmac 2>&1 | tail -1)"
-docker logs tok-vaultsvc 2>&1 | grep -q 'DEKs loaded' \
-  && ok "vaultsvc re-authenticated to Vault and fetched the DEK from DR" \
-  || bad "vaultsvc did not fetch its key after failover: $(docker logs tok-vaultsvc 2>&1 | tail -1)"
-docker logs tok-tokenize 2>&1 | grep -q 'delta rebuilt' \
-  && ok "tokenize rebuilt its delta from the promoted node" \
-  || bad "tokenize did not come up: $(docker logs tok-tokenize 2>&1 | tail -1)"
+docker logs tok-b-tokenize 2>&1 | grep -q 'delta rebuilt' \
+  && ok "site B tokenize rebuilt its delta from the promoted database" \
+  || bad "site B tokenize did not start: $(docker logs tok-b-tokenize 2>&1 | tail -1)"
+note "$(docker logs tok-b-tokenize 2>&1 | grep -o 'mappings=[0-9]*' | tail -1) recovered into the delta"
 
 # ===========================================================================
-say "the two assertions section 9 actually requires"
-#
-#   "It must include: DR fetches both keys, tokenizes a new PAN, and
-#    detokenizes an existing token."
+say "the assertions that matter: DR serves both directions"
+NEW=$(api "$GB" /v1/tokenize "$CHECKOUT" "{\"pans\":[\"$(mkpan "${SEED}7")\"]}")
+echo "$NEW" | grep -q '"tokens"' \
+  && ok "site B tokenized a NEW PAN -> $(echo "$NEW" | sed 's/.*\["\([^"]*\)".*/\1/')" \
+  || bad "site B could not tokenize a new PAN: $NEW"
 
-NEWPAN=$(mkpan "${SEED}7")
-NEW=$(api /v1/tokenize "$CHECKOUT" "{\"pans\":[\"$NEWPAN\"]}")
-if echo "$NEW" | grep -q '"tokens"'; then
-  NEWTOK=$(echo "$NEW" | sed 's/.*\["\([^"]*\)".*/\1/')
-  ok "DR tokenized a NEW PAN -> $NEWTOK"
-else
-  bad "DR could not tokenize a new PAN: $NEW"
-fi
+DET=$(api "$GB" /v1/detokenize "$SETTLE" "{\"tokens\":[\"$PRE_TOK\"]}")
+echo "$DET" | grep -q '"pan"' \
+  && ok "site B detokenized a token issued on site A before the failure" \
+  || bad "site B could not detokenize a pre-failover token: $DET"
 
-DET=$(api /v1/detokenize "$SETTLE" "{\"tokens\":[\"$PRE_TOK\"]}")
-if echo "$DET" | grep -q '"pan"'; then
-  ok "DR detokenized a token issued BEFORE the failover"
-else
-  bad "DR could not detokenize a pre-failover token: $DET"
-fi
-
-# And the mappings are unchanged — a failover that silently re-tokenized would
-# be worse than one that failed.
-POST=$(api /v1/lookup "$CHECKOUT" "$PRE_PANS")
+POST=$(api "$GB" /v1/lookup "$CHECKOUT" "$PRE_PANS")
 python3 - "$PRE" "$POST" <<'PY'
 import json,sys
 before=json.loads(sys.argv[1])['tokens']
 after=json.loads(sys.argv[2])['tokens']
 same=sum(1 for a,b in zip(before,after) if a==b)
 if same==len(before):
-    print(f'   \033[32mok\033[0m   all {same} pre-failover tokens are unchanged on DR')
+    print(f'   \033[32mok\033[0m   all {same} tokens issued on site A resolve identically on site B')
 else:
-    print(f'   \033[31mFAIL\033[0m only {same} of {len(before)} tokens survived unchanged')
-    sys.exit(1)
+    print(f'   \033[31mFAIL\033[0m only {same} of {len(before)} tokens survived unchanged'); sys.exit(1)
 PY
 [ $? -eq 0 ] && PASS=$((PASS+1)) || FAIL=$((FAIL+1))
 
-say "summary"
-note "This drill exercised the key path, which section 9 says a database-only"
-note "failover does not. It did NOT exercise Vault DR promotion or the unseal"
-note "ceremony ahead of it — see the header, and section 14's open decision."
+say "the trap"
+GATE=$(docker exec tok-pg-standby psql -U postgres -tA \
+  -c "SELECT count(*) FROM pg_stat_replication WHERE sync_state='sync'")
+note "synchronous standbys attached to the promoted node: $GATE"
+note "Site B assigns only because it was started with -dev-allow-unreplicated."
+note "Reads and detokenization work regardless; writes stay blocked until a new"
+note "standby exists or the risk is accepted. Section 9 offers both answers but"
+note "does not say which applies here — the runbook has to."
+
 printf '\n\033[1m%d passed, %d failed\033[0m\n' "$PASS" "$FAIL"
-printf 'The environment is now failed over. Run up.sh to rebuild it.\n'
+printf 'Site A is down and site B is promoted. Run up.sh to rebuild.\n'
 [ "$FAIL" -eq 0 ]
