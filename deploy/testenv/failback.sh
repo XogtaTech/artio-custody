@@ -50,11 +50,14 @@ for c in reversed(body):
     s+=x; d=not d
 print(body+str((10-s%10)%10))" "$1"
 }
+# Numeric only: mkpan's Luhn parses every character as a digit, so a letter in
+# the seed produces a malformed PAN and an error that looks like the platform
+# rejecting valid input.
 SEED=$(date +%s | tail -c 6)
 
 # ===========================================================================
 say "work done on site B while site A is down"
-B_PANS="{\"pans\":[\"$(mkpan "b${SEED}1")\",\"$(mkpan "b${SEED}2")\"]}"
+B_PANS="{\"pans\":[\"$(mkpan "$((SEED+11))")\",\"$(mkpan "$((SEED+12))")\"]}"
 BRES=$(api "$GB" /v1/tokenize "$CHECKOUT" "$B_PANS")
 echo "$BRES" | grep -q '"tokens"' && ok "2 cards tokenized on site B during the outage" \
   || { bad "site B tokenize failed: $BRES"; exit 1; }
@@ -198,7 +201,7 @@ echo "$DET" | grep -q '"pan"' \
   && ok "a token minted on B detokenizes on A after failback" \
   || bad "site A cannot detokenize a B-issued token: $DET"
 
-NEW=$(api "$GA" /v1/tokenize "$CHECKOUT" "{\"pans\":[\"$(mkpan "a${SEED}9")\"]}")
+NEW=$(api "$GA" /v1/tokenize "$CHECKOUT" "{\"pans\":[\"$(mkpan "$((SEED+19))")\"]}")
 echo "$NEW" | grep -q '"tokens"' && ok "site A is assigning again" || bad "site A cannot assign: $NEW"
 
 DUP=$(docker exec tok-pg psql -U postgres -d tokenization -tA \

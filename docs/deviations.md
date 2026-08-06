@@ -547,3 +547,39 @@ decision for the build of the real cluster rather than a change to make later.
 
 **Runbook implication.** This belongs in the cluster build standard, not the DR
 procedure, because by the time the DR procedure runs it is too late to set it.
+
+---
+
+## 19. Failback also needs matching parameters on both nodes
+
+The second thing the failback drill found, and it fails later and more
+confusingly than §18.
+
+**The symptom.** `pg_rewind` succeeds, the old primary is repointed at the new
+one, and then it will not start:
+
+    FATAL: recovery aborted because of insufficient parameter settings
+
+**The cause.** A standby aborts recovery if `max_connections`,
+`max_worker_processes`, `max_locks_per_transaction`,
+`max_prepared_transactions` or `max_wal_senders` is lower than its primary's.
+Site A was configured with `max_wal_senders=8`; the promoted site B was running
+the default 10. Following B therefore requires at least 10, and A had 8.
+
+**Why it is easy to get wrong.** Before a failover the asymmetry is invisible —
+the standby only has to be large enough to follow, and a DR node sized
+conservatively works fine. The roles swap at promotion, and the setting that was
+adequate in one direction is insufficient in the other.
+
+**Why it fails at the worst time.** It happens *after* the rewind has succeeded,
+which is the step an operator expects to be the risky one. By then the failback
+looks nearly done.
+
+**Fixed** by giving both nodes identical settings in `deploy/testenv/up.sh`. The
+rule is simply that either node may end up primary, so both carry the same
+parameters — and like §18 this belongs in the cluster build standard rather than
+the DR procedure.
+
+**Status:** the fix is in `up.sh` but has not been re-run end to end. The
+failback drill got as far as `pg_rewind: Done!` before hitting this, so the §18
+fix is confirmed working and this one is not yet.

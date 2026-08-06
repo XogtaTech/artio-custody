@@ -110,9 +110,10 @@ ok "AppRoles issued, one identity per service"
 say "postgres"
 docker run -d --name tok-pg --network tok-data \
   -e POSTGRES_PASSWORD="$PG_PASS" -e POSTGRES_DB=tokenization postgres:17-alpine \
-  -c wal_level=replica -c max_wal_senders=8 -c hot_standby=on \
-  -c synchronous_commit=remote_apply \
-  -c wal_log_hints=on >/dev/null
+  -c wal_level=replica -c max_wal_senders=8 -c max_connections=100 \
+  -c max_worker_processes=8 -c max_locks_per_transaction=64 \
+  -c max_prepared_transactions=0 -c hot_standby=on \
+  -c synchronous_commit=remote_apply -c wal_log_hints=on >/dev/null
 for _ in $(seq 1 60); do docker exec tok-pg pg_isready -U postgres -q 2>/dev/null && break; sleep 1; done
 
 docker exec tok-pg sh -c \
@@ -135,9 +136,24 @@ docker run --rm -v tok-standby:/d postgres:17-alpine \
 # minutes become hours at 95 GB, during a recovery window. It costs a small
 # amount of extra WAL in steady state, which is the cheapest insurance in this
 # whole configuration.
+# Identical parameters on both nodes, and this is not cosmetic.
+#
+# A standby aborts recovery if max_connections, max_worker_processes,
+# max_locks_per_transaction, max_prepared_transactions or max_wal_senders is
+# lower than its primary's. After a failover the roles swap, so a DR node
+# configured "small enough for DR" cannot be followed back by the old primary:
+# failback dies with "recovery aborted because of insufficient parameter
+# settings", after the rewind has already succeeded and at the point where the
+# operator believes the hard part is over.
+#
+# The rule is that both nodes carry the same settings, because either may end up
+# being the primary.
 docker run -d --name tok-pg-standby --network tok-data --user postgres \
   -v tok-standby:/var/lib/postgresql/data postgres:17-alpine \
-  postgres -c hot_standby=on -c wal_log_hints=on >/dev/null
+  postgres -c hot_standby=on -c wal_log_hints=on \
+  -c max_wal_senders=8 -c max_connections=100 \
+  -c max_worker_processes=8 -c max_locks_per_transaction=64 \
+  -c max_prepared_transactions=0 >/dev/null
 for _ in $(seq 1 60); do docker exec tok-pg-standby pg_isready -U postgres -q 2>/dev/null && break; sleep 1; done
 
 # Only now is it safe to demand a synchronous standby: set it earlier and every
