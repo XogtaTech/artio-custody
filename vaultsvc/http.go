@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"pci.internal/tokenization/core/pan"
+	"pci.internal/tokenization/core/reqid"
 	"pci.internal/tokenization/core/token"
 )
 
@@ -54,7 +55,12 @@ func (h *Handler) Routes() *http.ServeMux {
 	mux.HandleFunc("POST /v1/fetch", h.handleFetch)
 	mux.HandleFunc("POST /v1/attributes", h.handleAttributes)
 	mux.HandleFunc("GET /health", h.handleHealth)
-	return mux
+
+	// The gateway stamps every call it forwards; this picks the id up so the
+	// two audit trails join.
+	wrapped := http.NewServeMux()
+	wrapped.Handle("/", reqid.Middleware(mux))
+	return wrapped
 }
 
 type storeRequestJSON struct {

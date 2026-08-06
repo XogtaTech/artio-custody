@@ -23,6 +23,8 @@ core/         shared library — no non-stdlib dependencies, test or otherwise
   pg/         schema generation — partition bounds emitted from index routing
   shard/      mmap sorted shards, delta, watermark, compaction
   hmacwire/   fixed-width protocol to the HMAC service, and its client
+  envelope/   HPKE streaming encryption to a recipient's key, for bulk export
+  reqid/      request correlation across service boundaries
   cmd/schemagen
 
 hmacsvc/      holds k_index, unix socket only
@@ -69,9 +71,11 @@ contain Go files.
 | Vault service | done — store/fetch/attributes under separate capabilities, DEK rotation, 28 tests |
 | DEK rotation | done — online, resumable, mixed versions readable |
 | Gateway | done — timing floor verified end to end, 25 tests |
+| Bulk detokenize export | done — HPKE to the recipient's key, dual approval, TTL |
+| Rotation dual-write | done — Phase A now runs against a live system |
+| Cross-service audit correlation | done — one request id joins both trails |
 | `k_index` rotation | done — full A1→C4 runbook, 12 tests, walked live on the CLI |
 | API path (`/lookup`, `/tokenize`) | done — micro-batched, split endpoints |
-| Bulk detokenize export | **not built, deliberately.** See below |
 | `k_index` rotation tooling | not started |
 
 ## Getting started
@@ -148,21 +152,30 @@ request time. A principal holding both `vault:store` and `vault:fetch` defeats
 section 4's split, and one holding fetch without CDE attestation is a scope leak
 under section 13. `NewStaticAuthorizer` rejects both.
 
-## Why there is no bulk detokenize export
+## Bulk detokenize export
 
-`/v1/fetch` is a point-lookup endpoint with a per-principal row ceiling. It is
-not the bulk export path, and it should not grow into one.
+`/v1/fetch` is a point-lookup endpoint with a per-principal row ceiling. Bulk
+export is a separate path — `vaultsvc.Export` — because section 7 is direct that
+this artifact is where a breach realistically happens: everything upstream holds
+zero raw PAN, and then a job writes a file of live card numbers.
 
-Section 7 is direct that this is where a breach realistically happens:
-everything upstream holds zero raw PAN, and then a job writes a file of live
-card numbers. The controls the design asks for — envelope encryption **to the
-recipient's key** so the platform cannot read what it just produced, streaming
-to destination rather than staging on local disk, a hard TTL with verified
-deletion, and dual approval above a row threshold — none of them fit in a JSON
-response body.
+It seals the stream with HPKE (RFC 9180) to the **recipient's** public key. The
+platform holds no matching private key, so once written it cannot read what it
+produced. One KEM encapsulation covers the stream and each chunk is sealed as it
+is produced, so nothing is buffered and nothing touches disk.
 
-Building that as a separate, deliberately awkward path is the right shape. The
-row ceiling on each principal is what keeps `/v1/fetch` honest in the meantime.
+- Chunk indices are additional data and the stream ends with a sealed trailer, so
+  a truncated or reordered artifact **fails to open** rather than yielding a
+  partial file of card numbers.
+- The manifest is cleartext but authenticated — a TTL reaper can read the expiry
+  without any private key, and editing that expiry destroys the artifact.
+- Two distinct approvers are required above a configurable row count, neither of
+  them the requester. `MaxRows` is a hard ceiling approvals cannot lift.
+
+Deliberately still a library call rather than an HTTP route: an export needs a
+recipient key, approvals and a destination to stream to, none of which fit a
+JSON request. Whether it becomes an operator tool or a job submission is a
+deployment decision.
 
 ## Invariant coverage
 
@@ -249,6 +262,9 @@ system live; only Phase B needs the window.
 ```sh
 export ROTATE_DSN=...
 W=$(rotate watermark -partitions 64)                       # A1
+# A2: dual-write, so Phase A runs against a live system
+#   hmacsvc  -dual-write-versions 2
+#   tokenize -dual-write-table pan_index_v2 -dual-write-key-version 2
 rotate build   -watermark $W -k2-version 2 -shard-dir ...  # A3-A5, online
 rotate verify  -k2-version 2 -sample 1000                  # B3, the gate
 rotate swap    -k2-version 2 -shard-dir ...                # B4

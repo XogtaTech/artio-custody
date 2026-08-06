@@ -36,6 +36,7 @@ import (
 	"pci.internal/tokenization/core/gcmsiv"
 	"pci.internal/tokenization/core/keys"
 	"pci.internal/tokenization/core/pan"
+	"pci.internal/tokenization/core/reqid"
 	"pci.internal/tokenization/core/token"
 	"pci.internal/tokenization/vaultsvc/vaultstore"
 )
@@ -88,6 +89,12 @@ type AuditEvent struct {
 	DEKVersion int
 	Duration   time.Duration
 	Err        string
+
+	// RequestID is the gateway's identifier for the request that led here.
+	// This service authenticates the gateway, not the end caller, so on its
+	// own it can only record principal=gateway. The id is what lets an
+	// investigator join this line to the gateway's, which does know who asked.
+	RequestID string
 }
 
 // slogAuditor writes audit events to a logger.
@@ -100,12 +107,16 @@ type slogAuditor struct{ log *slog.Logger }
 func NewSlogAuditor(log *slog.Logger) Auditor { return slogAuditor{log: log} }
 
 func (a slogAuditor) Record(ctx context.Context, ev AuditEvent) {
+	if ev.RequestID == "" {
+		ev.RequestID = reqid.FromContext(ctx)
+	}
 	level := slog.LevelInfo
 	if ev.Missing > 0 || ev.Err != "" {
 		level = slog.LevelWarn
 	}
 	a.log.LogAttrs(ctx, level, "vault access",
 		slog.String("principal", ev.Principal),
+		slog.String("request_id", ev.RequestID),
 		slog.String("capability", string(ev.Capability)),
 		slog.Int("requested", ev.Requested),
 		slog.Int("returned", ev.Returned),

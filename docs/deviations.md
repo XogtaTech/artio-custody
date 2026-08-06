@@ -183,21 +183,38 @@ four "carries truncation and reconstitution nuance in v4.0" and needs sign-off.
 
 ---
 
-## 9. `/v1/fetch` is a point-lookup endpoint; bulk export is not built
+## 9. Bulk export is a library call, not an endpoint — RESOLVED
 
 **Design:** section 7 specifies envelope encryption to the recipient's key,
 streaming to destination, a hard TTL with verified deletion, per-request authz
 and audit including row counts.
 
-**Code:** audit with row counts is implemented. Envelope encryption, streaming
-export, and TTL are not — and `/v1/fetch` returns JSON, which is the wrong shape
-for a 10M-row job.
+**Code:** `vaultsvc.Export` implements all of it. `core/envelope` seals the
+stream with HPKE (RFC 9180, Go 1.26 stdlib) to the recipient's X25519 public
+key — the platform holds no matching private key, so it genuinely cannot read
+what it produced. One KEM encapsulation covers the stream and each chunk is
+sealed as it is produced, so nothing is buffered and nothing touches disk.
 
-Rather than build a half version, the endpoint carries a per-principal row
-ceiling (`MaxRows`, raised by `CapFetchBulk` to `MaxRowsBulk`) so it stays
-within the point-lookup case it suits. Bulk export should be a separate path.
+Chunk indices are additional data and the stream ends with a sealed trailer, so
+a reordered, substituted or truncated artifact fails to open rather than
+returning a partial file of card numbers. The manifest is cleartext but
+authenticated: a reaper can read the expiry without any private key, and editing
+that expiry destroys the artifact.
 
-Section 14's open decision 4 — dual control scope — lands here when it is built.
+Dual approval is enforced above a configurable row count, requiring two distinct
+approvers neither of whom is the requester. `MaxRows` is a hard ceiling that
+approvals cannot lift.
+
+**Still not done:** `Export` is a library call with no HTTP route. A bulk export
+needs a recipient key, approvals and a destination to stream to, none of which
+fit a JSON request/response — the natural shape is an operator tool or a job
+submission, and which of those it should be is a deployment question rather than
+a code one. `/v1/fetch` keeps its row ceiling and remains the point-lookup path.
+
+**Also not done:** verified deletion. The TTL is authenticated metadata, and once
+bytes leave this process the destination owns them. What the format provides is
+an authoritative expiry readable without a key, which makes a reaper
+straightforward to write against whatever the destination turns out to be.
 
 ---
 
@@ -215,6 +232,72 @@ disagreed. Implementing `TextMarshaler` on the type fixes it once.
 
 ---
 
+## 11. Cross-service audit correlation — RESOLVED
+
+**Design:** section 7 requires "per-request authz and full audit including row
+counts"; section 13 requires the gateway to be the single entry point.
+
+**Was:** the gateway audited the end caller correctly, but the vault — one hop
+later — saw only the gateway's credential and recorded `principal=gateway`.
+Neither audit was complete alone, and correlating them needed a timestamp join.
+
+**Code:** `core/reqid` propagates a request identifier. The gateway generates
+one per request, echoes it to the caller, and stamps it on every upstream call;
+the vault and tokenize services pick it up and record it alongside their own
+view. The two trails now join on `request_id`:
+
+```
+gateway  principal=settlement capability=api:detokenize rows=1 request_id=8f3a…
+vault    principal=gateway    capability=vault:fetch    missing=1 request_id=8f3a…
+```
+
+Of the three options previously listed, this is the second — the cheap one. It
+was chosen over forwarding a signed caller identity because that introduces a
+trust relationship into the service holding the DEK, and the vault should not
+have to believe anything the gateway says in order for the audit to be
+complete. The id grants nothing and is useless to forge: forging one merges two
+unrelated lines, which the principal fields immediately contradict.
+
+Inbound ids are accepted so a caller can correlate its own logs, but they are
+length- and hex-checked first, because the value lands in log lines.
+
+---
+
+## 12. Rotation dual-write — RESOLVED
+
+**Design:** section 10.1 step A2 — "Enable dual-write: new assignments write
+`HMAC(k1, PAN)` and `HMAC(k2, PAN)`. Cheap: the PAN is in hand at assignment
+time, no vault read."
+
+**Code:** implemented across three layers.
+
+The wire protocol carries two key versions and returns both index blocks from
+one exchange. That matters more than it looks: dual-write is only "cheap" if the
+PAN crosses the process boundary once, and asking twice would double the IPC and
+put the same plaintext on the wire again — the opposite of what section 4's
+isolation is for.
+
+`hmacsvc` holds multiple `k_index` versions, with the first as primary. This is
+not a widening of its capability: it already holds `k_index`, and both
+generations are the same kind of secret.
+
+`batch.Tokenizer` writes both generations with the same `token_id`, using
+`OVERRIDING SYSTEM VALUE` on the secondary insert. The same id in both is what
+makes the verification gate's `sum(token_id)` comparison meaningful and what
+lets the swap advance the sequence correctly.
+
+The secondary write runs after the primary because it needs the ids the primary
+produced, and because a mapping present only in the generation being built would
+be invisible to the live system. A failure there does not invalidate the
+assignment — the token is real and correct; what it costs is a gap the
+verification gate at B3 will refuse to swap on.
+
+Setting a dual-write table without a key version, or the reverse, is refused at
+startup: writing one generation with the other's index values is worse than not
+writing it at all.
+
+---
+
 ## Open items from the design that the code has not yet had to decide
 
 These are section 14's open decisions, listed here because they will become code
@@ -226,77 +309,7 @@ choices:
    for the process lifetime. `Destroy` supports both; nothing has chosen yet.
 3. **30-day retention coverage** — not a code question, but it bounds how long
    `k1` stays exploitable after rotation.
-4. **Dual control scope** — will become an authorization requirement on the
-   gateway and on the rotation tooling.
-
----
-
-## 11. The vault's audit attributes calls to the gateway, not the end caller
-
-**Design:** section 7 requires "per-request authz and full audit including row
-counts"; section 13 requires the gateway to be the single entry point.
-
-**Code:** both are implemented, but they interact awkwardly. The gateway
-authenticates the end caller and audits it correctly:
-
-```
-principal=settlement capability=api:detokenize rows=1 status=422
-```
-
-The vault service, one hop later, sees only the gateway's own credential:
-
-```
-principal=gateway missing=1 requested=1 sample=[deadbeefdeadbeef]
-```
-
-So neither audit is complete on its own. Correlating them needs both logs, and
-the vault — the service that actually decrypted something — cannot attribute the
-request to the application that asked for it.
-
-**Why it is this way:** the alternative is for the gateway to forward the end
-caller's identity, and for the vault to trust it. That is a real trust
-relationship to introduce into the service holding the DEK, and it should be a
-deliberate decision rather than a convenience.
-
-**Options, for whoever picks this up:**
-
-1. Propagate a signed assertion of the caller's identity, which the vault
-   verifies. Correct, and the most work.
-2. Have the gateway pass a correlation ID that both audits record. Cheap, and
-   makes the join reliable without the vault trusting anything.
-3. Give each end caller its own vault credential and have the gateway select
-   it. Strongest attribution, but multiplies credential management and puts
-   caller identity into the vault's configuration.
-
-Option 2 is probably the right first step. Nothing here is blocking, but an
-assessor asking "which application decrypted this card" should not need two log
-sources and a timestamp join to find out.
-
----
-
-## 12. Dual-write (step A2) is not implemented
-
-**Design:** section 10.1 step A2 — "Enable dual-write: new assignments write
-`HMAC(k1, PAN)` and `HMAC(k2, PAN)`. Cheap: the PAN is in hand at assignment
-time, no vault read."
-
-**Code:** not implemented. `rotatesvc` builds the v2 generation from everything
-at or below the watermark, and the schema and the swap both support a second
-generation, but the tokenize service does not write to both tables during a
-rotation.
-
-**What that means in practice.** A rotation today must be run against a quiesced
-system, or the mappings assigned between the watermark and the cutover are
-missing from v2. The verification gate catches that — the row counts will
-differ — so the failure is loud rather than silent. But it turns Phase A from
-"online with full rollback available throughout" into a longer window than the
-design intends.
-
-**What it needs:** a second `index.Hasher` under k2 in `batch.Tokenizer`, and an
-insert into the v2 table alongside the v1 one, using the same `token_id`
-(`OVERRIDING SYSTEM VALUE`, as the build already does). The rotation's final
-catch-up at Phase B then has nothing to do, which is the point.
-
-It is a contained change and the pieces it needs are all present. It was left
-out rather than half-built because a dual-write that silently misses rows is
-worse than none — the gate would catch it, but only at the end of a long build.
+4. **Dual control scope** — partly answered: `vaultsvc.ExportPolicy` enforces two
+   distinct approvers above a row threshold for bulk export. Rotation cutover and
+   key provisioning still have no dual-control mechanism, and whether they need
+   one is a policy call.

@@ -19,13 +19,26 @@
 //
 // # Framing
 //
-//	request   magic 'HMQ1' | count uint32 | count × 20-byte slots
+//	request   magic 'HMQ1' | count uint32 | keyA uint16 | keyB uint16 | slots
 //	slot      length uint8 (12..19) | 19 bytes of ASCII digits
-//	response  magic 'HMR1' | status uint32 | count uint32 | count × 12 bytes
+//	response  magic 'HMR1' | status uint32 | count uint32 | blocks uint32 | data
+//	data      blocks × count × 12 bytes, keyA's block first
 //
 // All integers are little-endian. Batched, because per-row IPC at these rates
 // would cost more than the HMAC itself — section 4 notes that batched IPC at
 // these rates is negligible.
+//
+// # Why a request names two key versions
+//
+// Rotation step A2 enables dual-write: "new assignments write HMAC(k1, PAN) and
+// HMAC(k2, PAN) — cheap: the PAN is in hand at assignment time, no vault read."
+//
+// Cheap only if the PAN crosses the boundary once. Asking twice would double
+// the IPC and, worse, put the same plaintext PAN on the wire a second time. So
+// a request may name two key versions and the response carries both blocks from
+// one pass over one copy of the batch.
+//
+// keyB of zero means a single version, which is the steady-state case.
 package hmacwire
 
 import (
@@ -52,8 +65,13 @@ const (
 	// turning into an allocation.
 	MaxBatch = 65536
 
-	requestHeaderLen  = 8
-	responseHeaderLen = 12
+	requestHeaderLen  = 12
+	responseHeaderLen = 16
+
+	// MaxKeyVersions is how many k_index versions one request may name.
+	// Rotation needs exactly two; there is no case for more, and bounding it
+	// keeps the response size a simple product.
+	MaxKeyVersions = 2
 )
 
 var (
@@ -96,11 +114,14 @@ func (e StatusError) Error() string {
 // EncodeRequest writes a batch of PANs into buf, growing it as needed, and
 // returns the frame.
 //
+// keyA is the version to hash under; keyB is a second version for rotation
+// dual-write, or zero for the steady-state single-version case.
+//
 // PANs are validated here, on the ETL side, so that the key-holding process
 // receives digits it can trust. It revalidates anyway — see DecodeRequest —
 // because a service that trusts its caller's validation is only as isolated as
 // its caller.
-func EncodeRequest(buf []byte, pans [][]byte) ([]byte, error) {
+func EncodeRequest(buf []byte, pans [][]byte, keyA, keyB uint16) ([]byte, error) {
 	if len(pans) > MaxBatch {
 		return nil, fmt.Errorf("%w: %d PANs, limit %d", ErrTooLarge, len(pans), MaxBatch)
 	}
@@ -114,6 +135,8 @@ func EncodeRequest(buf []byte, pans [][]byte) ([]byte, error) {
 
 	copy(buf[0:4], requestMagic[:])
 	binary.LittleEndian.PutUint32(buf[4:8], uint32(len(pans)))
+	binary.LittleEndian.PutUint16(buf[8:10], keyA)
+	binary.LittleEndian.PutUint16(buf[10:12], keyB)
 
 	off := requestHeaderLen
 	for i, p := range pans {
@@ -133,22 +156,24 @@ func EncodeRequest(buf []byte, pans [][]byte) ([]byte, error) {
 // The returned slices point into the caller's buffer so that no PAN is copied
 // onto the heap on the way in. The caller must zero frame once the batch is
 // hashed; the service does exactly that.
-func DecodeRequest(frame []byte, into [][]byte) ([][]byte, error) {
+func DecodeRequest(frame []byte, into [][]byte) (pans [][]byte, keyA, keyB uint16, err error) {
 	if len(frame) < requestHeaderLen {
-		return nil, ErrShortRead
+		return nil, 0, 0, ErrShortRead
 	}
 	for i := range requestMagic {
 		if frame[i] != requestMagic[i] {
-			return nil, ErrBadMagic
+			return nil, 0, 0, ErrBadMagic
 		}
 	}
 
 	count := int(binary.LittleEndian.Uint32(frame[4:8]))
 	if count > MaxBatch {
-		return nil, fmt.Errorf("%w: %d", ErrTooLarge, count)
+		return nil, 0, 0, fmt.Errorf("%w: %d", ErrTooLarge, count)
 	}
+	keyA = binary.LittleEndian.Uint16(frame[8:10])
+	keyB = binary.LittleEndian.Uint16(frame[10:12])
 	if len(frame) != requestHeaderLen+count*SlotLen {
-		return nil, fmt.Errorf("%w: %d bytes for %d slots", ErrShortRead, len(frame), count)
+		return nil, 0, 0, fmt.Errorf("%w: %d bytes for %d slots", ErrShortRead, len(frame), count)
 	}
 
 	out := into[:0]
@@ -159,22 +184,22 @@ func DecodeRequest(frame []byte, into [][]byte) ([][]byte, error) {
 		// Revalidated here rather than trusted from the encoder. This process
 		// holds k_index; it does not get to assume its peer is well-behaved.
 		if n < pan.MinLen || n > pan.MaxLen {
-			return nil, fmt.Errorf("%w: slot %d declares %d digits", ErrBadSlot, i, n)
+			return nil, 0, 0, fmt.Errorf("%w: slot %d declares %d digits", ErrBadSlot, i, n)
 		}
 		p := frame[off+1 : off+1+n]
 		if err := pan.ValidateFormat(p); err != nil {
-			return nil, fmt.Errorf("%w: slot %d: %v", ErrBadSlot, i, err)
+			return nil, 0, 0, fmt.Errorf("%w: slot %d: %v", ErrBadSlot, i, err)
 		}
 		out = append(out, p)
 	}
-	return out, nil
+	return out, keyA, keyB, nil
 }
 
 // RequestSize returns the frame size for a given count, so a reader can size
 // its buffer from the header alone.
 func RequestSize(count int) int { return requestHeaderLen + count*SlotLen }
 
-// RequestCount reads the count from a request header.
+// RequestCount reads the count from a request header, before the body is read.
 func RequestCount(header []byte) (int, error) {
 	if len(header) < requestHeaderLen {
 		return 0, ErrShortRead
@@ -191,9 +216,20 @@ func RequestCount(header []byte) (int, error) {
 	return count, nil
 }
 
+// RequestHeaderLen is the fixed request header size, so a reader can read the
+// header before sizing the body.
+const RequestHeaderLen = requestHeaderLen
+
 // EncodeResponse writes a response frame into buf.
-func EncodeResponse(buf []byte, status uint32, keys []index.Key) []byte {
-	need := responseHeaderLen + len(keys)*index.Len
+//
+// blocks is one slice of keys per requested key version, in the order the
+// request named them. A single-version request produces one block.
+func EncodeResponse(buf []byte, status uint32, blocks ...[]index.Key) []byte {
+	count := 0
+	if len(blocks) > 0 {
+		count = len(blocks[0])
+	}
+	need := responseHeaderLen + len(blocks)*count*index.Len
 	if cap(buf) < need {
 		buf = make([]byte, need)
 	}
@@ -201,9 +237,15 @@ func EncodeResponse(buf []byte, status uint32, keys []index.Key) []byte {
 
 	copy(buf[0:4], responseMagic[:])
 	binary.LittleEndian.PutUint32(buf[4:8], status)
-	binary.LittleEndian.PutUint32(buf[8:12], uint32(len(keys)))
-	for i, k := range keys {
-		copy(buf[responseHeaderLen+i*index.Len:], k[:])
+	binary.LittleEndian.PutUint32(buf[8:12], uint32(count))
+	binary.LittleEndian.PutUint32(buf[12:16], uint32(len(blocks)))
+
+	off := responseHeaderLen
+	for _, block := range blocks {
+		for _, k := range block {
+			copy(buf[off:], k[:])
+			off += index.Len
+		}
 	}
 	return buf
 }
@@ -212,22 +254,26 @@ func EncodeResponse(buf []byte, status uint32, keys []index.Key) []byte {
 // the body.
 const ResponseHeaderLen = responseHeaderLen
 
-// DecodeResponseHeader returns the status and count.
-func DecodeResponseHeader(header []byte) (status uint32, count int, err error) {
+// DecodeResponseHeader returns the status, per-block count, and block count.
+func DecodeResponseHeader(header []byte) (status uint32, count, blocks int, err error) {
 	if len(header) < responseHeaderLen {
-		return 0, 0, ErrShortRead
+		return 0, 0, 0, ErrShortRead
 	}
 	for i := range responseMagic {
 		if header[i] != responseMagic[i] {
-			return 0, 0, ErrBadMagic
+			return 0, 0, 0, ErrBadMagic
 		}
 	}
 	status = binary.LittleEndian.Uint32(header[4:8])
 	count = int(binary.LittleEndian.Uint32(header[8:12]))
+	blocks = int(binary.LittleEndian.Uint32(header[12:16]))
 	if count > MaxBatch {
-		return 0, 0, fmt.Errorf("%w: %d", ErrTooLarge, count)
+		return 0, 0, 0, fmt.Errorf("%w: %d", ErrTooLarge, count)
 	}
-	return status, count, nil
+	if blocks > MaxKeyVersions {
+		return 0, 0, 0, fmt.Errorf("%w: %d blocks", ErrTooLarge, blocks)
+	}
+	return status, count, blocks, nil
 }
 
 // DecodeKeys fills dst from a response body.

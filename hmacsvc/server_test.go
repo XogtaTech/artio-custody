@@ -251,7 +251,7 @@ func TestServiceRevalidatesPANs(t *testing.T) {
 			frame := make([]byte, hmacwire.RequestSize(1))
 			copy(frame[0:4], []byte("HMQ1"))
 			frame[4] = 1
-			slot := frame[8:]
+			slot := frame[hmacwire.RequestHeaderLen:]
 			slot[0] = 16
 			copy(slot[1:], "4111111111111111")
 			tc.slot(slot)
@@ -264,7 +264,7 @@ func TestServiceRevalidatesPANs(t *testing.T) {
 			if _, err := io.ReadFull(conn, header[:]); err != nil {
 				t.Fatal(err)
 			}
-			status, count, err := hmacwire.DecodeResponseHeader(header[:])
+			status, count, _, err := hmacwire.DecodeResponseHeader(header[:])
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -289,7 +289,7 @@ func TestOversizedCountIsRejected(t *testing.T) {
 	}
 	defer conn.Close()
 
-	frame := make([]byte, 8)
+	frame := make([]byte, hmacwire.RequestHeaderLen)
 	copy(frame[0:4], []byte("HMQ1"))
 	// 0xFFFFFFFF slots would be 84 GB.
 	for i := 4; i < 8; i++ {
@@ -304,7 +304,7 @@ func TestOversizedCountIsRejected(t *testing.T) {
 		// Closing the connection is also an acceptable answer.
 		return
 	}
-	status, _, err := hmacwire.DecodeResponseHeader(header[:])
+	status, _, _, err := hmacwire.DecodeResponseHeader(header[:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +329,7 @@ func TestBadMagicIsRejected(t *testing.T) {
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
 		return // connection closed, acceptable
 	}
-	status, _, err := hmacwire.DecodeResponseHeader(header[:])
+	status, _, _, err := hmacwire.DecodeResponseHeader(header[:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,12 +559,12 @@ func TestWireRoundTrip(t *testing.T) {
 		[]byte("4111111111111111"),
 		[]byte("4111111111111111110"),
 	}
-	frame, err := hmacwire.EncodeRequest(nil, pans)
+	frame, err := hmacwire.EncodeRequest(nil, pans, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	got, err := hmacwire.DecodeRequest(frame, nil)
+	got, _, _, err := hmacwire.DecodeRequest(frame, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,11 +584,11 @@ func TestFrameSizeIsIndependentOfPANLength(t *testing.T) {
 	short := [][]byte{[]byte("400000000002")}
 	long := [][]byte{[]byte("4111111111111111110")}
 
-	a, err := hmacwire.EncodeRequest(nil, short)
+	a, err := hmacwire.EncodeRequest(nil, short, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := hmacwire.EncodeRequest(nil, long)
+	b, err := hmacwire.EncodeRequest(nil, long, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +602,7 @@ func TestEncodeRequestRejectsOversizedBatch(t *testing.T) {
 	for i := range pans {
 		pans[i] = []byte("4111111111111111")
 	}
-	if _, err := hmacwire.EncodeRequest(nil, pans); !errors.Is(err, hmacwire.ErrTooLarge) {
+	if _, err := hmacwire.EncodeRequest(nil, pans, 0, 0); !errors.Is(err, hmacwire.ErrTooLarge) {
 		t.Errorf("EncodeRequest = %v, want ErrTooLarge", err)
 	}
 }

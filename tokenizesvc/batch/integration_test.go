@@ -111,6 +111,10 @@ func sanitize(name string) string {
 type hasherClient struct {
 	mu sync.Mutex
 	h  *index.Hasher
+
+	// h2 is the rotation's new k_index version, set only by the dual-write
+	// tests.
+	h2 *index.Hasher
 }
 
 func newHasherClient(t *testing.T) *hasherClient {
@@ -137,9 +141,24 @@ func newHasherClient(t *testing.T) *hasherClient {
 }
 
 func (c *hasherClient) SumBatch(dst []index.Key, pans [][]byte) error {
+	return c.SumBatchVersions(dst, nil, pans, 0, 0)
+}
+
+// SumBatchVersions stands in for the HMAC service serving two k_index versions
+// during a rotation. The second hasher is only set by the dual-write tests.
+func (c *hasherClient) SumBatchVersions(dstA, dstB []index.Key, pans [][]byte, keyA, keyB uint16) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.h.SumBatch(dst, pans)
+	if err := c.h.SumBatch(dstA, pans); err != nil {
+		return err
+	}
+	if dstB == nil {
+		return nil
+	}
+	if c.h2 == nil {
+		return fmt.Errorf("hasherClient: asked for key version %d with no second hasher", keyB)
+	}
+	return c.h2.SumBatch(dstB, pans)
 }
 
 // pgVault is a stand-in for the vault service that nonetheless does the real
@@ -275,6 +294,12 @@ func newHarness(t *testing.T) *harness {
 	}
 
 	return &harness{pool: pool, store: store, vault: vault, shard: shards, tok: tok, dir: dir}
+}
+
+// testPAN generates one distinct valid PAN for an index.
+func testPAN(i int) []byte {
+	body := fmt.Sprintf("4%014d", i)
+	return []byte(body + string(luhnCheckDigit(body)))
 }
 
 // testPANs generates n distinct valid PANs.

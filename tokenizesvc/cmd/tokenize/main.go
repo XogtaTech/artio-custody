@@ -73,6 +73,13 @@ func run() error {
 		maxMicroBatch = flag.Int("max-micro-batch", 500,
 			"fire a micro-batch early once this many are queued")
 
+		dualWriteTable = flag.String("dual-write-table", "",
+			"during a rotation, also record assignments in this generation "+
+				"(design section 10.1 step A2)")
+		dualWriteKeyVersion = flag.Int("dual-write-key-version", 0,
+			"k_index version for the generation being built; the HMAC service "+
+				"must have it loaded")
+
 		requireLuhn = flag.Bool("require-luhn", false,
 			"reject rows whose check digit does not validate")
 		allowUnreplicated = flag.Bool("dev-allow-unreplicated", false,
@@ -167,10 +174,12 @@ func run() error {
 	}
 
 	tokenizer, err := batch.New(batch.Config{
-		Partitions:  *partitions,
-		Workers:     *workers,
-		RequireLuhn: *requireLuhn,
-		Logger:      log,
+		Partitions:          *partitions,
+		Workers:             *workers,
+		RequireLuhn:         *requireLuhn,
+		DualWriteTable:      *dualWriteTable,
+		DualWriteKeyVersion: uint16(*dualWriteKeyVersion),
+		Logger:              log,
 	}, hmacClient, store, shards, vault)
 	if err != nil {
 		return err
@@ -194,6 +203,11 @@ func run() error {
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
+	}
+
+	if *dualWriteTable != "" {
+		log.Warn("dual-write is enabled — a rotation is in progress",
+			"generation", *dualWriteTable, "k_index_version", *dualWriteKeyVersion)
 	}
 
 	log.Info("tokenize service listening",

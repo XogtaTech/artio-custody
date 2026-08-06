@@ -20,6 +20,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -41,6 +43,9 @@ func run() error {
 			"unix socket to listen on")
 		keyFile = flag.String("key-file", "",
 			"development key file; omit once a Vault provider exists")
+		extraVersions = flag.String("dual-write-versions", "",
+			"comma-separated additional k_index versions to load, for rotation "+
+				"dual-write (design section 10.1 step A2)")
 		maxConns = flag.Int("max-connections", 256,
 			"concurrent client limit")
 		idleTimeout = flag.Duration("idle-timeout", 10*time.Minute,
@@ -94,16 +99,39 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("loading k_index: %w", err)
 	}
+	loaded := []*keys.Key{key}
+
+	// Additional generations, only during a rotation. Holding two k_index
+	// versions is not a widening of this process's capability — it already
+	// holds k_index, and both versions are the same kind of secret.
+	for _, v := range parseVersions(*extraVersions) {
+		if v == version {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		extraMaterial, err := provider.FetchVersion(ctx, keys.PurposeIndex, v)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("fetching k_index v%d: %w", v, err)
+		}
+		extra, err := ring.Load(keys.PurposeIndex, v, extraMaterial)
+		if err != nil {
+			return fmt.Errorf("loading k_index v%d: %w", v, err)
+		}
+		loaded = append(loaded, extra)
+	}
 
 	// 4, declared here so it runs on every exit path including a failed
 	// Listen. Section 11's key window: between runs the key is absent from
 	// memory entirely.
 	defer func() {
-		if err := key.Destroy(); err != nil {
-			log.Error("zeroizing k_index", "error", err)
-			return
+		for _, k := range loaded {
+			if err := k.Destroy(); err != nil {
+				log.Error("zeroizing k_index", "version", k.Version(), "error", err)
+				return
+			}
 		}
-		log.Info("k_index zeroized")
+		log.Info("k_index zeroized", "versions", len(loaded))
 	}()
 
 	srv, err := hmacsvc.New(hmacsvc.Config{
@@ -111,7 +139,7 @@ func run() error {
 		IdleTimeout:    *idleTimeout,
 		MaxConnections: *maxConns,
 		Logger:         log,
-	}, key)
+	}, loaded...)
 	if err != nil {
 		return err
 	}
@@ -140,6 +168,20 @@ func run() error {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	return nil
+}
+
+func parseVersions(s string) []int {
+	var out []int
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if v, err := strconv.Atoi(part); err == nil && v > 0 {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func newLogger(level string) *slog.Logger {

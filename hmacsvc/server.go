@@ -25,6 +25,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -65,12 +66,18 @@ func (c *Config) setDefaults() {
 	}
 }
 
-// Server hashes PANs under one k_index.
+// Server hashes PANs under one or more k_index versions.
+//
+// More than one only during a rotation. Section 10.1 step A2 enables dual-write
+// so that assignments made while the v2 index is being built land in both
+// generations — and that needs both keys resident here, because this is the
+// only process permitted to hold any of them.
 type Server struct {
-	cfg    Config
-	key    *keys.Key
-	hasher *index.Hasher
-	log    *slog.Logger
+	cfg     Config
+	keys    map[int]*keys.Key
+	hashers map[int]*index.Hasher
+	primary int
+	log     *slog.Logger
 
 	listener net.Listener
 	sem      chan struct{}
@@ -82,37 +89,73 @@ type Server struct {
 	wg sync.WaitGroup
 }
 
-// New builds a Server around an already-loaded k_index.
+// New builds a Server around already-loaded k_index versions.
 //
-// The key is not fetched here. Ownership is the caller's — cmd/hmacsvc fetches
-// it after applying memory hygiene, and destroys it on shutdown, which is what
-// makes the short key window in section 11 visible in one place.
-func New(cfg Config, key *keys.Key) (*Server, error) {
+// Keys are not fetched here. Ownership is the caller's — cmd/hmacsvc fetches
+// them after applying memory hygiene, and destroys them on shutdown, which is
+// what makes the short key window in section 11 visible in one place.
+//
+// The first key is the primary — the version a request
+// that names no version is hashed under. Any others are additional generations
+// for rotation dual-write.
+func New(cfg Config, keyList ...*keys.Key) (*Server, error) {
 	cfg.setDefaults()
 
 	if cfg.SocketPath == "" {
 		return nil, errors.New("hmacsvc: no socket path configured")
 	}
-	// The capability split, checked rather than assumed: this process must
-	// hold k_index and must never hold a DEK.
-	if key.Purpose() != keys.PurposeIndex {
-		return nil, fmt.Errorf("hmacsvc: needs %q, was given %q",
-			keys.PurposeIndex, key.Purpose())
+	if len(keyList) == 0 {
+		return nil, errors.New("hmacsvc: at least one k_index version is required")
 	}
 
-	hasher, err := index.NewHasher(key)
-	if err != nil {
-		return nil, fmt.Errorf("hmacsvc: %w", err)
+	s := &Server{
+		cfg:     cfg,
+		keys:    make(map[int]*keys.Key, len(keyList)),
+		hashers: make(map[int]*index.Hasher, len(keyList)),
+		primary: keyList[0].Version(),
+		log:     cfg.Logger,
+		sem:     make(chan struct{}, cfg.MaxConnections),
+		conns:   make(map[net.Conn]struct{}),
 	}
 
-	return &Server{
-		cfg:    cfg,
-		key:    key,
-		hasher: hasher,
-		log:    cfg.Logger,
-		sem:    make(chan struct{}, cfg.MaxConnections),
-		conns:  make(map[net.Conn]struct{}),
-	}, nil
+	for _, key := range keyList {
+		// The capability split, checked rather than assumed: this process must
+		// hold k_index and must never hold a DEK.
+		if key.Purpose() != keys.PurposeIndex {
+			return nil, fmt.Errorf("hmacsvc: needs %q, was given %q",
+				keys.PurposeIndex, key.Purpose())
+		}
+		if _, dup := s.keys[key.Version()]; dup {
+			return nil, fmt.Errorf("hmacsvc: k_index v%d supplied twice", key.Version())
+		}
+		hasher, err := index.NewHasher(key)
+		if err != nil {
+			return nil, fmt.Errorf("hmacsvc: %w", err)
+		}
+		s.keys[key.Version()] = key
+		s.hashers[key.Version()] = hasher
+	}
+	return s, nil
+}
+
+// Versions lists the loaded k_index versions.
+func (s *Server) Versions() []int {
+	out := make([]int, 0, len(s.hashers))
+	for v := range s.hashers {
+		out = append(out, v)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// hasherFor resolves a requested version, treating zero as the primary.
+func (s *Server) hasherFor(version uint16) (*index.Hasher, bool) {
+	if version == 0 {
+		h, ok := s.hashers[s.primary]
+		return h, ok
+	}
+	h, ok := s.hashers[int(version)]
+	return h, ok
 }
 
 // Listen binds the unix socket.
@@ -154,8 +197,9 @@ func (s *Server) Listen() error {
 	s.listener = l
 	s.log.Info("hmac service listening",
 		"socket", s.cfg.SocketPath,
-		"k_index_version", s.key.Version(),
-		"key_locked", s.key.Locked())
+		"k_index_versions", s.Versions(),
+		"primary_version", s.primary,
+		"key_locked", s.keys[s.primary].Locked())
 	return nil
 }
 
@@ -218,16 +262,28 @@ func (s *Server) handle(conn net.Conn) {
 		conn.Close()
 	}()
 
-	// A panic in this process is a crash of the process holding k_index.
-	// Recovering keeps one malformed batch from taking down every other
-	// worker's connection, and the deferred zeroing below still runs.
-	hasher := s.hasher.Clone()
+	// Each connection gets its own Hasher per version. index.Hasher carries
+	// HMAC state between calls so the key schedule is not rebuilt per row,
+	// which makes it explicitly unsafe to share across goroutines.
+	clones := make(map[int]*index.Hasher, len(s.hashers))
+	for v, h := range s.hashers {
+		clones[v] = h.Clone()
+	}
+	hasherFor := func(version uint16) (*index.Hasher, bool) {
+		if version == 0 {
+			h, ok := clones[s.primary]
+			return h, ok
+		}
+		h, ok := clones[int(version)]
+		return h, ok
+	}
 
 	var (
-		header  [8]byte
+		header  [hmacwire.RequestHeaderLen]byte
 		reqBuf  []byte
 		respBuf []byte
 		keyBuf  []index.Key
+		keyBufB []index.Key
 		pans    [][]byte
 	)
 	// reqBuf holds plaintext PANs for the life of the connection. Zero it on
@@ -251,7 +307,7 @@ func (s *Server) handle(conn net.Conn) {
 			// A bad header means the peer is not speaking the protocol.
 			// Nothing here tries to resynchronise a byte stream.
 			s.log.Warn("bad request header", "error", err)
-			s.respond(conn, respBuf, hmacwire.StatusBadRequest, nil)
+			s.respond(conn, respBuf, hmacwire.StatusBadRequest)
 			return
 		}
 
@@ -268,23 +324,57 @@ func (s *Server) handle(conn net.Conn) {
 			return
 		}
 
-		pans, err = hmacwire.DecodeRequest(reqBuf, pans[:0])
+		var keyA, keyB uint16
+		pans, keyA, keyB, err = hmacwire.DecodeRequest(reqBuf, pans[:0])
 		if err != nil {
 			s.log.Warn("malformed batch", "error", err, "count", count)
 			clear(reqBuf)
-			if !s.respond(conn, respBuf, hmacwire.StatusInvalidPAN, nil) {
+			if !s.respond(conn, respBuf, hmacwire.StatusInvalidPAN) {
 				return
 			}
 			continue
+		}
+
+		hasherA, okA := hasherFor(keyA)
+		if !okA {
+			s.log.Warn("request named an unloaded k_index version", "version", keyA)
+			clear(reqBuf)
+			if !s.respond(conn, respBuf, hmacwire.StatusBadRequest) {
+				return
+			}
+			continue
+		}
+		var hasherB *index.Hasher
+		if keyB != 0 {
+			var okB bool
+			if hasherB, okB = hasherFor(keyB); !okB {
+				s.log.Warn("request named an unloaded k_index version", "version", keyB)
+				clear(reqBuf)
+				if !s.respond(conn, respBuf, hmacwire.StatusBadRequest) {
+					return
+				}
+				continue
+			}
 		}
 
 		if cap(keyBuf) < count {
 			keyBuf = make([]index.Key, count)
 		}
 		keyBuf = keyBuf[:count]
-
 		for i, p := range pans {
-			hasher.SumInto(&keyBuf[i], p)
+			hasherA.SumInto(&keyBuf[i], p)
+		}
+
+		// The second version, from the same copy of the batch. Dual-write is
+		// only cheap if the PAN crosses the boundary once.
+		if hasherB != nil {
+			if cap(keyBufB) < count {
+				keyBufB = make([]index.Key, count)
+			}
+			keyBufB = keyBufB[:count]
+			for i, p := range pans {
+				hasherB.SumInto(&keyBufB[i], p)
+			}
 		}
 
 		// The PANs are hashed; nothing needs them again. This is the bounded
@@ -292,7 +382,11 @@ func (s *Server) handle(conn net.Conn) {
 		clear(reqBuf)
 		pans = pans[:0]
 
-		respBuf = hmacwire.EncodeResponse(respBuf, hmacwire.StatusOK, keyBuf)
+		if hasherB != nil {
+			respBuf = hmacwire.EncodeResponse(respBuf, hmacwire.StatusOK, keyBuf, keyBufB)
+		} else {
+			respBuf = hmacwire.EncodeResponse(respBuf, hmacwire.StatusOK, keyBuf)
+		}
 		if err := hmacwire.WriteFrame(conn, respBuf); err != nil {
 			s.log.Debug("write response", "error", err)
 			return
@@ -301,8 +395,8 @@ func (s *Server) handle(conn net.Conn) {
 }
 
 // respond writes a status-only frame. Returns false if the write failed.
-func (s *Server) respond(conn net.Conn, buf []byte, status uint32, keys []index.Key) bool {
-	frame := hmacwire.EncodeResponse(buf, status, keys)
+func (s *Server) respond(conn net.Conn, buf []byte, status uint32) bool {
+	frame := hmacwire.EncodeResponse(buf, status)
 	return hmacwire.WriteFrame(conn, frame) == nil
 }
 

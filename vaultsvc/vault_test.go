@@ -4,7 +4,10 @@ package vaultsvc_test
 // Skipped unless TOKENIZATION_TEST_DSN is set; see `make test-integration`.
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,12 +19,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pci.internal/tokenization/core/envelope"
 	"pci.internal/tokenization/core/keys"
 	"pci.internal/tokenization/core/pan"
 	"pci.internal/tokenization/core/pg"
+	"pci.internal/tokenization/core/reqid"
 	"pci.internal/tokenization/core/token"
 	"pci.internal/tokenization/vaultsvc"
 	"pci.internal/tokenization/vaultsvc/vaultstore"
@@ -1082,5 +1088,244 @@ func TestPANPackingIsConstantWidth(t *testing.T) {
 	// actually produces, since the two are declared in different packages.
 	if pg.PanCTLen != pan.PackedLen+16 {
 		t.Errorf("pg.PanCTLen = %d, want %d", pg.PanCTLen, pan.PackedLen+16)
+	}
+}
+
+// ------------------------------------------------------------ bulk export ----
+
+func recipientKeyPair(t *testing.T) (*ecdh.PrivateKey, *ecdh.PublicKey) {
+	t.Helper()
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return priv, priv.PublicKey()
+}
+
+// The end-to-end property: a bulk export is readable by the recipient and by
+// nobody else — including the platform that produced it.
+func TestBulkExportRoundTrip(t *testing.T) {
+	v := newVault(t, newPool(t))
+	tokens, pans := storeN(t, v, 500)
+	priv, pub := recipientKeyPair(t)
+
+	var sink bytes.Buffer
+	stats, err := v.Export(context.Background(), "settlement",
+		vaultsvc.DefaultExportPolicy,
+		vaultsvc.ExportRequest{
+			Tokens:        tokens,
+			RecipientName: "settlement-processor",
+			RecipientKey:  pub,
+			TTL:           2 * time.Hour,
+		}, &sink)
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	if stats.Rows != len(tokens) {
+		t.Fatalf("exported %d rows, want %d", stats.Rows, len(tokens))
+	}
+
+	// No PAN may appear in the artifact in the clear.
+	for i := 0; i < 5; i++ {
+		if bytes.Contains(sink.Bytes(), pans[i]) {
+			t.Fatalf("PAN %d appears in the export in cleartext", i)
+		}
+	}
+
+	got := make(map[string]string, len(tokens))
+	if _, err := envelope.Open(bytes.NewReader(sink.Bytes()), priv, func(row []byte) error {
+		tok, pan, ok := bytes.Cut(row, []byte(","))
+		if !ok {
+			return fmt.Errorf("malformed row %q", row)
+		}
+		got[string(tok)] = string(pan)
+		return nil
+	}); err != nil {
+		t.Fatalf("recipient could not open the export: %v", err)
+	}
+
+	for i, tok := range tokens {
+		if got[tok.String()] != string(pans[i]) {
+			t.Fatalf("token %v exported %q, want %q", tok, got[tok.String()], pans[i])
+		}
+	}
+}
+
+// Section 7: "a 10M-row job should need different approval than a 100-row job."
+func TestExportDualApproval(t *testing.T) {
+	v := newVault(t, newPool(t))
+	tokens, _ := storeN(t, v, 60)
+	_, pub := recipientKeyPair(t)
+
+	policy := vaultsvc.ExportPolicy{DualApprovalAbove: 50, MaxRows: 1000, MaxTTL: time.Hour}
+	base := vaultsvc.ExportRequest{
+		Tokens: tokens, RecipientName: "processor", RecipientKey: pub, TTL: time.Hour,
+	}
+
+	cases := []struct {
+		name      string
+		approvals []string
+		tokens    []token.Token
+		wantErr   bool
+	}{
+		{"below threshold needs none", nil, tokens[:20], false},
+		{"above threshold with none", nil, tokens, true},
+		{"above threshold with one", []string{"alice"}, tokens, true},
+		{"self-approval does not count", []string{"settlement", "alice"}, tokens, true},
+		{"the same approver twice", []string{"alice", "alice"}, tokens, true},
+		{"two distinct approvers", []string{"alice", "bob"}, tokens, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := base
+			req.Tokens = tc.tokens
+			req.Approvals = tc.approvals
+
+			var sink bytes.Buffer
+			_, err := v.Export(context.Background(), "settlement", policy, req, &sink)
+			if tc.wantErr {
+				if !errors.Is(err, vaultsvc.ErrApprovalRequired) {
+					t.Errorf("Export = %v, want ErrApprovalRequired", err)
+				}
+				if sink.Len() != 0 {
+					t.Error("a rejected export still wrote bytes")
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("Export = %v, want success", err)
+			}
+		})
+	}
+}
+
+// A ceiling that can always be approved away is not a ceiling.
+func TestExportHardCeiling(t *testing.T) {
+	v := newVault(t, newPool(t))
+	tokens, _ := storeN(t, v, 40)
+	_, pub := recipientKeyPair(t)
+
+	var sink bytes.Buffer
+	_, err := v.Export(context.Background(), "settlement",
+		vaultsvc.ExportPolicy{DualApprovalAbove: 1, MaxRows: 10, MaxTTL: time.Hour},
+		vaultsvc.ExportRequest{
+			Tokens: tokens, RecipientName: "p", RecipientKey: pub,
+			Approvals: []string{"alice", "bob", "carol"},
+		}, &sink)
+	if err == nil {
+		t.Fatal("Export exceeded the hard ceiling with enough approvals")
+	}
+	if errors.Is(err, vaultsvc.ErrApprovalRequired) {
+		t.Errorf("ceiling was reported as an approval problem: %v", err)
+	}
+}
+
+// "Envelope-encrypt to the recipient's key, not a platform key." Without a
+// recipient key the only possible output is cleartext, so refuse.
+func TestExportRefusesWithoutRecipientKey(t *testing.T) {
+	v := newVault(t, newPool(t))
+	tokens, _ := storeN(t, v, 5)
+
+	var sink bytes.Buffer
+	_, err := v.Export(context.Background(), "settlement", vaultsvc.DefaultExportPolicy,
+		vaultsvc.ExportRequest{Tokens: tokens, RecipientName: "p"}, &sink)
+	if !errors.Is(err, vaultsvc.ErrNoRecipientKey) {
+		t.Errorf("Export = %v, want ErrNoRecipientKey", err)
+	}
+	if sink.Len() != 0 {
+		t.Error("bytes were written without a recipient key")
+	}
+}
+
+// The TTL is clamped to the policy maximum — section 7 says hours, and a
+// caller asking for a year should not get one.
+func TestExportTTLIsClamped(t *testing.T) {
+	v := newVault(t, newPool(t))
+	tokens, _ := storeN(t, v, 5)
+	_, pub := recipientKeyPair(t)
+
+	var sink bytes.Buffer
+	stats, err := v.Export(context.Background(), "settlement",
+		vaultsvc.ExportPolicy{MaxRows: 100, MaxTTL: 4 * time.Hour},
+		vaultsvc.ExportRequest{
+			Tokens: tokens, RecipientName: "p", RecipientKey: pub,
+			TTL: 365 * 24 * time.Hour,
+		}, &sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Until(stats.ExpiresAt); d > 5*time.Hour {
+		t.Errorf("TTL was not clamped: expires in %v", d)
+	}
+
+	m, err := envelope.ReadManifest(bytes.NewReader(sink.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ExpiresAt.Sub(m.CreatedAt) > 5*time.Hour {
+		t.Errorf("manifest TTL is %v, want it clamped to 4h", m.ExpiresAt.Sub(m.CreatedAt))
+	}
+}
+
+// A missing token inside a bulk job must reach the caller. Section 7: "a
+// handful of silently skipped rows is exactly how the orphan case stays
+// invisible for months."
+func TestExportReportsMissingTokens(t *testing.T) {
+	v := newVault(t, newPool(t))
+	tokens, _ := storeN(t, v, 20)
+	_, pub := recipientKeyPair(t)
+
+	forged, err := token.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var sink bytes.Buffer
+	stats, err := v.Export(context.Background(), "settlement", vaultsvc.DefaultExportPolicy,
+		vaultsvc.ExportRequest{
+			Tokens: append(tokens, forged), RecipientName: "p", RecipientKey: pub,
+			TTL: time.Hour,
+		}, &sink)
+
+	var notFound *vaultsvc.ErrTokensNotFound
+	if !errors.As(err, &notFound) {
+		t.Fatalf("Export = %v, want ErrTokensNotFound", err)
+	}
+	if stats.Missing != 1 {
+		t.Errorf("Missing = %d, want 1", stats.Missing)
+	}
+	// The artifact is still well-formed, so the recipient is not handed a
+	// truncated file on top of an incomplete one.
+	if _, err := envelope.ReadManifest(bytes.NewReader(sink.Bytes())); err != nil {
+		t.Errorf("the export was left malformed: %v", err)
+	}
+}
+
+// The request id must reach both the manifest and the audit, so an artifact
+// found later can be traced to the request that produced it.
+func TestExportCarriesRequestID(t *testing.T) {
+	v := newVault(t, newPool(t))
+	tokens, _ := storeN(t, v, 5)
+	_, pub := recipientKeyPair(t)
+
+	ctx := reqid.WithContext(context.Background(), "aabbccddeeff00112233445566778899")
+	var sink bytes.Buffer
+	if _, err := v.Export(ctx, "settlement", vaultsvc.DefaultExportPolicy,
+		vaultsvc.ExportRequest{
+			Tokens: tokens, RecipientName: "p", RecipientKey: pub, TTL: time.Hour,
+		}, &sink); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := envelope.ReadManifest(bytes.NewReader(sink.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.RequestID != "aabbccddeeff00112233445566778899" {
+		t.Errorf("manifest RequestID = %q", m.RequestID)
+	}
+	if m.Requester != "settlement" {
+		t.Errorf("manifest Requester = %q", m.Requester)
 	}
 }

@@ -48,6 +48,11 @@ import (
 // contract rather than the implementation keeps that visible.
 type HMACClient interface {
 	SumBatch(dst []index.Key, pans [][]byte) error
+
+	// SumBatchVersions hashes one batch under two k_index versions in a single
+	// exchange, for rotation dual-write. dstB and keyB are nil and zero
+	// outside a rotation.
+	SumBatchVersions(dstA, dstB []index.Key, pans [][]byte, keyA, keyB uint16) error
 }
 
 // VaultEntry is one PAN to be sealed under the vault's DEK.
@@ -83,6 +88,17 @@ type Config struct {
 
 	// HMACBatchSize chunks the IPC to the HMAC service.
 	HMACBatchSize int
+
+	// DualWriteTable and DualWriteKeyVersion enable rotation step A2: every
+	// new assignment is recorded in both generations, under both k_index
+	// versions, with the same token_id.
+	//
+	// Both empty outside a rotation, which is the steady state. Setting only
+	// one is a configuration error and New refuses it — a table with no key
+	// would be written with the wrong index values, which is worse than not
+	// writing it at all.
+	DualWriteTable      string
+	DualWriteKeyVersion uint16
 
 	// RequireLuhn rejects rows whose check digit does not validate. Off by
 	// default: a rejected row is an operational incident either way, and
@@ -131,6 +147,10 @@ func New(cfg Config, hmac HMACClient, store *pgstore.Store, shards *shard.Store,
 		return nil, fmt.Errorf("batch: configured for %d partitions but the shard store has %d",
 			cfg.Partitions, shards.Partitions())
 	}
+	if (cfg.DualWriteTable == "") != (cfg.DualWriteKeyVersion == 0) {
+		return nil, errors.New("batch: dual-write needs both a table and a k_index version; " +
+			"writing one generation with the other's index values is worse than not writing it")
+	}
 	return &Tokenizer{cfg: cfg, hmac: hmac, store: store, shards: shards, vault: vault, log: cfg.Logger}, nil
 }
 
@@ -174,14 +194,14 @@ func (t *Tokenizer) Tokenize(ctx context.Context, batchID int64, pans [][]byte) 
 		return nil, err
 	}
 
-	keys, err := t.hashAll(pans)
+	keys, dualKeys, err := t.hashAll(pans)
 	if err != nil {
 		return nil, err
 	}
 
 	// Dedupe and partition in one pass. Section 5: the same new PAN appearing
 	// many times in one file must be assigned once and fanned back out.
-	plan := t.plan(keys, pans)
+	plan := t.plan(keys, dualKeys, pans)
 	stats.UniquePANs = plan.unique
 
 	resolved := make([]token.Token, plan.unique)
@@ -255,15 +275,29 @@ func (t *Tokenizer) validate(pans [][]byte) error {
 }
 
 // hashAll sends the batch through the HMAC service in chunks.
-func (t *Tokenizer) hashAll(pans [][]byte) ([]index.Key, error) {
-	keys := make([]index.Key, len(pans))
+//
+// During a rotation both index values come back from one exchange. Asking twice
+// would double the IPC and put the same plaintext PAN on the wire again, which
+// is the opposite of what section 4's isolation is for.
+func (t *Tokenizer) hashAll(pans [][]byte) (keys, dualKeys []index.Key, err error) {
+	keys = make([]index.Key, len(pans))
+	if t.cfg.DualWriteKeyVersion != 0 {
+		dualKeys = make([]index.Key, len(pans))
+	}
+
 	for off := 0; off < len(pans); off += t.cfg.HMACBatchSize {
 		end := min(off+t.cfg.HMACBatchSize, len(pans))
-		if err := t.hmac.SumBatch(keys[off:end], pans[off:end]); err != nil {
-			return nil, fmt.Errorf("batch: hashing rows %d..%d: %w", off, end, err)
+
+		var dstB []index.Key
+		if dualKeys != nil {
+			dstB = dualKeys[off:end]
+		}
+		if err := t.hmac.SumBatchVersions(keys[off:end], dstB, pans[off:end],
+			0, t.cfg.DualWriteKeyVersion); err != nil {
+			return nil, nil, fmt.Errorf("batch: hashing rows %d..%d: %w", off, end, err)
 		}
 	}
-	return keys, nil
+	return keys, dualKeys, nil
 }
 
 // plan is the deduplicated, partitioned, sorted view of a batch.
@@ -286,6 +320,10 @@ type plan struct {
 	// pans aliases the caller's rows. Only the vault call needs a PAN, and
 	// only for keys that turn out to be new, so nothing is copied until then.
 	pans [][]byte
+
+	// dualKeys[slot] is the same mapping's index value under the rotation's
+	// new k_index version. Nil outside a rotation.
+	dualKeys []index.Key
 }
 
 // panFor returns any input PAN carrying this unique key. They are all equal by
@@ -298,7 +336,7 @@ func (p plan) panFor(slot int32) []byte {
 	return p.pans[rows[0]]
 }
 
-func (t *Tokenizer) plan(keys []index.Key, pans [][]byte) plan {
+func (t *Tokenizer) plan(keys, dualKeys []index.Key, pans [][]byte) plan {
 	p := plan{
 		buckets: make([][]int32, t.cfg.Partitions),
 		pans:    pans,
@@ -312,6 +350,9 @@ func (t *Tokenizer) plan(keys []index.Key, pans [][]byte) plan {
 			slotOf[k] = slot
 			p.keys = append(p.keys, k)
 			p.rows = append(p.rows, nil)
+			if dualKeys != nil {
+				p.dualKeys = append(p.dualKeys, dualKeys[row])
+			}
 			part := k.Partition(t.cfg.Partitions)
 			p.buckets[part] = append(p.buckets[part], slot)
 		}
@@ -406,6 +447,10 @@ func (t *Tokenizer) assign(ctx context.Context, batchID int64, p plan, resolved 
 		}
 
 		builder := shard.NewBuilder(len(misses))
+		var secondary []pgstore.SecondaryRow
+		if p.dualKeys != nil {
+			secondary = make([]pgstore.SecondaryRow, 0, len(misses))
+		}
 		newHere, dbHere := 0, 0
 		for _, slot := range misses {
 			r, ok := byKey[p.keys[slot]]
@@ -418,10 +463,27 @@ func (t *Tokenizer) assign(ctx context.Context, batchID int64, p plan, resolved 
 			resolved[slot] = r.Token
 			found[slot] = true
 			builder.Add(r.TokenID, r.Key, r.Token)
+			if p.dualKeys != nil {
+				secondary = append(secondary, pgstore.SecondaryRow{
+					TokenID: r.TokenID,
+					Key:     p.dualKeys[slot],
+					Token:   r.Token,
+				})
+			}
 			if r.Assigned {
 				newHere++
 			} else {
 				dbHere++
+			}
+		}
+
+		// The generation being built, with the same token_id. This runs after
+		// the primary insert because it needs the ids that insert produced, and
+		// because a mapping that exists only in v2 would be invisible to the
+		// live system.
+		if len(secondary) > 0 {
+			if err := t.store.WriteSecondary(ctx, t.cfg.DualWriteTable, batchID, secondary); err != nil {
+				return err
 			}
 		}
 

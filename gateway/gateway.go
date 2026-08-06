@@ -43,6 +43,8 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"pci.internal/tokenization/core/reqid"
 )
 
 // MaxRequestBytes bounds a request body.
@@ -112,6 +114,11 @@ type AuditEvent struct {
 	Duration   time.Duration
 	Remote     string
 	Err        string
+
+	// RequestID joins this line to the backend's own audit of the same
+	// request. Without it the vault records principal=gateway and there is no
+	// reliable way to attribute a decryption to the application that asked.
+	RequestID string
 }
 
 // Auditor records requests.
@@ -137,6 +144,7 @@ func (a slogAuditor) Record(ctx context.Context, ev AuditEvent) {
 		slog.Int("status", ev.Status),
 		slog.Duration("duration", ev.Duration),
 		slog.String("remote", ev.Remote),
+		slog.String("request_id", ev.RequestID),
 		slog.String("error", ev.Err))
 }
 
@@ -178,7 +186,13 @@ func (g *Gateway) Routes() *http.ServeMux {
 	mux.Handle("POST /v1/detokenize", http.HandlerFunc(g.handleDetokenize))
 	mux.Handle("POST /v1/attributes", http.HandlerFunc(g.handleAttributes))
 	mux.HandleFunc("GET /health", g.handleHealth)
-	return mux
+
+	// Every route gets a request id, attached to the context and echoed to the
+	// caller. Wrapping the whole mux rather than each handler means a route
+	// added later cannot forget it.
+	wrapped := http.NewServeMux()
+	wrapped.Handle("/", reqid.Middleware(mux))
+	return wrapped
 }
 
 type panRequest struct {
@@ -342,6 +356,9 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, upstream, cred
 	if credential != "" {
 		req.Header.Set("Authorization", "Bearer "+credential)
 	}
+	// The backend records this alongside its own view of the request, which is
+	// what makes the two audit trails joinable.
+	reqid.SetHeader(req, reqid.FromContext(r.Context()))
 
 	resp, err := g.http.Do(req)
 	if err != nil {
@@ -380,6 +397,7 @@ func (g *Gateway) finish(r *http.Request, start time.Time, p Principal, cap Capa
 		Time: start, Principal: p.Name, Capability: cap, Path: r.URL.Path,
 		Rows: rows, Status: status, Duration: time.Since(start),
 		Remote: r.RemoteAddr, Err: errStr,
+		RequestID: reqid.FromContext(r.Context()),
 	})
 }
 

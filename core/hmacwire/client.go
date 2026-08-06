@@ -43,14 +43,35 @@ func NewClient(conn net.Conn, timeout time.Duration) *Client {
 	return &Client{conn: conn, timeout: timeout}
 }
 
-// SumBatch sends a batch of PANs and fills dst with their pan_hmac values.
+// SumBatch sends a batch of PANs and fills dst with their pan_hmac values under
+// whichever k_index version the service currently considers primary.
 //
 // dst and pans must be the same length. The PANs are zeroed out of the client's
 // own request buffer before returning; the caller's slices are its own to
 // manage.
 func (c *Client) SumBatch(dst []index.Key, pans [][]byte) error {
-	if len(dst) != len(pans) {
-		return fmt.Errorf("hmacwire: dst has %d slots for %d PANs", len(dst), len(pans))
+	return c.SumBatchVersions(dst, nil, pans, 0, 0)
+}
+
+// SumBatchVersions hashes one batch under two k_index versions in a single
+// exchange.
+//
+// This is rotation step A2. Dual-write is only "cheap" if the PAN crosses the
+// process boundary once — asking twice would double the IPC and put the same
+// plaintext on the wire again, which is exactly what the isolation in section 4
+// is trying to minimise.
+//
+// dstB and keyB may be nil and zero for the ordinary single-version case.
+func (c *Client) SumBatchVersions(dstA, dstB []index.Key, pans [][]byte, keyA, keyB uint16) error {
+	if len(dstA) != len(pans) {
+		return fmt.Errorf("hmacwire: dst has %d slots for %d PANs", len(dstA), len(pans))
+	}
+	if dstB != nil && len(dstB) != len(pans) {
+		return fmt.Errorf("hmacwire: second dst has %d slots for %d PANs", len(dstB), len(pans))
+	}
+	if (dstB != nil) != (keyB != 0) {
+		return fmt.Errorf("hmacwire: a second destination and a second key version " +
+			"must be supplied together")
 	}
 	if len(pans) == 0 {
 		return nil
@@ -59,7 +80,7 @@ func (c *Client) SumBatch(dst []index.Key, pans [][]byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	req, err := EncodeRequest(c.reqBuf, pans)
+	req, err := EncodeRequest(c.reqBuf, pans, keyA, keyB)
 	if err != nil {
 		return err
 	}
@@ -83,18 +104,25 @@ func (c *Client) SumBatch(dst []index.Key, pans [][]byte) error {
 	if _, err := io.ReadFull(c.conn, header[:]); err != nil {
 		return fmt.Errorf("hmacwire: read response header: %w", err)
 	}
-	status, count, err := DecodeResponseHeader(header[:])
+	status, count, blocks, err := DecodeResponseHeader(header[:])
 	if err != nil {
 		return err
 	}
 	if status != StatusOK {
 		return StatusError{Status: status}
 	}
-	if count != len(dst) {
-		return fmt.Errorf("hmacwire: service returned %d keys for %d PANs", count, len(dst))
+	if count != len(dstA) {
+		return fmt.Errorf("hmacwire: service returned %d keys for %d PANs", count, len(dstA))
+	}
+	wantBlocks := 1
+	if dstB != nil {
+		wantBlocks = 2
+	}
+	if blocks != wantBlocks {
+		return fmt.Errorf("hmacwire: service returned %d key blocks, want %d", blocks, wantBlocks)
 	}
 
-	need := count * index.Len
+	need := count * index.Len * blocks
 	if cap(c.respBuf) < need {
 		c.respBuf = make([]byte, need)
 	}
@@ -102,7 +130,15 @@ func (c *Client) SumBatch(dst []index.Key, pans [][]byte) error {
 	if _, err := io.ReadFull(c.conn, c.respBuf); err != nil {
 		return fmt.Errorf("hmacwire: read response body: %w", err)
 	}
-	return DecodeKeys(dst, c.respBuf)
+
+	blockLen := count * index.Len
+	if err := DecodeKeys(dstA, c.respBuf[:blockLen]); err != nil {
+		return err
+	}
+	if dstB != nil {
+		return DecodeKeys(dstB, c.respBuf[blockLen:blockLen*2])
+	}
+	return nil
 }
 
 // Close releases the connection and zeroes the retained buffers.
