@@ -787,3 +787,137 @@ func killServerConns(t *testing.T, socket string) {
 	// Give the close a moment to reach the client's socket.
 	time.Sleep(50 * time.Millisecond)
 }
+
+// The API path shares one client across every request handler, so the mutex in
+// hmacwire.Client is load-bearing rather than defensive. A torn exchange here
+// would hand one caller another caller's pan_hmac values — which, since the
+// index is what maps a card to its token, means handing them another card's
+// token.
+func TestSharedClientUnderConcurrentUse(t *testing.T) {
+	key := loadIndexKey(t)
+	socket := startServer(t, key)
+
+	c, err := hmacwire.Dial(socket, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	local, err := index.NewHasher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Each worker uses a distinct PAN, so an interleaved response shows up as
+	// the wrong value rather than as a coincidence.
+	type expectation struct {
+		pan  []byte
+		want index.Key
+	}
+	exp := make([]expectation, 16)
+	for i := range exp {
+		p := []byte(fmt.Sprintf("4%015d", i))
+		exp[i] = expectation{pan: p, want: local.Sum(p)}
+	}
+
+	var wg sync.WaitGroup
+	for w := range exp {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			got := make([]index.Key, 1)
+			for i := 0; i < 100; i++ {
+				if err := c.SumBatch(got, [][]byte{exp[w].pan}); err != nil {
+					t.Errorf("worker %d: %v", w, err)
+					return
+				}
+				if got[0] != exp[w].want {
+					t.Errorf("worker %d iteration %d: got %v, want %v — responses crossed",
+						w, i, got[0], exp[w].want)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+}
+
+// A reconnect happening underneath concurrent callers is the combination of the
+// two things above: the connection is replaced while other goroutines are
+// mid-exchange. If the redial were not under the same lock, one caller would
+// read its response off a socket another caller had already replaced.
+func TestReconnectUnderConcurrentUse(t *testing.T) {
+	key := loadIndexKey(t)
+	socket := startServer(t, key)
+
+	c, err := hmacwire.Dial(socket, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	local, err := index.NewHasher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Expected values are computed up front. index.Hasher carries HMAC state
+	// between calls and is explicitly not safe to share, so calling Sum inside
+	// the goroutines would make the test itself the race.
+	type expect struct {
+		pan  []byte
+		want index.Key
+	}
+	exp := make([]expect, 8)
+	for w := range exp {
+		p := []byte(fmt.Sprintf("4%015d", w))
+		exp[w] = expect{pan: p, want: local.Sum(p)}
+	}
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			pan, want := exp[w].pan, exp[w].want
+			got := make([]index.Key, 1)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if err := c.SumBatch(got, [][]byte{pan}); err != nil {
+					// A drop mid-flight may surface once; the next call must
+					// succeed. Anything persistent fails the loop below.
+					continue
+				}
+				if got[0] != want {
+					t.Errorf("worker %d got %v, want %v — a reconnect crossed responses",
+						w, got[0], want)
+					return
+				}
+			}
+		}(w)
+	}
+
+	for i := 0; i < 10; i++ {
+		time.Sleep(30 * time.Millisecond)
+		killServerConns(t, socket)
+	}
+	close(stop)
+	wg.Wait()
+
+	// And the client is still usable afterwards.
+	final := []byte("4111111111111111")
+	wantFinal := local.Sum(final)
+	got := make([]index.Key, 1)
+	if err := c.SumBatch(got, [][]byte{final}); err != nil {
+		t.Fatalf("client unusable after repeated reconnects: %v", err)
+	}
+	if got[0] != wantFinal {
+		t.Error("wrong value after repeated reconnects")
+	}
+}

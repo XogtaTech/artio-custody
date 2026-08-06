@@ -377,3 +377,45 @@ services are the shape that breaks quietly here, and there are several — the
 tokenize service to the vault service, the gateway to both upstreams. Those go
 over `net/http`, which pools and redials on its own. The hand-rolled one did
 not.
+
+---
+
+## 15. Concurrency: what is covered, and what the numbers mean
+
+Interleavings, as distinct from the state combinations the matrix walks. Two
+layers.
+
+**In process, under `-race`.** Compaction snapshotting the delta while
+assignment merges into it; `Delta.Rebuild` replacing the map underneath live
+lookups, including when the rebuild fails; the shared `hmacwire.Client` under
+concurrent callers, and the same again while the connection is being replaced
+by a reconnect. That last pair matters because the API path shares one client
+across every request handler, so a torn exchange would hand one caller another
+caller's `pan_hmac` — which is to say, another card's token.
+
+**Across processes, against the live environment** (`deploy/testenv/races.sh`):
+
+  20 concurrent clients, 40 identical new PANs
+    -> exactly 40 rows, all 20 clients returned identical tokens
+
+That is section 5's concurrency hazard under real contention. The intra-batch
+dedupe cannot help across separate processes; only `ON CONFLICT DO NOTHING`
+plus the re-select can make them converge, and this is the check that it does.
+
+**Two numbers worth reading carefully rather than as pass marks:**
+
+  standby bouncing under load    18 served, 42 refused
+  cutover racing live traffic    32 lookups served, 18 failed
+
+Both are correct behaviour, not degradation to be tuned away. The refusals are
+section 9's gate holding under concurrency — every one of those 42 is a token
+that was not released while there was no confirmed standby. The 18 failed
+lookups are the `ACCESS EXCLUSIVE` rename in section 10.1 B4 doing exactly what
+the design says it does: queueing ahead of new readers. The cutover took one
+attempt and no mapping was lost or duplicated either time.
+
+**Not covered.** Fault injection inside a transaction — a crash between the
+vault write and the `pan_index` insert, or between commit and emit. Those need
+a fault-injection hook in the code rather than a container to stop, and the
+orphan they would produce is the case section 9 says is unrecoverable, so it is
+worth building deliberately rather than approximating.
