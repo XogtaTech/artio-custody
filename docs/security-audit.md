@@ -108,8 +108,11 @@ reads the key. It does mean the mitigation is the hardened platform, not the
 
 ## What this audit does not cover
 
-- **Penetration testing.** PCI DSS requires segmentation testing annually and
-  every six months for service providers. Nothing here substitutes for it.
+- **External penetration testing.** An *internal* pentest has since been run
+  against the live deployment — see `docs/pentest.md`; it found and fixed two
+  enforcement gaps. That is the floor, not the ceiling: PCI DSS still requires an
+  external penetration test and segmentation testing (annually, and every six
+  months for service providers), and nothing here substitutes for it.
 - **Formal cryptographic review** of the vendored AEAD diff — finding 3.
 - **Fuzzing.** The parsers that take untrusted input — the HMAC wire format, the
   shard reader, the envelope format — are bounds-checked and tested against

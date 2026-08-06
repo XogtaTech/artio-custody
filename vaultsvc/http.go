@@ -293,6 +293,13 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, p Principal, err 
 	case errors.Is(err, ErrRowLimit):
 		h.log.Warn("row ceiling exceeded", "principal", p.Name, "error", err)
 		h.respond(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+	case errors.Is(err, token.ErrInvalid):
+		// A malformed token is the caller's mistake, not ours. Returning 500
+		// here mislabels garbage input as a server fault, which pollutes
+		// error-rate monitoring and lets a prober manufacture 500s at will.
+		// The message is a constant — the parse error can quote the input.
+		h.log.Warn("malformed token", "principal", p.Name, "path", r.URL.Path)
+		h.respond(w, http.StatusBadRequest, map[string]any{"error": "malformed token"})
 	default:
 		// Internal errors can quote a PAN — pan.Pack's errors do not, but a
 		// database driver's might. Log the detail, return a constant.

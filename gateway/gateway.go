@@ -242,17 +242,36 @@ func (g *Gateway) proxyPANs(w http.ResponseWriter, r *http.Request, cap Capabili
 
 	// Rate limiting charges per PAN, not per request. Tokenizing 500 PANs in
 	// one call is 500 chances to learn something.
-	if ok, retry := g.rate.allow(principal, rows); !ok {
-		if retry > 0 {
-			w.Header().Set("Retry-After", fmt.Sprintf("%.0f", retry.Seconds()+0.5))
-		}
-		g.finish(r, start, principal, cap, http.StatusTooManyRequests, rows, "rate limited")
-		g.fail(w, http.StatusTooManyRequests, "rate limit exceeded")
+	if !g.enforceRate(w, r, start, principal, cap, rows) {
 		return
 	}
 
 	status := g.forward(w, r, upstream, credential, body)
 	g.finish(r, start, principal, cap, status, rows, "")
+}
+
+// enforceRate charges rows against the caller's budget, per row, and writes the
+// 429 itself when the budget is spent. It returns false when the request must
+// stop.
+//
+// Every caller-facing path runs through this, not just the creating one. The
+// dictionary-oracle risk (residual risk 4) is about tokenize, but residual risk
+// 5 — a compromised legitimate caller pulling live PANs through detokenize — is
+// "realistically where a breach happens", and a per-request row ceiling bounds
+// one request, not the rate of them. A principal with no configured rate passes
+// through, but the authenticator refuses to register a tokenize or detokenize
+// grant without one, so on those paths this always bites.
+func (g *Gateway) enforceRate(w http.ResponseWriter, r *http.Request, start time.Time, p Principal, cap Capability, rows int) bool {
+	ok, retry := g.rate.allow(p, rows)
+	if ok {
+		return true
+	}
+	if retry > 0 {
+		w.Header().Set("Retry-After", fmt.Sprintf("%.0f", retry.Seconds()+0.5))
+	}
+	g.finish(r, start, p, cap, http.StatusTooManyRequests, rows, "rate limited")
+	g.fail(w, http.StatusTooManyRequests, "rate limit exceeded")
+	return false
 }
 
 func (g *Gateway) handleDetokenize(w http.ResponseWriter, r *http.Request) {
@@ -273,6 +292,12 @@ func (g *Gateway) handleDetokenize(w http.ResponseWriter, r *http.Request) {
 
 	if err := principal.Authorize(CapDetokenize, rows); err != nil {
 		g.denied(w, r, start, principal, CapDetokenize, rows, err)
+		return
+	}
+
+	// Charged per token: N tokens in one call is N live PANs recovered. This is
+	// the path residual risk 5 is about, so it is rate-limited like tokenize.
+	if !g.enforceRate(w, r, start, principal, CapDetokenize, rows) {
 		return
 	}
 
@@ -309,6 +334,13 @@ func (g *Gateway) handleAttributes(w http.ResponseWriter, r *http.Request) {
 			g.denied(w, r, start, principal, CapAttributesBIN, rows, err)
 			return
 		}
+	}
+
+	// Attributes leak less than a full PAN, but last-four plus BIN across a large
+	// enough set is still worth harvesting, and the principal carries a rate for
+	// a reason. Enforce it.
+	if !g.enforceRate(w, r, start, principal, CapAttributes, rows) {
+		return
 	}
 
 	status := g.forward(w, r, g.cfg.VaultUpstream+"/v1/attributes", g.cfg.VaultCredential, body)

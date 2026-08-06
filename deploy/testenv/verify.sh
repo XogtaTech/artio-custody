@@ -73,21 +73,27 @@ else
   fail "hmacsvc publishes ports: $(docker inspect -f '{{json .NetworkSettings.Ports}}' tok-hmac)"
 fi
 
+# NOTE: these read `docker logs` into a herestring rather than piping it into
+# `grep -q`. Under `set -o pipefail`, `grep -q` exits on its first match and
+# closes the pipe; `docker logs` then dies with SIGPIPE and the pipeline reports
+# failure even though the match succeeded. It bites whenever the container has
+# written a lot AFTER the matched line — which a pentest run against it does. The
+# herestring has no pipeline, so pipefail cannot misfire.
 say "Memory hygiene applied inside the containers (design section 11)"
 for c in tok-hmac tok-vaultsvc; do
-  if docker logs "$c" 2>&1 | grep -q 'mlockall(MCL_CURRENT|MCL_FUTURE)'; then
+  if grep -q 'mlockall(MCL_CURRENT|MCL_FUTURE)' <<<"$(docker logs "$c" 2>&1)"; then
     pass "$c: RLIMIT_CORE=0, PR_SET_DUMPABLE=0, mlockall all applied"
   else
     fail "$c: hygiene not fully applied"
   fi
 done
-docker logs tok-hmac 2>&1 | grep -q 'key_locked=true' \
+grep -q 'key_locked=true' <<<"$(docker logs tok-hmac 2>&1)" \
   && pass "tok-hmac: k_index is locked into physical memory" \
   || fail "tok-hmac: key not locked"
 
 say "Keys came from Vault, not a file"
 for c in tok-hmac tok-vaultsvc; do
-  docker logs "$c" 2>&1 | grep -q 'key provider: HashiCorp Vault' \
+  grep -q 'key provider: HashiCorp Vault' <<<"$(docker logs "$c" 2>&1)" \
     && pass "$c: fetched key material from Vault over AppRole" \
     || fail "$c: did not use Vault"
 done
@@ -146,9 +152,12 @@ docker exec tok-pg psql -U postgres -tA \
   || fail "no synchronous standby"
 
 say "No PAN in any container log"
+# Herestring, not a pipe: under pipefail a `grep -q` that matches early would
+# SIGPIPE `docker logs` and report failure — here that would be a false NEGATIVE,
+# silently passing a real PAN leak. The leak check must not depend on log length.
 leak=0
 for c in tok-gateway tok-tokenize tok-vaultsvc tok-hmac tok-vault; do
-  docker logs "$c" 2>&1 | grep -qE '4111111111111111|5555555555554444' && { fail "$c logged a PAN"; leak=1; }
+  grep -qE '4111111111111111|5555555555554444' <<<"$(docker logs "$c" 2>&1)" && { fail "$c logged a PAN"; leak=1; }
 done
 [ "$leak" = "0" ] && pass "gateway, tokenize, vaultsvc, hmac and Vault logs are clean"
 

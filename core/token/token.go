@@ -14,6 +14,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 
 	"pci.internal/tokenization/core/gcmsiv"
@@ -21,6 +22,12 @@ import (
 
 // Len is the token width in bytes.
 const Len = 8
+
+// ErrInvalid marks a token string that a caller supplied in the wrong shape —
+// wrong length, non-hex, or the reserved all-zero value. It is a client error,
+// not a server fault: a handler should map it to 400, not 500. Parse wraps every
+// rejection with it so the boundary can classify without string-matching.
+var ErrInvalid = errors.New("token: invalid")
 
 // Token is a vault-assigned identifier for one PAN.
 type Token [Len]byte
@@ -166,13 +173,13 @@ func GenerateBatch(dst []Token) error {
 func Parse(s string) (Token, error) {
 	var t Token
 	if len(s) != Len*2 {
-		return Zero, fmt.Errorf("token: %d hex chars, want %d", len(s), Len*2)
+		return Zero, fmt.Errorf("%w: %d hex chars, want %d", ErrInvalid, len(s), Len*2)
 	}
 	if _, err := hex.Decode(t[:], []byte(s)); err != nil {
-		return Zero, fmt.Errorf("token: %w", err)
+		return Zero, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	if t.IsZero() {
-		return Zero, fmt.Errorf("token: all-zero token is reserved")
+		return Zero, fmt.Errorf("%w: all-zero token is reserved", ErrInvalid)
 	}
 	return t, nil
 }

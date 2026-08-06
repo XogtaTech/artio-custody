@@ -592,3 +592,38 @@ value is double-quoted inside the SQL string. A plain name avoids the trap
 entirely. It only affected re-establishing synchronous replication back to A
 after the rewind; asynchronous streaming and the catch-up were unaffected, which
 is why the mapping checks all passed.
+
+## 20. Internal penetration test found two enforcement gaps
+
+Before commissioning an external assessment we attacked the live deployment
+ourselves — `deploy/testenv/pentest.sh`, 64 checks, scoring inverted so a held
+defence passes and a successful attack fails. Full write-up in `docs/pentest.md`.
+Two real findings; both fixed.
+
+**P1 — the live-PAN endpoints were not rate-limited (medium).** The gateway
+charged a per-caller rate on `/tokenize` and `/lookup` but not on `/detokenize`
+or `/attributes`, even though the principals carry a `RatePerSecond`. The row
+ceiling bounds one request to 10 tokens; nothing bounded the *rate* of requests,
+so a compromised detokenize credential could pull live PANs at 10 × unlimited
+rps. This is residual risk 5 — the endpoint the design itself calls where a
+breach realistically happens. Fixed: both handlers now run the same per-token
+rate charge as `/tokenize`, and the authenticator refuses a detokenize grant
+with no rate limit at startup, mirroring the tokenize rule. Regression tests
+added.
+
+**P2 — malformed tokens returned 500, not 400 (low).** A wrong-length or non-hex
+token surfaced as a server error rather than a client error. No data leaked (the
+body is a constant), but garbage input logged as a server fault pollutes
+error-rate monitoring and lets a prober manufacture 500s. Fixed with a
+`token.ErrInvalid` sentinel that the vault handler maps to 400.
+
+**Observations recorded, not fixed** (for the assessor to sign off): detokenize
+has no anti-replay at the gateway; tokens are 64-bit, which is a capacity
+consideration at scale rather than a confidentiality one; and `//v1/...` paths
+return a 307 normalisation redirect that does not bypass authz.
+
+**What this is not.** An internal test from the host against Docker networking is
+not the external penetration test and segmentation test PCI DSS requires. It did
+not exercise the mTLS client-cert path, the file-ingest ingress, OS-level or
+container-escape attacks, sustained load, or fuzzing. It is the floor, not the
+ceiling.

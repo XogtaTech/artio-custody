@@ -390,6 +390,82 @@ func TestRateLimitChargesPerPAN(t *testing.T) {
 	}
 }
 
+// Residual risk 5 is a compromised legitimate caller pulling live PANs through
+// detokenize. The row ceiling bounds one request; the rate bounds how many. An
+// internal pentest found this endpoint reached the vault with no rate charge,
+// so this pins it: the second call over budget must be refused.
+func TestDetokenizeIsRateLimited(t *testing.T) {
+	u := newUpstreams(t)
+	srv := newGateway(t, u, 0, map[string]gateway.Principal{
+		"detok-narrow-credential-eeeeee": {
+			Name:          "settlement",
+			Capabilities:  []gateway.Capability{gateway.CapDetokenize},
+			MaxRows:       10,
+			RatePerSecond: 1,
+			Burst:         10,
+			CDEAttested:   true,
+		},
+	})
+
+	toks := make([]string, 10)
+	for i := range toks {
+		toks[i] = "a1b2c3d4e5f60718"
+	}
+	if status, _, _ := post(t, srv, "/v1/detokenize", "detok-narrow-credential-eeeeee",
+		map[string]any{"tokens": toks}); status != http.StatusOK {
+		t.Fatalf("first batch of 10 = %d, want 200", status)
+	}
+	// The bucket is empty; the next token has nothing to spend.
+	if status, _, _ := post(t, srv, "/v1/detokenize", "detok-narrow-credential-eeeeee",
+		map[string]any{"tokens": []string{"a1b2c3d4e5f60718"}}); status != http.StatusTooManyRequests {
+		t.Errorf("detokenize over budget = %d, want 429 — the rate must be charged per token", status)
+	}
+}
+
+// Attributes leak less than a full PAN but are still worth harvesting in bulk,
+// and the principal carries a rate. It must be enforced.
+func TestAttributesIsRateLimited(t *testing.T) {
+	u := newUpstreams(t)
+	srv := newGateway(t, u, 0, map[string]gateway.Principal{
+		"attr-narrow-credential-ffffff": {
+			Name:          "display-app",
+			Capabilities:  []gateway.Capability{gateway.CapAttributes},
+			MaxRows:       10,
+			RatePerSecond: 1,
+			Burst:         10,
+		},
+	})
+
+	toks := make([]string, 10)
+	for i := range toks {
+		toks[i] = "a1b2c3d4e5f60718"
+	}
+	if status, _, _ := post(t, srv, "/v1/attributes", "attr-narrow-credential-ffffff",
+		map[string]any{"tokens": toks}); status != http.StatusOK {
+		t.Fatalf("first batch of 10 = %d, want 200", status)
+	}
+	if status, _, _ := post(t, srv, "/v1/attributes", "attr-narrow-credential-ffffff",
+		map[string]any{"tokens": []string{"a1b2c3d4e5f60718"}}); status != http.StatusTooManyRequests {
+		t.Errorf("attributes over budget = %d, want 429", status)
+	}
+}
+
+// An unlimited detokenize grant leaves only the per-request row ceiling, which
+// does not bound the rate of requests. Refuse it at startup, as we do tokenize.
+func TestDetokenizeRequiresARateLimit(t *testing.T) {
+	_, err := gateway.NewStaticAuthenticator(map[string]gateway.Principal{
+		"unlimited-detok-credential-ggg": {
+			Name:         "settlement",
+			Capabilities: []gateway.Capability{gateway.CapDetokenize},
+			CDEAttested:  true,
+			// no RatePerSecond
+		},
+	})
+	if err == nil {
+		t.Error("accepted a detokenize grant with no rate limit")
+	}
+}
+
 func TestRateLimitIsPerPrincipal(t *testing.T) {
 	u := newUpstreams(t)
 	srv := newGateway(t, u, 0, map[string]gateway.Principal{

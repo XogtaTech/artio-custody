@@ -137,6 +137,16 @@ func NewStaticAuthenticator(principals map[string]Principal) (*StaticAuthenticat
 				"the dictionary-oracle risk is not addressable by cryptography (residual risk 4)",
 				p.Name)
 		}
+		if p.Has(CapDetokenize) && p.RatePerSecond <= 0 {
+			// Residual risk 5: a compromised legitimate detokenize caller pulling
+			// live PANs is where a breach realistically happens. The row ceiling
+			// bounds one request; the rate bounds how many. An unlimited grant
+			// leaves only the ceiling, so refuse it at startup rather than
+			// discover the gap in a pentest.
+			return nil, fmt.Errorf("gateway: %s holds detokenize with no rate limit; "+
+				"a per-request row ceiling does not bound the rate of requests (residual risk 5)",
+				p.Name)
+		}
 		byCred[cred] = p
 	}
 	return &StaticAuthenticator{byCred: byCred}, nil

@@ -2,6 +2,7 @@ package token
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"pci.internal/tokenization/core/gcmsiv"
@@ -144,8 +145,16 @@ func TestParseRejects(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := Parse(tc.in); err == nil {
-				t.Errorf("Parse(%q) succeeded, want an error", tc.in)
+			_, err := Parse(tc.in)
+			if err == nil {
+				t.Fatalf("Parse(%q) succeeded, want an error", tc.in)
+			}
+			// Every rejection must carry ErrInvalid so a handler can map it to a
+			// 400 rather than a 500. An internal pentest found malformed tokens
+			// surfacing as server errors precisely because this sentinel was
+			// missing.
+			if !errors.Is(err, ErrInvalid) {
+				t.Errorf("Parse(%q) error %v is not ErrInvalid", tc.in, err)
 			}
 		})
 	}
