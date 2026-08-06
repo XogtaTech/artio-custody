@@ -111,7 +111,8 @@ say "postgres"
 docker run -d --name tok-pg --network tok-data \
   -e POSTGRES_PASSWORD="$PG_PASS" -e POSTGRES_DB=tokenization postgres:17-alpine \
   -c wal_level=replica -c max_wal_senders=8 -c hot_standby=on \
-  -c synchronous_commit=remote_apply >/dev/null
+  -c synchronous_commit=remote_apply \
+  -c wal_log_hints=on >/dev/null
 for _ in $(seq 1 60); do docker exec tok-pg pg_isready -U postgres -q 2>/dev/null && break; sleep 1; done
 
 docker exec tok-pg sh -c \
@@ -126,9 +127,17 @@ docker run --rm --network tok-data -e PGPASSWORD="$PG_PASS" -v tok-standby:/data
       >> /data/postgresql.auto.conf" >/dev/null
 docker run --rm -v tok-standby:/d postgres:17-alpine \
   sh -c 'chown -R postgres:postgres /d && chmod 0700 /d' >/dev/null
+# wal_log_hints on both nodes, and this is not optional.
+#
+# pg_rewind needs either wal_log_hints or data checksums, and it needs them to
+# have been on *while the node was running* — turning it on afterwards does not
+# help. Without it, failing back means re-cloning the old primary from scratch:
+# minutes become hours at 95 GB, during a recovery window. It costs a small
+# amount of extra WAL in steady state, which is the cheapest insurance in this
+# whole configuration.
 docker run -d --name tok-pg-standby --network tok-data --user postgres \
   -v tok-standby:/var/lib/postgresql/data postgres:17-alpine \
-  postgres -c hot_standby=on >/dev/null
+  postgres -c hot_standby=on -c wal_log_hints=on >/dev/null
 for _ in $(seq 1 60); do docker exec tok-pg-standby pg_isready -U postgres -q 2>/dev/null && break; sleep 1; done
 
 # Only now is it safe to demand a synchronous standby: set it earlier and every

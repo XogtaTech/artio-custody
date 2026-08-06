@@ -243,6 +243,18 @@ Two things it surfaces, both in `docs/deviations.md` §17: the DR tokenize tier
 needs a restart at promotion to rebuild its delta, and the promoted node has no
 standby so the replication gate blocks writes until one exists.
 
+### Everything, end to end
+
+```sh
+./deploy/testenv/runall.sh
+```
+
+Runs the Go suites, fault injection, then each container suite with a rebuild
+between the destructive ones, finishing with failover to site B and failback to
+site A. `failback.sh` uses `pg_rewind`, which needs `wal_log_hints` to have been
+on before the failover — see `docs/deviations.md` §18, which is a cluster-build
+decision rather than a DR-procedure one.
+
 ### The rotation rehearsal
 
 `rotate.sh` runs section 10.1 end to end against the live stack. The

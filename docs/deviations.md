@@ -511,3 +511,39 @@ Reads and detokenization are unaffected. Section 9 offers both answers — stop
 assigning, or degrade — but does not say which applies during a recovery
 window, and that decision belongs in the runbook rather than in code. It sits
 alongside section 14's open decisions.
+
+---
+
+## 18. Failback needs `wal_log_hints` set before the failover
+
+Found while building the failback drill, and worth stating plainly because the
+window to act on it closes before you know you need it.
+
+**The problem.** After a failover the old primary has not merely fallen behind —
+it diverged, at the instant the standby was promoted. Bringing it back as a
+standby of the new primary requires rewinding it to the last common point.
+`pg_rewind` does that in minutes; without it the only option is a fresh base
+backup of the whole database.
+
+`pg_rewind` requires either `wal_log_hints=on` or data checksums, and requires
+them to have been **on while the node was running**. Enabling either after a
+failover does not help — the information it needs was never written.
+
+**What this environment had.** Both off, which is the Postgres default:
+
+    wal_log_hints  off
+    data_checksums off
+
+So failback would have meant re-cloning. At the 95 GB in section 10.1's capacity
+plan that is hours rather than minutes, spent during a recovery window with one
+site already gone.
+
+**Fixed** by setting `wal_log_hints=on` on both nodes in `deploy/testenv/up.sh`.
+It costs some extra WAL in steady state — full-page images for hint-bit updates
+— which against section 11's "2 to 5 MB/s WAL, trivial" is not a meaningful
+change. Data checksums would also satisfy `pg_rewind` and catch silent
+corruption besides, but they can only be enabled at `initdb` time, so that is a
+decision for the build of the real cluster rather than a change to make later.
+
+**Runbook implication.** This belongs in the cluster build standard, not the DR
+procedure, because by the time the DR procedure runs it is too late to set it.
