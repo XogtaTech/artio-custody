@@ -55,6 +55,24 @@ test-integration:
 	TOKENIZATION_TEST_DSN='postgres://postgres:dev@localhost:$(PGPORT)/tokenization' \
 		$(GO) test $(PKGS) -race -count=1
 
+# Fault injection lives behind a build tag, so a production binary has no
+# injection points at all — not disabled ones. These tests only compile with it.
+.PHONY: test-faults
+test-faults:
+	@docker exec $(PG) pg_isready -U postgres -q 2>/dev/null || { \
+		echo "Postgres is not running. Try: make db-up"; exit 1; }
+	TOKENIZATION_TEST_DSN='postgres://postgres:dev@localhost:$(PGPORT)/tokenization' \
+		$(GO) test -tags faultinject $(PKGS) -run 'Crash|Partial|Repeated|Injection' -count=1 -v
+
+# Prove the production build carries none of it.
+.PHONY: verify-no-faults
+verify-no-faults:
+	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -o /tmp/tok-prod-check ./tokenizesvc/cmd/tokenize
+	@if strings /tmp/tok-prod-check | grep -q 'batch.after-vault-store'; then \
+		echo "FAIL: fault point names are present in a production binary"; exit 1; \
+	else echo "no fault point names in the production binary"; fi
+	@rm -f /tmp/tok-prod-check
+
 .PHONY: bench
 bench:
 	$(GO) test ./core/... -run XXX -bench . -benchmem

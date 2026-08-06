@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pci.internal/tokenization/core/fault"
 	"pci.internal/tokenization/core/gcmsiv"
 	"pci.internal/tokenization/core/index"
 	"pci.internal/tokenization/core/keys"
@@ -194,6 +195,13 @@ func newPGVault(t *testing.T, pool *pgxpool.Pool) *pgVault {
 }
 
 func (v *pgVault) Store(ctx context.Context, entries []batch.VaultEntry) error {
+	// The double stands in for the vault service, so it honours the same fault
+	// point. Without the faultinject tag this is a no-op, so the ordinary
+	// integration tests are unaffected.
+	if err := fault.Point(fault.VaultAfterSeal); err != nil {
+		return err
+	}
+
 	tokens := make([][]byte, len(entries))
 	cts := make([][]byte, len(entries))
 

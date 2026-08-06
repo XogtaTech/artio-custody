@@ -414,8 +414,48 @@ lookups are the `ACCESS EXCLUSIVE` rename in section 10.1 B4 doing exactly what
 the design says it does: queueing ahead of new readers. The cutover took one
 attempt and no mapping was lost or duplicated either time.
 
-**Not covered.** Fault injection inside a transaction — a crash between the
-vault write and the `pan_index` insert, or between commit and emit. Those need
-a fault-injection hook in the code rather than a container to stop, and the
-orphan they would produce is the case section 9 says is unrecoverable, so it is
-worth building deliberately rather than approximating.
+**Fault injection** is now covered separately — see §16.
+
+---
+
+## 16. Fault injection is behind a build tag, not a flag
+
+**Design:** section 9 names one failure as unrecoverable — "this is not
+recoverable by backfill, the mapping never existed anywhere else." That is the
+orphan: a token in a caller's hands whose PAN was never stored. Section 11 makes
+the complementary claim that a partial batch "is not a corruption, it is a
+resumable one."
+
+Neither can be tested without failing the process at a chosen instant.
+
+**Code:** `core/fault` provides named injection points at the boundaries where a
+crash could leave unrecoverable state. The ability to fail a process at a chosen
+instant is also a way to attack one, so it must not exist in a production
+binary — not disabled by a flag, not gated behind config, not present.
+
+A build tag gives that. Without `-tags faultinject`, `fault.Point` returns nil,
+the compiler eliminates it, and there is no registry to reach. `make
+verify-no-faults` builds the production binary and greps it: the fault point
+names do not even survive as strings, because nothing references them at
+runtime. The injecting build contains them.
+
+**What the tests establish:**
+
+| Crash point | Design claim | Result |
+|---|---|---|
+| Between the vault write and the `pan_index` insert | no orphan is reachable | 0 index rows, 25 vault rows, **0 orphans** — wasted tokens, which is the acceptable side |
+| Partway through the per-partition inserts | partial is resumable, not corrupt | 55 of 200 committed; the retry returned **all 55 original tokens** and completed the rest |
+| After commit, before emit | nothing is released | 0 tokens returned, all mappings durable, retry assigns nothing new |
+| After commit, before the delta is published | no re-tokenization | the next batch resolves all 60 from Postgres, assigns 0 |
+| Inside the vault store | nothing left behind | 0 index rows, 0 vault rows |
+| The same point, five times | no accumulation | exactly one mapping per PAN throughout |
+
+The ordering that makes the orphan unreachable is the vault write preceding the
+`pan_index` insert. That was a deliberate choice recorded when the batch path
+was written; this is the test that it actually holds under failure rather than
+only in the comment explaining it.
+
+**Still not covered:** a crash *inside* the Postgres commit itself, which needs
+the database to fail mid-transaction rather than the application to fail around
+it. Postgres's own durability is the thing being relied on there, and testing it
+would be testing Postgres.

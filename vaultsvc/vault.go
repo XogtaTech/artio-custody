@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"pci.internal/tokenization/core/fault"
 	"pci.internal/tokenization/core/gcmsiv"
 	"pci.internal/tokenization/core/keys"
 	"pci.internal/tokenization/core/pan"
@@ -312,7 +313,13 @@ func (v *Vault) Store(ctx context.Context, principal string, reqs []StoreRequest
 		}
 	}
 
-	err = v.store.Put(ctx, rows)
+	// Between producing the ciphertext and writing it. Dying here leaves
+	// nothing behind — the token has not been recorded anywhere.
+	if ferr := fault.Point(fault.VaultAfterSeal); ferr != nil {
+		err = ferr
+	} else {
+		err = v.store.Put(ctx, rows)
+	}
 
 	v.audit.Record(ctx, AuditEvent{
 		Time: start, Principal: principal, Capability: CapStore,

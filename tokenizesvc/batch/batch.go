@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"pci.internal/tokenization/core/fault"
 	"pci.internal/tokenization/core/hmacwire"
 	"pci.internal/tokenization/core/index"
 	"pci.internal/tokenization/core/pan"
@@ -227,6 +228,12 @@ func (t *Tokenizer) Tokenize(ctx context.Context, batchID int64, pans [][]byte) 
 	}
 	stats.Assigned = assigned
 	stats.ResolvedDB = dbHits
+
+	// The last instant at which nothing has been released. Section 9's whole
+	// ordering rule is that dying here must cost a retry and nothing else.
+	if err := fault.Point(fault.BeforeEmit); err != nil {
+		return nil, err
+	}
 
 	// Stage 3: fan the deduplicated tokens back out to every row.
 	out := make([]token.Token, len(pans))
@@ -436,6 +443,18 @@ func (t *Tokenizer) assign(ctx context.Context, batchID int64, p plan, resolved 
 			return err
 		}
 
+		// The window in which a vault row exists and its index entry does not.
+		// Dying here must waste a token, never orphan one.
+		if err := fault.Point(fault.AfterVaultStore); err != nil {
+			return err
+		}
+
+		// Partway through the parallel per-partition inserts, so that some
+		// partitions commit and others do not.
+		if err := fault.Point(fault.MidPartitions); err != nil {
+			return err
+		}
+
 		results, err := t.store.Assign(ctx, batchID, assignments)
 		if err != nil {
 			return err
@@ -495,6 +514,11 @@ func (t *Tokenizer) assign(ctx context.Context, batchID int64, p plan, resolved 
 		return nil
 	})
 	if err != nil {
+		return 0, 0, err
+	}
+
+	// The mappings are durable but this process has not indexed them yet.
+	if err := fault.Point(fault.AfterAssign); err != nil {
 		return 0, 0, err
 	}
 
