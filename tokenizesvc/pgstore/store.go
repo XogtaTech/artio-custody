@@ -14,12 +14,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pci.internal/tokenization/core/index"
+	"pci.internal/tokenization/core/pg"
 	"pci.internal/tokenization/core/token"
 )
 
@@ -58,8 +58,8 @@ func New(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 	if cfg.Table == "" {
 		cfg.Table = "pan_index"
 	}
-	if !validIdentifier(cfg.Table) {
-		return nil, fmt.Errorf("pgstore: %q is not a valid table name", cfg.Table)
+	if err := pg.CheckIdentifier("hot table", cfg.Table); err != nil {
+		return nil, fmt.Errorf("pgstore: %w", err)
 	}
 	return &Store{pool: pool, partitions: cfg.Partitions, table: cfg.Table}, nil
 }
@@ -348,19 +348,4 @@ func (s *Store) MaxTokenID(ctx context.Context) (int64, error) {
 		return 0, nil
 	}
 	return *w, nil
-}
-
-func validIdentifier(s string) bool {
-	if s == "" || len(s) > 63 {
-		return false
-	}
-	for i, c := range s {
-		switch {
-		case c >= 'a' && c <= 'z', c == '_':
-		case c >= '0' && c <= '9' && i > 0:
-		default:
-			return false
-		}
-	}
-	return !strings.HasPrefix(s, "pg_")
 }

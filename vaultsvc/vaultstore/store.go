@@ -41,6 +41,12 @@ func New(pool *pgxpool.Pool, table string) (*Store, error) {
 	if table == "" {
 		table = "vault"
 	}
+	// The table name is interpolated into every query below, because an
+	// identifier cannot be parameterised. Validate it once here rather than
+	// trusting whatever configuration supplied it.
+	if err := pg.CheckIdentifier("vault table", table); err != nil {
+		return nil, err
+	}
 	return &Store{pool: pool, table: table}, nil
 }
 

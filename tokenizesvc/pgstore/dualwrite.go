@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"pci.internal/tokenization/core/index"
+	"pci.internal/tokenization/core/pg"
 	"pci.internal/tokenization/core/token"
 )
 
@@ -55,8 +56,8 @@ func (s *Store) WriteSecondary(ctx context.Context, table string, batchID int64,
 	if len(rows) == 0 {
 		return nil
 	}
-	if !validIdentifier(table) {
-		return fmt.Errorf("pgstore: %q is not a valid table name", table)
+	if err := pg.CheckIdentifier("dual-write table", table); err != nil {
+		return fmt.Errorf("pgstore: %w", err)
 	}
 
 	ids := make([]int64, len(rows))

@@ -56,6 +56,7 @@ import (
 	"pci.internal/tokenization/core/index"
 	"pci.internal/tokenization/core/keys"
 	"pci.internal/tokenization/core/pan"
+	"pci.internal/tokenization/core/pg"
 	"pci.internal/tokenization/core/shard"
 	"pci.internal/tokenization/core/token"
 )
@@ -116,6 +117,16 @@ func (c *Config) setDefaults() error {
 	}
 	if c.V1Table == c.V2Table {
 		return fmt.Errorf("rotatesvc: both generations are named %q", c.V1Table)
+	}
+	// Every query in this package interpolates these names, so they are
+	// validated before any of them runs. This tool holds both keys; it should
+	// not be the one that executes arbitrary SQL because a flag was wrong.
+	for what, name := range map[string]string{
+		"v1 table": c.V1Table, "v2 table": c.V2Table, "vault table": c.VaultTable,
+	} {
+		if err := pg.CheckIdentifier(what, name); err != nil {
+			return fmt.Errorf("rotatesvc: %w", err)
+		}
 	}
 	if c.Partitions < 1 {
 		return fmt.Errorf("rotatesvc: partitions must be at least 1, got %d", c.Partitions)
