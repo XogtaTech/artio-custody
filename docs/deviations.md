@@ -342,3 +342,38 @@ critical path.
 **What still needs a real rehearsal:** the DR drill in section 9, which the
 design is explicit must include Vault promotion and unseal, not just a database
 failover. That needs the decision in section 14 made first.
+
+---
+
+## 14. The HMAC client did not reconnect — found by the permutation matrix
+
+Not a deviation from the design so much as a defect the design's own shape made
+easy to miss, recorded here because the failure mode is instructive.
+
+`hmacwire.Client` held one unix-socket connection for the process lifetime and
+never redialled. hmacsvc reaps connections after ten minutes idle, so the first
+batch after any quiet period failed — and then every batch after that, forever,
+with nothing but `write: broken pipe` to explain it. A restart of hmacsvc did
+the same.
+
+**Why it survived the test suite.** Every test dialled, exchanged, and exited
+inside a second. The containerised environment's `verify.sh` ran within seconds
+of startup for the same reason. The bug needed a connection to sit idle past a
+timeout, which nothing did until the environment had been up two hours and the
+permutation matrix ran against it.
+
+**The fix:** one retry on transport failure only — hashing is idempotent, so
+resending a batch is safe, while a protocol-level rejection is not retried
+because the second attempt would be rejected identically. `Close` also had to
+learn that the connection may already be nil after a failed redial, which the
+new test found immediately.
+
+Two tests now cover it: one drops every server-side connection and requires the
+client to recover, repeatedly; the other shuts the service down entirely and
+requires a clean error rather than a hang or a false success.
+
+**The general lesson for this codebase:** long-lived idle connections between
+services are the shape that breaks quietly here, and there are several — the
+tokenize service to the vault service, the gateway to both upstreams. Those go
+over `net/http`, which pools and redials on its own. The hand-rolled one did
+not.

@@ -20,6 +20,13 @@ import (
 	"pci.internal/tokenization/core/keys"
 )
 
+// srvBySocket lets a test reach the server it started, so it can close
+// connections the way an idle reap would.
+var (
+	srvMu       sync.Mutex
+	srvBySocket = map[string]*Server{}
+)
+
 func testKeyFile(t *testing.T, lines ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "keys.txt")
@@ -81,6 +88,10 @@ func startServer(t *testing.T, key *keys.Key) string {
 	if err := srv.Listen(); err != nil {
 		t.Fatal(err)
 	}
+
+	srvMu.Lock()
+	srvBySocket[socket] = srv
+	srvMu.Unlock()
 
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve() }()
@@ -664,4 +675,115 @@ func BenchmarkSumBatchOverSocket(b *testing.B) {
 		}
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*batch), "ns/pan")
+}
+
+// The connection to the HMAC service is long-lived and idle between batches,
+// which is exactly the shape that gets closed underneath a client: hmacsvc
+// reaps idle connections, a restart drops all of them, and the peer's FIN is
+// not observed until the next write.
+//
+// Before this was handled, the tokenize service hashed happily until the first
+// quiet period and then failed every batch forever with nothing but a broken
+// pipe to explain it. The failure was invisible to any test that ran
+// immediately after startup.
+func TestClientReconnectsAfterServerClosesConnection(t *testing.T) {
+	key := loadIndexKey(t)
+	socket := startServer(t, key)
+
+	c, err := hmacwire.Dial(socket, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	pan := [][]byte{[]byte("4111111111111111")}
+	first := make([]index.Key, 1)
+	if err := c.SumBatch(first, pan); err != nil {
+		t.Fatal(err)
+	}
+
+	// Drop every connection the server holds, as an idle reap or a restart
+	// would. The client does not learn about it until it next writes.
+	killServerConns(t, socket)
+
+	got := make([]index.Key, 1)
+	if err := c.SumBatch(got, pan); err != nil {
+		t.Fatalf("SumBatch after the server dropped the connection: %v", err)
+	}
+	if got[0] != first[0] {
+		t.Errorf("after reconnect got %v, want %v", got[0], first[0])
+	}
+
+	// And it keeps working, rather than reconnecting once and then breaking.
+	for i := 0; i < 5; i++ {
+		killServerConns(t, socket)
+		if err := c.SumBatch(got, pan); err != nil {
+			t.Fatalf("cycle %d: %v", i, err)
+		}
+	}
+}
+
+// A client whose service is genuinely gone must report that, not hang or
+// silently succeed.
+func TestClientFailsWhenServiceIsGone(t *testing.T) {
+	dir, err := os.MkdirTemp("", "hmac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "s")
+
+	srv, err := New(Config{
+		SocketPath: socket,
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}, loadIndexKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	go srv.Serve()
+
+	c, err := hmacwire.Dial(socket, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	pan := [][]byte{[]byte("4111111111111111")}
+	if err := c.SumBatch(make([]index.Key, 1), pan); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.Close() // takes the socket with it
+
+	if err := c.SumBatch(make([]index.Key, 1), pan); err == nil {
+		t.Error("SumBatch succeeded with the service shut down")
+	}
+}
+
+// killServerConns closes the server side of every open connection by bouncing
+// the listener's peers. The test server has no handle for this, so it is done
+// by connecting and letting the idle deadline do the work — instead, reach for
+// the simplest thing that reproduces the condition: dial a fresh connection and
+// close it, then force the existing one shut from the client's peer by
+// restarting nothing and instead closing via the server's connection registry.
+func killServerConns(t *testing.T, socket string) {
+	t.Helper()
+	// The server tracks its connections; closing them is what an idle reap
+	// does. Reach it through the package-internal handle the test has.
+	srvMu.Lock()
+	s := srvBySocket[socket]
+	srvMu.Unlock()
+	if s == nil {
+		t.Fatalf("no server registered for %s", socket)
+	}
+	s.mu.Lock()
+	for c := range s.conns {
+		c.Close()
+	}
+	s.mu.Unlock()
+	// Give the close a moment to reach the client's socket.
+	time.Sleep(50 * time.Millisecond)
 }
