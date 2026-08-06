@@ -93,7 +93,7 @@ fi
 docker run --rm --volumes-from tok-pg --user postgres postgres:17-alpine sh -c "
   touch /var/lib/postgresql/data/standby.signal
   sed -i '/^primary_conninfo/d' /var/lib/postgresql/data/postgresql.auto.conf
-  echo \"primary_conninfo = 'host=tok-pg-standby user=postgres password=$PG_PASS application_name=standby-a'\" \
+  echo \"primary_conninfo = 'host=tok-pg-standby user=postgres password=$PG_PASS application_name=standbya'\" \
     >> /var/lib/postgresql/data/postgresql.auto.conf" >/dev/null
 docker start tok-pg >/dev/null
 for _ in $(seq 1 40); do docker exec tok-pg pg_isready -U postgres -q 2>/dev/null && break; sleep 1; done
@@ -104,7 +104,7 @@ R=$(docker exec tok-pg psql -U postgres -tA -c "SELECT pg_is_in_recovery()" 2>/d
 # ===========================================================================
 say "replication B -> A"
 docker exec tok-pg-standby psql -U postgres -q \
-  -c "ALTER SYSTEM SET synchronous_standby_names = 'standby-a';" \
+  -c "ALTER SYSTEM SET synchronous_standby_names = 'standbya';" \
   -c "SELECT pg_reload_conf();" >/dev/null
 for _ in $(seq 1 40); do
   N=$(docker exec tok-pg-standby psql -U postgres -tA \

@@ -580,6 +580,15 @@ rule is simply that either node may end up primary, so both carry the same
 parameters — and like §18 this belongs in the cluster build standard rather than
 the DR procedure.
 
-**Status:** the fix is in `up.sh` but has not been re-run end to end. The
-failback drill got as far as `pg_rewind: Done!` before hitting this, so the §18
-fix is confirmed working and this one is not yet.
+**Status: verified.** On the re-run the rewound node started in recovery — "site
+A is now a standby of site B" — which is the exact step that previously died.
+The full round trip then completed: site A caught up 6 of 6 mappings, the token
+issued on B during the outage reached A, and after the switchover every token
+resolved unchanged with no PAN acquiring a second one.
+
+One cosmetic bug remained in the drill itself and is fixed: the standby was
+named `standby-a`, and `synchronous_standby_names` rejects a hyphen unless the
+value is double-quoted inside the SQL string. A plain name avoids the trap
+entirely. It only affected re-establishing synchronous replication back to A
+after the rewind; asynchronous streaming and the catch-up were unaffected, which
+is why the mapping checks all passed.
