@@ -459,3 +459,55 @@ only in the comment explaining it.
 the database to fail mid-transaction rather than the application to fail around
 it. Postgres's own durability is the thing being relied on there, and testing it
 would be testing Postgres.
+
+---
+
+## 17. DR drill — what it proved, and the finding it surfaced
+
+Section 15 lists the DR drill as one of two things provable only on real
+infrastructure, and section 9 is specific about what makes it a drill rather
+than a database failover:
+
+	Vault auth binds to service identity, so policies that work from the
+	primary can silently fail from DR if nobody tries. A drill that only fails
+	over the database proves nothing here. It must include: DR fetches both
+	keys, tokenizes a new PAN, and detokenizes an existing token.
+
+`deploy/testenv/drdrill.sh` does that. 12 checks, all passing:
+
+  - Every mapping was already on the standby before the primary was pulled —
+    the ordering rule, confirmed rather than assumed.
+  - The standby promoted cleanly and all mappings survived.
+  - **Both services re-authenticated to Vault with their own AppRoles and
+    re-fetched their keys from the DR side.** This is the half a database-only
+    failover skips, and the one that catches an identity bound to the wrong
+    site.
+  - DR tokenized a NEW PAN and detokenized a token issued BEFORE the failover.
+  - All pre-failover tokens were unchanged.
+
+### The finding
+
+After promotion the new primary has **no standby of its own**, so section 9's
+gate refuses to assign. The drill records `synchronous standbys attached to the
+promoted node: 0`, and the tokenize service only starts because the drill passes
+`-dev-allow-unreplicated`.
+
+That is correct behaviour and it is also an operational trap: after a failover
+the platform comes up, reads work, detokenization works — and **writes stay
+blocked** until either a new standby is attached or someone explicitly accepts
+running unreplicated. Section 9 offers both answers ("fail the batch, or degrade
+to lookup-only") but does not say which applies at this moment, and the runbook
+needs to, because the decision has to be made under pressure with the site
+already down.
+
+This belongs alongside section 14's open decisions rather than being resolved in
+code: it is a policy call about accepted risk during a recovery window.
+
+### What the drill still does not model
+
+Vault DR replication and the promotion of a DR secondary — Enterprise features
+this single dev-mode Vault cannot provide. So section 9's ordering, "promote
+Vault, then Postgres, then the platform," is only half exercised. The half that
+is exercised is the one the design says gets missed; the DR operation token and
+the unseal ceremony ahead of it remain human steps, and section 9 warns those
+are what actually sit on the RTO critical path.

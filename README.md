@@ -223,6 +223,21 @@ Transit auto-unseal — because the unseal ceremony is a human process a script
 cannot rehearse. Everything downstream of "Vault is unsealed" is real; the
 unseal is not. There is also no TLS between services.
 
+### The DR drill
+
+```sh
+./deploy/testenv/up.sh && ./deploy/testenv/drdrill.sh
+```
+
+Pulls the primary, promotes the standby, and restarts the platform against it —
+with every service re-authenticating to Vault and re-fetching its key. Then the
+two assertions section 9 actually requires: **tokenize a NEW PAN and detokenize
+a token issued BEFORE the failover.** 12 checks.
+
+It also surfaces an operational trap worth knowing before you need it: the
+promoted node has no standby, so the replication gate blocks writes until one
+exists or the risk is explicitly accepted. See `docs/deviations.md` §17.
+
 ### The rotation rehearsal
 
 `rotate.sh` runs section 10.1 end to end against the live stack. The
