@@ -150,7 +150,21 @@ AES-GCM is approved under SP 800-38D, and it comes from the Go Cryptographic Mod
 
 ## 4. Key architecture
 
-Two keys, and neither service can do the other's job.
+Two keys, and neither service can do the other's job. (Three since 2026-08-12, with `k_fpe` for format-preserving tokenization of `pii` columns — a separate capability on a separate host. See `core/fpe`.)
+
+### 4.0 One key per purpose, globally — and what that forecloses
+
+Stated up front because it is the first thing a privacy assessor asks and the first thing a reader assumes wrongly.
+
+Each key is **global and versioned**. Versions are *temporal* — they exist so a key can be rotated while old ciphertext stays readable — and are **not** a partitioning of the data. There is no per-tenant, per-subject, per-dataset or per-record DEK, and no multi-tenancy concept anywhere in the platform.
+
+The consequence:
+
+> **Crypto-shredding is not supported.** An erasure request cannot be honoured by destroying a key. Deleting the DEK does not erase one data subject — it destroys every PAN in the vault. Erasure must be a row-level delete, with the ordinary difficulty that carries around backups, the warm standby, and sealed parquet segments.
+
+This is a deliberate simplification, not an oversight. A per-subject key hierarchy would touch key custody, the rotation design in section 10, the DR posture in section 9 and the batch hit path in section 11 — it is a different system, not a setting.
+
+Nothing here claims otherwise, and nothing built on top of it should. The privacy-regulation posture, including why tokenization gives PCI descoping but no GDPR or Law 25 equivalent, is in the Snook design document §6.4.
 
 ```mermaid
 flowchart LR
