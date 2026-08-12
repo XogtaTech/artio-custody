@@ -1,6 +1,6 @@
-# Custody — PCI tokenization vault
+# snook-custody — PCI tokenization vault
 
-**Custody** is the paid tier of the open-core split. It is the vault: PANs in,
+**snook-custody** is the paid tier of the open-core split. It is the vault: PANs in,
 irreversible tokens out, keys never leaving the premises.
 
 Implementation of [`tokenization-design.md`](tokenization-design.md) — read the
@@ -12,8 +12,9 @@ design first, since this file says what exists in code, not what the system is.
 > §4.2 has descoping "leaning on custody" — and it deliberately avoids anything
 > containing "Vault", which would collide permanently with HashiCorp Vault, the
 > product this one stores its keys in. It is a descriptive term and therefore a
-> weak mark alone; it may need to be *XogtaTech Custody*, and screening is
-> outstanding.
+> weak mark alone, which is why it carries the `snook-` prefix: it inherits
+> Snook's distinctiveness, matches the five ingestion tools, and reads as the paid
+> member of that family rather than an unrelated product. Screening is outstanding.
 >
 > **Module paths stay `pci.internal/tokenization/...`.** They are never published
 > and "tokenization" names the domain accurately. Renaming seven paths nobody
@@ -29,8 +30,8 @@ repository for that reason.
 
 | Repository | Contents | Tier |
 |---|---|---|
-| **this one** | **Custody** — the vault. CDE cryptography. | Paid, private |
-| `xogtatech-platform` | **Snook** — snook-decode, snook-extract, snook-ship, snook-load, snook-run | **OSS core**, publishable |
+| **this one** | **snook-custody** — the vault. CDE cryptography. | Paid, private |
+| `xogtatech-platform` | **Snook** — snook-decode, snook-extract, snook-ship, snook-load, snook-run. Emits OpenLineage **column lineage** naming which columns this vault masked. | **OSS core**, publishable |
 | `Snook` | Design documents and the API contracts both tiers implement | Private |
 
 `secure-ingestion-design.md` §8.1 makes the split architectural: the vault is a
