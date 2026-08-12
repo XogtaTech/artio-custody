@@ -30,8 +30,13 @@ func TestAlgorithmsSeparatesApprovedFromValidated(t *testing.T) {
 		if !a.Approved {
 			t.Errorf("%s (%s) is not on the approved list and should not be in use", a.Name, a.Spec)
 		}
-		if a.Validated != FIPSValidated() {
-			t.Errorf("%s: Validated=%v disagrees with FIPSValidated()=%v", a.Name, a.Validated, FIPSValidated())
+		// Primitives track the Go module; FF1 tracks our own boundary.
+		want := ModuleEnabled()
+		if a.Name == "FF1" {
+			want = FIPSValidated()
+		}
+		if a.Validated != want {
+			t.Errorf("%s: Validated=%v, want %v", a.Name, a.Validated, want)
 		}
 	}
 }

@@ -1,5 +1,24 @@
 package fpe
 
+import "crypto/fips140"
+
+// ModuleEnabled reports whether the Go Cryptographic Module is running in FIPS
+// mode, which is what determines where the AES underneath FF1 comes from.
+//
+// This is genuinely runtime-detectable, unlike FIPSValidated, and the two answer
+// different questions that are constantly confused:
+//
+//	ModuleEnabled()  — is the AES primitive being performed by a validated
+//	                   module? Go Cryptographic Module v1.0.0 holds CMVP
+//	                   certificate #5247. Build with GOFIPS140=v1.0.0.
+//	FIPSValidated()  — is *FF1 itself* inside a validated boundary? Separate
+//	                   question, separate certificate, currently no.
+//
+// The gap between them is the whole of the pending validation work. Calling a
+// validated primitive does not place the mode you built out of it inside anyone's
+// boundary: the module performed AES, and nothing validated performed FF1.
+func ModuleEnabled() bool { return fips140.Enabled() }
+
 // FIPSValidated reports whether this build is a validated one.
 //
 // It is false, and it is a build tag rather than a runtime probe, because that
@@ -41,25 +60,30 @@ var validatedBuild = "false"
 // The point of returning this rather than documenting it is that the manifest
 // should carry what the code actually did, not what a document said it would.
 func Algorithms() []Algorithm {
+	// AES and SHA-256 are primitives this package *calls*, so a validated Go
+	// module covers them. FF1 is a mode this package *constructs* out of AES
+	// calls, so it is covered only by a validation whose boundary contains this
+	// code. That distinction is the entire pending-validation question, and
+	// encoding it here keeps a manifest from flattening it.
 	return []Algorithm{
 		{
 			Name:      "AES",
 			Spec:      "FIPS 197",
 			Use:       "block cipher underlying FF1",
 			Approved:  true,
-			Validated: FIPSValidated(),
-		},
-		{
-			Name:      "FF1",
-			Spec:      "NIST SP 800-38G",
-			Use:       "format-preserving encryption of pii-class columns",
-			Approved:  true,
-			Validated: FIPSValidated(),
+			Validated: ModuleEnabled(),
 		},
 		{
 			Name:      "SHA-256",
 			Spec:      "FIPS 180-4",
 			Use:       "tweak derivation (public input, not keyed)",
+			Approved:  true,
+			Validated: ModuleEnabled(),
+		},
+		{
+			Name:      "FF1",
+			Spec:      "NIST SP 800-38G",
+			Use:       "format-preserving encryption of pii-class columns",
 			Approved:  true,
 			Validated: FIPSValidated(),
 		},

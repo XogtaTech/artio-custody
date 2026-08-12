@@ -108,7 +108,18 @@ type FF1 struct {
 // The key is used to construct an AES block cipher and is not retained: callers
 // holding key material from core/keys can pass the locked slice directly and
 // destroy it afterwards without affecting this value.
+// A failed power-on self-test makes this return ErrSelfTest and hand back
+// nothing: a module in an error state offers no services. See selftest.go.
 func New(key []byte, radix int) (*FF1, error) {
+	if selfTestErr != nil {
+		return nil, selfTestErr
+	}
+	return newUnchecked(key, radix)
+}
+
+// newUnchecked is New without the self-test gate, for use by the self-test
+// itself. Nothing else should call it.
+func newUnchecked(key []byte, radix int) (*FF1, error) {
 	switch len(key) {
 	case 16, 24, 32:
 	default:
