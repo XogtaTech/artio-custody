@@ -27,6 +27,9 @@ core/         shared library — no non-stdlib dependencies, test or otherwise
   pan/        PAN validation, constant-width packing, zeroization
   panaead/    AES-GCM behind pan_ct — FIPS-approved, from the validated Go module
   gcmsiv/     AES-GCM-SIV (RFC 8452) — retained for migration reads only
+  fpe/        FF1 format-preserving encryption (NIST SP 800-38G) for pii-class
+              columns. Reversible with the key — never a substitute for a vault
+              token. Tweak scoping, Luhn preservation, power-on self-test.
   keys/       key material off the Go heap, mlock'd, capability-split
   hygiene/    mlockall / RLIMIT_CORE / PR_SET_DUMPABLE, build-tagged
   index/      pan_hmac = HMAC-SHA256(k_index, PAN)[:12], partition routing
@@ -78,6 +81,7 @@ contain Go files.
 |---|---|
 | PAN handling, packing, validation | done, tested |
 | AES-GCM (pan_ct) | done — stdlib GCM, validated module under GOFIPS140 |
+| FF1 FPE (pii columns) | done — passes NIST SP 800-38G vectors, AES-128/192/256; wants independent crypto review |
 | AES-GCM-SIV | retained for migration reads only; Wycheproof suite passes |
 | Key custody and capability split | done, tested |
 | Memory hygiene | done — verified on linux/arm64 in a container |

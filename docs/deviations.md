@@ -8,9 +8,12 @@ silently.
 
 ## 1. `pan_ct` is 26 bytes, not 24
 
-**Design:** section 3 gives `pan_ct` as 24 B — `AES-GCM-SIV(DEK, nonce=token, PAN)`.
+**Design:** section 3 gives `pan_ct` as 24 B — `AES-GCM(DEK, nonce=token, PAN)`.
 
-**Code:** 26 B. `core/pg.PanCTLen = pan.PackedLen + gcmsiv.TagSize` = 10 + 16.
+**Code:** 26 B. `core/pg.PanCTLen = pan.PackedLen + panaead.TagSize` = 10 + 16.
+
+(The tag width is unchanged by the 2026-08-12 move from GCM-SIV to GCM — both
+are 16 bytes — so this deviation is exactly as it was.)
 
 The 24-byte figure works out only for a 16-digit PAN packed as bare BCD: 8 bytes
 of plaintext plus a 16-byte tag. Real PANs run 12 to 19 digits, so that packing
@@ -83,30 +86,36 @@ not: an `EXPLAIN` of a bounded `pan_hmac` range touches one partition.
 
 ---
 
-## 4. AES-GCM-SIV is vendored from Tink
+## 4. AES-GCM-SIV was vendored from Tink — RESOLVED 2026-08-12
 
-**Design:** does not name an implementation.
+**Status: no longer a deviation.** `pan_ct` moved from AES-GCM-SIV to AES-GCM,
+and AES-GCM comes from the standard library. There is no longer any vendored
+cryptography on the PAN write path, so `core` is back to stdlib-only crypto —
+which is what this entry originally wished for.
 
-**Code:** `core/gcmsiv` is Tink's `internal/aead` implementation, vendored under
-Apache 2.0 with the nonce made a parameter.
+**What it used to say.** `core/gcmsiv` is Tink's `internal/aead` implementation,
+vendored under Apache 2.0 with the nonce made a parameter, because no importable
+Go implementation took an explicit nonce: the standard library had no GCM-SIV,
+Tink's public wrapper generated a random nonce and prepended it with the real
+implementation under `internal/`, and `github.com/secure-io/siv-go` had no
+tagged release. The design required nonce = token, not stored. Vendoring
+reviewed code was judged a smaller risk than writing POLYVAL and the RFC 8452
+key derivation from scratch.
 
-No importable Go implementation takes an explicit nonce. The standard library
-has no GCM-SIV; Tink's public wrapper generates a random nonce and prepends it,
-and the real implementation is under `internal/`; `github.com/secure-io/siv-go`
-has no tagged release. The design requires nonce = token, not stored.
+**Why it went away.** The move was made for FIPS reasons rather than this one —
+AES-GCM-SIV is not an approved mode (design §3.1) — but removing a vendored AEAD
+from the PAN path is a real secondary benefit, and it closes security audit
+finding 3.
 
-Vendoring reviewed code and changing the nonce plumbing is a smaller risk than
-writing POLYVAL and the RFC 8452 key derivation from scratch. Every change is
-marked `MODIFIED` and listed in `core/gcmsiv/NOTICE`; the primitives are
-untouched.
+**What remains.** `core/gcmsiv` is still in the tree, marked migration-only, so
+the online DEK rotation can read ciphertexts written before the switch. Its
+Wycheproof suite still runs. The entry becomes fully closed — and the package
+should be deleted — once the last GCM-SIV-era row has been re-encrypted.
 
-**Validation:** the full Project Wycheproof AES-GCM-SIV suite — 136 valid and
-66 invalid vectors across AES-128 and AES-256, including the RFC 8452 Appendix C
-known answers — vendored into `core/gcmsiv/testdata` so that `core` keeps zero
-non-stdlib dependencies.
-
-**Still worth doing:** independent crypto review of the diff. It is small, but
-it is a diff against an AEAD.
+**Residual review need:** during the migration window the vendored code is still
+executed, on the read path only. The independent cryptographer's review this
+entry used to ask for is proportionally less urgent than when it guarded every
+write, but it is not zero until the package is gone.
 
 ---
 
@@ -119,7 +128,7 @@ fixable without replacing a standard library primitive:
 
 | Where | What leaks | Why it cannot be avoided |
 |---|---|---|
-| `aes.NewCipher` | the AES key schedule, ~240 bytes derived from the DEK | the standard library allocates and owns it; GCM-SIV also rebuilds one per nonce inside `Seal`/`Open` |
+| `aes.NewCipher` | the AES key schedule, ~240 bytes derived from the DEK | the standard library allocates and owns it; `cipher.NewGCM` derives and retains a GHASH subkey from it as well |
 | `hmac.New` | the ipad/opad state, equivalent to `k_index` | same |
 | Vault client | TLS record buffers inside `net/http` | the key is in transit before this code can take ownership |
 

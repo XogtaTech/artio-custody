@@ -323,8 +323,10 @@ Recorded in full in `docs/deviations.md`. The load-bearing ones:
 - The **landing zone** (authenticated file drop, restricted source, scheduling)
   is deployment, not code.
 - File schema is **flat wide tables**; nested/repeated data needs explicit design.
-- The vendored **AES-GCM-SIV** (`core/gcmsiv`) passes the full Wycheproof suite
-  but still wants an independent cryptographer's review (§4).
+- ~~The vendored **AES-GCM-SIV**~~ — resolved 2026-08-12. `pan_ct` is now
+  **AES-GCM** from the standard library (`core/panaead`), so no vendored crypto
+  sits on the PAN write path. `core/gcmsiv` remains migration-only, for reading
+  pre-switch ciphertexts during DEK rotation (§4).
 - Key material reaches the Go heap via stdlib primitives (§5) — accepted, the
   hardened node is the mitigation.
 - **mTLS** is wired but the dev environment runs plaintext (`-dev-allow-plaintext`);

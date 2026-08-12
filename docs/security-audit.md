@@ -47,18 +47,27 @@ execute arbitrary SQL because a config value was wrong, and an assessor reading
 four places. Lowercase, digits and underscore, no leading digit, no `pg_`
 prefix, 63 characters maximum.
 
-### 3. Vendored AES-GCM-SIV still needs independent review — OPEN
+### 3. Vendored AES-GCM-SIV needed independent review — CLOSED 2026-08-12
 
-**Severity:** unquantified until reviewed.
+**Severity:** was unquantified until reviewed; now largely moot.
 
-`core/gcmsiv` is Tink's implementation with the nonce made a caller parameter.
-The primitives are untouched and it passes the full Project Wycheproof suite
-(136 valid, 66 invalid, both key sizes, including RFC 8452's known answers). The
-diff is small and every change is marked.
+`core/gcmsiv` was Tink's implementation with the nonce made a caller parameter —
+a small, fully marked diff that passed the whole Project Wycheproof suite, but
+still a one-person diff against an AEAD guarding every PAN write. For a PCI
+platform that wanted a cryptographer's eyes on it.
 
-It is still a diff against an AEAD, made by one person. For a PCI platform that
-should have a second pair of eyes from someone who does cryptography for a
-living. Tracked as `docs/deviations.md` §4.
+**Closed by removing it from the path rather than by reviewing it.** `pan_ct` is
+now AES-GCM from the standard library (design §3.1, `core/panaead`). The change
+was made because AES-GCM-SIV is not a FIPS-approved mode, but the effect here is
+that no vendored cryptography sits on the PAN write path at all, which is a
+stronger outcome than a review would have produced.
+
+**Residual, and honest about it:** `core/gcmsiv` remains in the tree so the
+online DEK rotation can read pre-switch ciphertexts, so the vendored code still
+executes on the read path during migration. That is a narrower exposure than
+before — it can no longer produce a bad ciphertext, only fail to read one — but
+the finding is not *fully* retired until the package is deleted after the last
+legacy row is re-encrypted. Tracked as `docs/deviations.md` §4.
 
 ### 4. Key material reaches the Go heap — ACCEPTED, DOCUMENTED
 
@@ -96,7 +105,7 @@ reads the key. It does mean the mitigation is the hardened platform, not the
 | Request bodies bounded | `MaxBytesReader` on every handler; the HMAC wire format bounds the count before reading the body |
 | No PAN in logs or errors | errors identify rows by position; `pan` is a bare `[]byte` with no `String`, `Format` or `Marshal` method, so it cannot be rendered readably by accident |
 | No PAN on disk | shards hold `pan_hmac` and `token` only; the only `os.Create` in the codebase is the shard writer |
-| PAN buffers zeroed | on every exit path including errors; verified by test in `pan`, `gcmsiv`, `keys` and `vaultsvc` |
+| PAN buffers zeroed | on every exit path including errors; verified by test in `pan`, `keys` and `vaultsvc` |
 | TLS 1.2 minimum | gateway listener and Vault client |
 | PAN-bearing responses not cached | `Cache-Control: no-store` on gateway and vault responses |
 | Timing oracle closed | fixed floor on `/tokenize`, measured at 0.5 ms spread against a 100 ms floor |
@@ -113,7 +122,15 @@ reads the key. It does mean the mitigation is the hardened platform, not the
   enforcement gaps. That is the floor, not the ceiling: PCI DSS still requires an
   external penetration test and segmentation testing (annually, and every six
   months for service providers), and nothing here substitutes for it.
-- **Formal cryptographic review** of the vendored AEAD diff — finding 3.
+- **Formal cryptographic review** of two things. The vendored AEAD diff is now
+  off the write path (finding 3) and needs review only while `core/gcmsiv`
+  survives for migration reads. But `core/fpe` is a **from-scratch FF1
+  implementation**, which wants more independent review than a vendored diff
+  ever did, not less. It passes the NIST SP 800-38G known-answer vectors across
+  all three AES key sizes and runs a power-on self-test, and neither of those is
+  a substitute for a cryptographer reading the Feistel construction, the tweak
+  derivation and the check-digit handling. This is the largest open review item
+  in the repository.
 - **Fuzzing.** The parsers that take untrusted input — the HMAC wire format, the
   shard reader, the envelope format — are bounds-checked and tested against
   malformed input, but not fuzzed.
