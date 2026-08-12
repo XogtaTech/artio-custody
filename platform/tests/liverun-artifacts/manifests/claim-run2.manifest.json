@@ -1,0 +1,74 @@
+{
+  "tool": "pullparq",
+  "mode": "sql",
+  "table": "CLAIM",
+  "source": {
+    "driver": "sqlite",
+    "query": "SELECT * FROM (SELECT CLAIM_ID,PATIENT_ID,PROVIDER_NPI,CLAIM_AMOUNT,DIAGNOSIS_CD,SERVICE_DT,STATUS,CLAIM_TS FROM CLAIM WHERE 1=1 AND CLAIM_TS > '2026-06-30T23:00:00' AND CLAIM_TS <= '2026-07-15T12:00:00')"
+  },
+  "output": {
+    "path": "/tmp/liverun/landing/claim-run2",
+    "rows": 8000,
+    "parts": [
+      {
+        "path": "/tmp/liverun/landing/claim-run2/part-00000.jsonl",
+        "rows": 8000,
+        "sha256": "sha256:bc691ec0611ba96977c22a3a2237e285737bfe03792316bc70a7434a79364dba",
+        "query": "SELECT * FROM (SELECT CLAIM_ID,PATIENT_ID,PROVIDER_NPI,CLAIM_AMOUNT,DIAGNOSIS_CD,SERVICE_DT,STATUS,CLAIM_TS FROM CLAIM WHERE 1=1 AND CLAIM_TS > '2026-06-30T23:00:00' AND CLAIM_TS <= '2026-07-15T12:00:00')"
+      }
+    ]
+  },
+  "schema": {
+    "fields": [
+      {
+        "name": "CLAIM_ID",
+        "type": "bigint",
+        "nullable": false
+      },
+      {
+        "name": "PATIENT_ID",
+        "type": "integer",
+        "nullable": false
+      },
+      {
+        "name": "PROVIDER_NPI",
+        "type": "varchar(10)",
+        "nullable": true
+      },
+      {
+        "name": "CLAIM_AMOUNT",
+        "type": "decimal(11,2)",
+        "nullable": true
+      },
+      {
+        "name": "DIAGNOSIS_CD",
+        "type": "varchar(8)",
+        "nullable": true
+      },
+      {
+        "name": "SERVICE_DT",
+        "type": "date",
+        "nullable": true
+      },
+      {
+        "name": "STATUS",
+        "type": "char(1)",
+        "nullable": true
+      },
+      {
+        "name": "CLAIM_TS",
+        "type": "timestamp",
+        "nullable": false
+      }
+    ],
+    "fingerprint": "sha256:729f144a71d911069160f1a7609b67c6615d1e11b538354971eeee89883de089"
+  },
+  "watermark": {
+    "column": "CLAIM_TS",
+    "value": "2026-07-15T12:00:00"
+  },
+  "chain": {
+    "prev_manifest_sha256": "sha256:6bb2a452f57e2193dc59ef2278497b8c48a9d2a27534f04a19c46a4753e1d89e"
+  },
+  "self_sha256": "sha256:a386cae0d86b8a3bfb5f56196947769b076ddb9189b11fcce5ecc64550773aea"
+}

@@ -1,0 +1,21 @@
+{
+  "case": "strict_decimal",
+  "copybook": "strict_decimal.cpy",
+  "data": "strict_decimal.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 8,
+  "options": {
+    "strict_decimal": true
+  },
+  "records": [
+    {
+      "sd_a": "42",
+      "sd_b": "-1000"
+    },
+    {
+      "sd_a": "9999",
+      "sd_b": "500000"
+    }
+  ]
+}

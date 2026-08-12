@@ -1,0 +1,20 @@
+copyparq
+Copyright 2026 xogtatech
+
+This product includes software developed at xogtatech.
+
+copyparq uses github.com/XogtaTech/gomainframe, Copyright 2026 XogtaTech,
+under the Apache License 2.0 for COBOL copybook parsing, EBCDIC decoding,
+mainframe numeric decoding, DB2 LOAD-card parsing, and record framing.
+
+gomainframe is an independent, clean-room Go implementation written from the
+COBOL and EBCDIC specifications. No third-party source code is used or copied
+by gomainframe.
+
+------------------------------------------------------------------------------
+Character mapping data
+------------------------------------------------------------------------------
+EBCDIC code-page mappings are derived from authoritative, permissively-licensed
+references: the golang.org/x/text charmaps, the Compart character-set tables
+(https://www.compart.com/en/unicode/charsets), and ICU .ucm mapping files
+(Unicode license). Character mappings are factual data; no code was used.

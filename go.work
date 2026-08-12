@@ -1,11 +1,23 @@
 go 1.26
 
+// The vault (paid tier). See design/secure-ingestion-design.md §8.1.
 use (
-	./fileio
 	./core
+	./fileio
 	./gateway
 	./hmacsvc
 	./rotatesvc
 	./tokenizesvc
 	./vaultsvc
+)
+
+// The ingestion platform (OSS core). Separate Go modules, deliberately: the
+// licence boundary in §8.1 is architectural, and nothing here may import a
+// vault module. Enforced by `make licence-boundary`, not by discipline.
+use (
+	./platform/cloudcopy
+	./platform/copyparq
+	./platform/parq
+	./platform/pullparq
+	./platform/pushparq
 )

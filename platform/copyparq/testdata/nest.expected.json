@@ -1,0 +1,39 @@
+{
+  "case": "nest",
+  "copybook": "nest.cpy",
+  "data": "nest.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 4,
+  "options": {
+    "segment_field": "NS-TYPE",
+    "segment_id_level0": "R",
+    "nest_children": true
+  },
+  "records": [
+    {
+      "ns_type": "R",
+      "ns_val": "AAA",
+      "children": [
+        {
+          "ns_type": "C",
+          "ns_val": "BBB"
+        },
+        {
+          "ns_type": "C",
+          "ns_val": "CCC"
+        }
+      ]
+    },
+    {
+      "ns_type": "R",
+      "ns_val": "DDD",
+      "children": [
+        {
+          "ns_type": "C",
+          "ns_val": "EEE"
+        }
+      ]
+    }
+  ]
+}

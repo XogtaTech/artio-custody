@@ -1,0 +1,14 @@
+{
+  "case": "latin1",
+  "copybook": "latin1.cpy",
+  "data": "latin1.dat",
+  "record_format": "fixed",
+  "code_page": "latin1",
+  "record_length": 2,
+  "options": {},
+  "records": [
+    {
+      "ac_name": "A\u00e9"
+    }
+  ]
+}

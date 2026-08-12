@@ -1,0 +1,41 @@
+{
+  "case": "multiseg",
+  "copybook": "ms.cpy",
+  "data": "ms.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 0,
+  "options": {
+    "record_length_field": "MS-TYPE",
+    "record_length_map": {
+      "C": 11,
+      "P": 7
+    },
+    "segment_field": "MS-TYPE",
+    "redefine_segment_id_map": {
+      "MS-COMPANY": "C",
+      "MS-PERSON": "P"
+    },
+    "generate_record_id": true
+  },
+  "records": [
+    {
+      "ms_type": "C",
+      "ms_company": {
+        "ms_cname": "ACME",
+        "ms_cid": 42
+      },
+      "ms_person": null,
+      "record_id": 0
+    },
+    {
+      "ms_type": "P",
+      "ms_company": null,
+      "ms_person": {
+        "ms_pname": "BOB",
+        "ms_page": 30
+      },
+      "record_id": 1
+    }
+  ]
+}

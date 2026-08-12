@@ -1,0 +1,17 @@
+{
+  "case": "debug",
+  "copybook": "debug.cpy",
+  "data": "debug.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 2,
+  "options": {
+    "debug": true
+  },
+  "records": [
+    {
+      "db_a": 42,
+      "db_a_debug": "f4f2"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "case": "segprefix",
+  "copybook": "segprefix.cpy",
+  "data": "segprefix.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 4,
+  "options": {
+    "segment_field": "PF-TYPE",
+    "segment_id_level0": "R",
+    "segment_id_prefix": "seg"
+  },
+  "records": [
+    {
+      "pf_type": "R",
+      "pf_val": "AAA",
+      "seg_id0": "seg_1",
+      "seg_id1": null
+    },
+    {
+      "pf_type": "C",
+      "pf_val": "BBB",
+      "seg_id0": "seg_1",
+      "seg_id1": "seg_1"
+    }
+  ]
+}

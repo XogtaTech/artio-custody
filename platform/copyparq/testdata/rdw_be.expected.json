@@ -1,0 +1,21 @@
+{
+  "case": "rdw_be",
+  "copybook": "rdw_be.cpy",
+  "data": "rdw_be.dat",
+  "record_format": "rdw",
+  "code_page": "cp037",
+  "record_length": 0,
+  "framing": {
+    "record_format": "rdw"
+  },
+  "records": [
+    {
+      "fr_id": 1234,
+      "fr_name": "ALPHA"
+    },
+    {
+      "fr_id": 5678,
+      "fr_name": "BETA"
+    }
+  ]
+}

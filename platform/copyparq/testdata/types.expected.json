@@ -1,0 +1,40 @@
+{
+  "case": "types",
+  "copybook": "types.cpy",
+  "data": "types.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 41,
+  "records": [
+    {
+      "f_zoned_u": 42,
+      "f_zoned_s": -1234,
+      "f_text": "ACME TOOLS",
+      "f_packed_s": "1234.56",
+      "f_packed_u": 12345,
+      "f_bin_h": -1,
+      "f_bin_f": 1000000,
+      "f_bin_d": 123456789012
+    },
+    {
+      "f_zoned_u": 7,
+      "f_zoned_s": 500,
+      "f_text": "BETA",
+      "f_packed_s": "-98.70",
+      "f_packed_u": 0,
+      "f_bin_h": -32768,
+      "f_bin_f": 0,
+      "f_bin_d": -123456789012
+    },
+    {
+      "f_zoned_u": 99999,
+      "f_zoned_s": 0,
+      "f_text": "Z",
+      "f_packed_s": "0.00",
+      "f_packed_u": 99999,
+      "f_bin_h": 32767,
+      "f_bin_f": 999999999,
+      "f_bin_d": 9
+    }
+  ]
+}

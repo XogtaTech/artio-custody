@@ -1,0 +1,46 @@
+{
+  "case": "occurs_group",
+  "copybook": "occurs_group.cpy",
+  "data": "occurs_group.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 45,
+  "records": [
+    {
+      "og_id": 1001,
+      "og_addr": {
+        "og_street": "MAIN ST",
+        "og_zip": 90210
+      },
+      "og_codes": [
+        "AAA",
+        "BBB",
+        "CCC",
+        "DDD"
+      ],
+      "og_amts": [
+        "100.50",
+        "-25.00",
+        "0.00"
+      ]
+    },
+    {
+      "og_id": 2002,
+      "og_addr": {
+        "og_street": "OAK AVENUE",
+        "og_zip": 10001
+      },
+      "og_codes": [
+        "X1",
+        "Y2",
+        "Z3",
+        "W4"
+      ],
+      "og_amts": [
+        "9999.99",
+        "1000.00",
+        "-500.00"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "case": "bdw_blocked",
+  "copybook": "bdw_blocked.cpy",
+  "data": "bdw_blocked.dat",
+  "record_format": "bdw",
+  "code_page": "cp037",
+  "record_length": 0,
+  "framing": {
+    "record_format": "bdw"
+  },
+  "records": [
+    {
+      "fr_id": 1234,
+      "fr_name": "ALPHA"
+    },
+    {
+      "fr_id": 5678,
+      "fr_name": "BETA"
+    }
+  ]
+}

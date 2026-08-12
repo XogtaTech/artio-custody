@@ -1,0 +1,21 @@
+{
+  "case": "filler",
+  "copybook": "filler.cpy",
+  "data": "filler.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 7,
+  "options": {
+    "drop_value_fillers": true
+  },
+  "records": [
+    {
+      "fl_a": "XY",
+      "fl_b": 42
+    },
+    {
+      "fl_a": "ZW",
+      "fl_b": 7
+    }
+  ]
+}

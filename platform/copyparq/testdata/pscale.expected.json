@@ -1,0 +1,21 @@
+{
+  "case": "pscale",
+  "copybook": "pscale.cpy",
+  "data": "pscale.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 9,
+  "options": {},
+  "records": [
+    {
+      "ps_up": 42000,
+      "ps_down": "0.00042",
+      "ps_norm": "123.45"
+    },
+    {
+      "ps_up": 7000,
+      "ps_down": "0.00003",
+      "ps_norm": "0.99"
+    }
+  ]
+}

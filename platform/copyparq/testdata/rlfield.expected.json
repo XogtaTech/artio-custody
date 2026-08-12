@@ -1,0 +1,21 @@
+{
+  "case": "rlfield",
+  "copybook": "rlfield.cpy",
+  "data": "rlfield.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 0,
+  "options": {
+    "record_length_field": "RL-LEN"
+  },
+  "records": [
+    {
+      "rl_len": 5,
+      "rl_code": "AAA"
+    },
+    {
+      "rl_len": 8,
+      "rl_code": "BBB"
+    }
+  ]
+}

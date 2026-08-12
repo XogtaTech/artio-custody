@@ -1,0 +1,58 @@
+{
+  "table": "SCHEMA.CUSTOMER",
+  "record_length": 127,
+  "rows": [
+    {
+      "ACCT_ID": 42,
+      "REGION": 1,
+      "CUST_NAME": "ACME TOOLS",
+      "BALANCE": "1234.56",
+      "RATE": 3.5,
+      "FEE": "12.50",
+      "BIGNUM": "1234567890.12345",
+      "OPEN_DATE": "2021-03-14",
+      "LAST_TS": "2021-03-14-09.30.00.000000",
+      "STATUS": "A",
+      "NOTE": "priority"
+    },
+    {
+      "ACCT_ID": 7,
+      "REGION": -3,
+      "CUST_NAME": "BETA CORP",
+      "BALANCE": "-98.70",
+      "RATE": -0.125,
+      "FEE": "-3.14159",
+      "BIGNUM": null,
+      "OPEN_DATE": "2019-11-02",
+      "LAST_TS": "2019-11-02-23.59.59.500000",
+      "STATUS": null,
+      "NOTE": "on hold"
+    },
+    {
+      "ACCT_ID": 99999,
+      "REGION": 250,
+      "CUST_NAME": "Z",
+      "BALANCE": "0.00",
+      "RATE": 0.0,
+      "FEE": "0.00",
+      "BIGNUM": "99999999999999999999999999999999",
+      "OPEN_DATE": "2000-01-01",
+      "LAST_TS": "2000-01-01-00.00.00.000000",
+      "STATUS": "C",
+      "NOTE": null
+    },
+    {
+      "ACCT_ID": -2147483648,
+      "REGION": 32767,
+      "CUST_NAME": "MAX EDGE NAME HERE!!",
+      "BALANCE": "99999999999.99",
+      "RATE": 1234.5,
+      "FEE": "9999999999999.99",
+      "BIGNUM": "-0.000001",
+      "OPEN_DATE": "1999-12-31",
+      "LAST_TS": "1999-12-31-12.00.00.123456",
+      "STATUS": "X",
+      "NOTE": "twenty-char-string!!"
+    }
+  ]
+}

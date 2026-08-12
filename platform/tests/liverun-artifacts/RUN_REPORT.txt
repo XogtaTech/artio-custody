@@ -1,0 +1,20 @@
+[DB] populated: PATIENT=20,000 CLAIM=100,000 rows in /tmp/liverun/edw.db
+[RUN1] full extraction — CLAIM parallel=6 on CLAIM_ID, PATIENT serial
+[RUN1] CLAIM: 6 parts, 100,000 rows — coverage exact
+[SCAFFOLD] /tmp/liverun/contracts/claim.yaml — schema fields=8 fingerprint preserved, load=append
+[SCAFFOLD] /tmp/liverun/contracts/patient.yaml — schema fields=8 fingerprint preserved, load=upsert
+[DQ] claim pre-commit over 100,000 live rows: not_null=pass(0), accepted_range=pass(0), row_count_min=pass(0) abort=False
+[INGEST] claim: append 6 parts / 100,000 rows (digests re-verified, commit records input manifest)
+[INGEST] patient: append 1 parts / 20,000 rows (digests re-verified, commit records input manifest)
+[RUN2] incremental CLAIM: window (prev, cur] captured exactly the 8,000 inserted rows; chain links run1 manifest sha256:6bb2a452f57e2193…
+[INGEST] claim: append 1 parts / 8,000 rows (digests re-verified, commit records input manifest)
+[RUN3] PATIENT change batch: 700 rows (updates + inserts)
+[UPSERT] patient: files scanned=1 pruned=0 rewritten=1 rows superseded=500 batch=700 — one replace commit
+[VERIFY] table state ROW-EXACT vs source: 20,200 rows, 0 diverging
+[SCD2] patient_dim: versions inserted=20000 expired=0 unchanged-noop=0 currents=20,000 history=0
+[SCD2] patient_dim: versions inserted=581 expired=381 unchanged-noop=119 currents=20,200 history=381
+[VERIFY] SCD2 currents reflect all 500 plan changes; expired rows carry contiguous EFFECTIVE_TO
+[RUN5] DQ gate: 2 negative CLAIM_AMOUNT rows in 2 — commit ABORTED pre-ingest (bad data never landed)
+[RUN6] drift detection fired as designed: SCHEMA DRIFT contract=sha256:3130ca2956343127… run=sha256:4375c40776722e7d… diff=['+ RISK_SCORE double']
+[VERIFY] final sweep: 11 part digests re-verified across all runs
+[DONE] live execution complete in 3.4s — workspace /tmp/liverun (contracts, manifests, commits, tables)

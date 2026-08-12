@@ -1,0 +1,20 @@
+{
+  "case": "redefines",
+  "copybook": "redefines.cpy",
+  "data": "redefines.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 9,
+  "records": [
+    {
+      "rd_kind": "N",
+      "rd_body": "\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u008a",
+      "rd_num": 42
+    },
+    {
+      "rd_kind": "Y",
+      "rd_body": "\u0000\u0000\u0000\u0000\u0000\u000f\u00e2",
+      "rd_num": 1000000
+    }
+  ]
+}

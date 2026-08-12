@@ -1,0 +1,17 @@
+{
+  "case": "fielderr",
+  "copybook": "fielderr.cpy",
+  "data": "fielderr.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 4,
+  "options": {
+    "on_field_error_null": true
+  },
+  "records": [
+    {
+      "fe_a": 12,
+      "fe_b": null
+    }
+  ]
+}

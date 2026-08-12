@@ -1,0 +1,21 @@
+{
+  "case": "nonterm",
+  "copybook": "nonterm.cpy",
+  "data": "nonterm.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 5,
+  "options": {
+    "non_terminals": "NT-GRP"
+  },
+  "records": [
+    {
+      "nt_grp": {
+        "nt_a": "AB",
+        "nt_b": "CD"
+      },
+      "nt_grp_raw": "ABCD",
+      "nt_c": 5
+    }
+  ]
+}

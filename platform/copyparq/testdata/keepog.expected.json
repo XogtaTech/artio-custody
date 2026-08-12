@@ -1,0 +1,25 @@
+{
+  "case": "keepog",
+  "copybook": "keepog.cpy",
+  "data": "keepog.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 5,
+  "options": {
+    "schema_keep_original": true
+  },
+  "records": [
+    {
+      "ko_rec": {
+        "ko_a": 42,
+        "ko_b": "ABC"
+      }
+    },
+    {
+      "ko_rec": {
+        "ko_a": 7,
+        "ko_b": "XYZ"
+      }
+    }
+  ]
+}

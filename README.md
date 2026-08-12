@@ -1,4 +1,35 @@
-# PCI Tokenization Platform
+# xogtatech data platform
+
+Two products in one repository, so that changes spanning both are one commit
+rather than a coordination problem:
+
+| Where | What | Tier |
+|---|---|---|
+| repository root | **The tokenization vault** — `core/`, `gateway/`, `hmacsvc/`, `tokenizesvc/`, `vaultsvc/`, `rotatesvc/`, `fileio/`. Implementation of [`tokenization-design.md`](tokenization-design.md). | Paid |
+| [`platform/`](platform/) | **The ingestion suite** — `copyparq`, `pullparq`, `cloudcopy`, `pushparq`, `parq`. Extract anywhere, transfer to any cloud, ingest to Iceberg. | OSS core |
+| [`design/`](design/) | Snook platform design, UI/classification addendum, FIPS posture. | — |
+
+## The boundary between them
+
+They are co-located, **not coupled**. `design/secure-ingestion-design.md` §8.1
+makes the open-core split architectural: the vault is a separate process behind
+a network API, which is "a licence boundary that requires no code forking and no
+linking entanglement". Sharing a repository makes that line easier to cross by
+accident, so it is checked rather than remembered:
+
+    make licence-boundary     # fails if any platform module imports a vault module
+
+A violation is not a style problem. It would mean the OSS binaries could not be
+distributed without the paid vault source.
+
+They stay separate Go modules with separate dependency graphs. `platform/` also
+arrived with one module in a worse state than the other four — see
+[`platform/STATUS.md`](platform/STATUS.md), which records what was inherited
+versus what this repository did to it.
+
+---
+
+## The vault
 
 Implementation of [`tokenization-design.md`](tokenization-design.md). Read the
 design first — this file says what exists in code, not what the system is.

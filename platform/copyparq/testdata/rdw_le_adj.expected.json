@@ -1,0 +1,23 @@
+{
+  "case": "rdw_le_adj",
+  "copybook": "rdw_le_adj.cpy",
+  "data": "rdw_le_adj.dat",
+  "record_format": "rdw",
+  "code_page": "cp037",
+  "record_length": 0,
+  "framing": {
+    "record_format": "rdw",
+    "rdw_big_endian": false,
+    "rdw_adjustment": -4
+  },
+  "records": [
+    {
+      "fr_id": 1234,
+      "fr_name": "ALPHA"
+    },
+    {
+      "fr_id": 5678,
+      "fr_name": "BETA"
+    }
+  ]
+}

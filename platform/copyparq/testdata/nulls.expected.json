@@ -1,0 +1,23 @@
+{
+  "case": "nulls",
+  "copybook": "nulls.cpy",
+  "data": "nulls.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 12,
+  "options": {
+    "null_detection": true
+  },
+  "records": [
+    {
+      "nl_id": 1,
+      "nl_amt": "123.45",
+      "nl_name": "ABC"
+    },
+    {
+      "nl_id": 2,
+      "nl_amt": null,
+      "nl_name": null
+    }
+  ]
+}

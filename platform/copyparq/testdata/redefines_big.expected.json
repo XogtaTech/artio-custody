@@ -1,0 +1,23 @@
+{
+  "case": "redefines_big",
+  "copybook": "redefines_big.cpy",
+  "data": "redefines_big.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 13,
+  "options": {},
+  "records": [
+    {
+      "rd2_kind": "A",
+      "rd2_small": "HELL",
+      "rd2_big": "HELLOWORLD",
+      "rd2_tail": 42
+    },
+    {
+      "rd2_kind": "B",
+      "rd2_small": "GOOD",
+      "rd2_big": "GOODBYE-XX",
+      "rd2_tail": 7
+    }
+  ]
+}

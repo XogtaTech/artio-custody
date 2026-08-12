@@ -1,0 +1,19 @@
+{
+  "case": "ascii",
+  "copybook": "ascii.cpy",
+  "data": "ascii.dat",
+  "record_format": "d",
+  "code_page": "ascii",
+  "record_length": 0,
+  "options": {},
+  "records": [
+    {
+      "as_name": "ALICE",
+      "as_num": 42
+    },
+    {
+      "as_name": "BOB",
+      "as_num": 7
+    }
+  ]
+}

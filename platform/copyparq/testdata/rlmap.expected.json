@@ -1,0 +1,25 @@
+{
+  "case": "rlmap",
+  "copybook": "rlmap.cpy",
+  "data": "rlmap.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 0,
+  "options": {
+    "record_length_field": "RM-TYPE",
+    "record_length_map": {
+      "A": 5,
+      "B": 8
+    }
+  },
+  "records": [
+    {
+      "rm_type": "A",
+      "rm_code": "AAA"
+    },
+    {
+      "rm_type": "B",
+      "rm_code": "BBB"
+    }
+  ]
+}

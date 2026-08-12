@@ -1,0 +1,23 @@
+{
+  "case": "rec_offsets",
+  "copybook": "rec_offsets.cpy",
+  "data": "rec_offsets.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 13,
+  "framing": {
+    "record_format": "fixed",
+    "record_start_offset": 2,
+    "record_end_offset": 1
+  },
+  "records": [
+    {
+      "fr_id": 1234,
+      "fr_name": "ALPHA"
+    },
+    {
+      "fr_id": 5678,
+      "fr_name": "BETA"
+    }
+  ]
+}

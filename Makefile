@@ -19,6 +19,12 @@ PKGS     = $(shell for d in $(MODULES); do \
 	if [ -n "$$(find $$d -name '*.go' -print -quit 2>/dev/null)" ]; then echo ./$$d/...; fi; \
 done)
 
+# The ingestion platform (OSS core) lives under platform/ as five more modules.
+# They are built separately from the vault rather than folded into PKGS: they
+# are a different product on a different licence, and keeping the two lists
+# apart is what makes "build the OSS tier" a thing you can actually do.
+PLATFORM_MODULES := copyparq pullparq cloudcopy pushparq parq
+
 # Section 15: run containers as linux/arm64 natively rather than emulated
 # amd64. ARM's weaker memory model makes it a stricter test for 128-way
 # concurrency than x86.
@@ -45,6 +51,46 @@ vet:
 .PHONY: test
 test:
 	$(GO) test $(PKGS) -race
+
+# --- the ingestion platform (OSS core) ------------------------------------
+
+.PHONY: platform-build
+platform-build:
+	@for m in $(PLATFORM_MODULES); do \
+		echo "==> platform/$$m"; \
+		(cd platform/$$m && $(GO) build ./...) || exit 1; \
+	done
+
+# Runs every module before failing, rather than stopping at the first. One
+# module (cloudcopy) arrived with failing tests; aborting there would hide the
+# state of the four that pass. See platform/README.md.
+.PHONY: platform-test
+platform-test:
+	@rc=0; for m in $(PLATFORM_MODULES); do \
+		echo "==> platform/$$m"; \
+		(cd platform/$$m && $(GO) test ./...) || rc=1; \
+	done; exit $$rc
+
+# The open-core split in design/secure-ingestion-design.md §8.1 rests on the
+# vault being a separate process behind a network API — "a licence boundary that
+# requires no code forking and no linking entanglement". That holds only while
+# nothing imports across the line, and an import is one careless line away.
+#
+# Co-locating both tiers in one repository makes that line easier to cross by
+# accident, so it is checked rather than remembered. A violation is not a style
+# problem: it would mean the OSS binaries cannot be distributed without the paid
+# vault source.
+.PHONY: licence-boundary
+licence-boundary:
+	@bad=$$(grep -rln 'pci\.internal/tokenization/' platform --include='*.go' 2>/dev/null); \
+	if [ -n "$$bad" ]; then \
+		echo "LICENCE BOUNDARY VIOLATION — OSS platform code imports the paid vault:"; \
+		echo "$$bad" | sed 's/^/    /'; \
+		echo ""; \
+		echo "The vault is reached over its network API, never by import. See §8.1."; \
+		exit 1; \
+	fi; \
+	echo "licence boundary intact — no platform module imports a vault module"
 
 # Integration tests need a live Postgres. They skip without the DSN, so plain
 # `make test` stays runnable with no database.

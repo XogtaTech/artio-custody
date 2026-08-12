@@ -1,0 +1,72 @@
+{
+  "tool": "pullparq",
+  "mode": "sql",
+  "table": "PATIENT",
+  "source": {
+    "driver": "sqlite",
+    "query": "SELECT PATIENT_ID,MEMBER_ID,FIRST_NAME,LAST_NAME,DOB,GENDER,PLAN_CODE,UPDATED_TS,RISK_SCORE FROM PATIENT WHERE 1=1"
+  },
+  "output": {
+    "path": "/tmp/liverun/landing/patient-run6",
+    "rows": 20200,
+    "parts": [
+      {
+        "path": "/tmp/liverun/landing/patient-run6/part-00000.jsonl",
+        "rows": 20200,
+        "sha256": "sha256:753c4716f56f308fe205d3ecdab7d0a1678be127098d5a5e7e8e468395bc60d7",
+        "query": "SELECT PATIENT_ID,MEMBER_ID,FIRST_NAME,LAST_NAME,DOB,GENDER,PLAN_CODE,UPDATED_TS,RISK_SCORE FROM PATIENT WHERE 1=1"
+      }
+    ]
+  },
+  "schema": {
+    "fields": [
+      {
+        "name": "PATIENT_ID",
+        "type": "integer",
+        "nullable": false
+      },
+      {
+        "name": "MEMBER_ID",
+        "type": "varchar(20)",
+        "nullable": false
+      },
+      {
+        "name": "FIRST_NAME",
+        "type": "varchar(50)",
+        "nullable": true
+      },
+      {
+        "name": "LAST_NAME",
+        "type": "varchar(50)",
+        "nullable": true
+      },
+      {
+        "name": "DOB",
+        "type": "date",
+        "nullable": true
+      },
+      {
+        "name": "GENDER",
+        "type": "char(1)",
+        "nullable": true
+      },
+      {
+        "name": "PLAN_CODE",
+        "type": "varchar(10)",
+        "nullable": true
+      },
+      {
+        "name": "UPDATED_TS",
+        "type": "timestamp",
+        "nullable": false
+      },
+      {
+        "name": "RISK_SCORE",
+        "type": "double",
+        "nullable": true
+      }
+    ],
+    "fingerprint": "sha256:4375c40776722e7d03d3043a8a8d844718b746f066bc7ab37dc88b0fe27014c1"
+  },
+  "self_sha256": "sha256:f2446622ad496f7e4da3f5df9423ee7d200fa4e7e7c0ceab73a0f682f6c43bd7"
+}

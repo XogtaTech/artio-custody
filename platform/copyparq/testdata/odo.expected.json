@@ -1,0 +1,52 @@
+{
+  "case": "odo",
+  "copybook": "odo.cpy",
+  "data": "odo.dat",
+  "record_format": "rdw",
+  "code_page": "cp037",
+  "record_length": 0,
+  "framing": {
+    "record_format": "rdw"
+  },
+  "records": [
+    {
+      "odo_count": 2,
+      "odo_item": [
+        {
+          "odo_code": "AAA",
+          "odo_qty": 10
+        },
+        {
+          "odo_code": "BBB",
+          "odo_qty": 20
+        }
+      ]
+    },
+    {
+      "odo_count": 3,
+      "odo_item": [
+        {
+          "odo_code": "CCC",
+          "odo_qty": 1
+        },
+        {
+          "odo_code": "DDD",
+          "odo_qty": 2
+        },
+        {
+          "odo_code": "EEE",
+          "odo_qty": 3
+        }
+      ]
+    },
+    {
+      "odo_count": 1,
+      "odo_item": [
+        {
+          "odo_code": "ZZZ",
+          "odo_qty": 9999
+        }
+      ]
+    }
+  ]
+}

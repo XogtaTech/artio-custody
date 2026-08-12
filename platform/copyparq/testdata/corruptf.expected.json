@@ -1,0 +1,21 @@
+{
+  "case": "corruptf",
+  "copybook": "corruptf.cpy",
+  "data": "corruptf.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 4,
+  "options": {
+    "on_field_error_null": true,
+    "corrupt_fields": true
+  },
+  "records": [
+    {
+      "cf_a": 12,
+      "cf_b": null,
+      "_corrupt_fields": [
+        "cf_b"
+      ]
+    }
+  ]
+}

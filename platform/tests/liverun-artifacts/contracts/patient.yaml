@@ -1,0 +1,70 @@
+contract: 1
+name: patient
+source:
+  kind: sql
+  engine: sqlite
+  dsn_ref: env:PATIENT_DSN
+  table: PATIENT
+schema:
+  fields:
+  - name: PATIENT_ID
+    type: integer
+    nullable: false
+  - name: MEMBER_ID
+    type: varchar(20)
+    nullable: false
+  - name: FIRST_NAME
+    type: varchar(50)
+    nullable: true
+  - name: LAST_NAME
+    type: varchar(50)
+    nullable: true
+  - name: DOB
+    type: date
+    nullable: true
+  - name: GENDER
+    type: char(1)
+    nullable: true
+  - name: PLAN_CODE
+    type: varchar(10)
+    nullable: true
+  - name: UPDATED_TS
+    type: timestamp
+    nullable: false
+destination:
+  format: iceberg
+  catalog:
+    provider: rest
+    uri: https://catalog.local
+    props_ref: env:CATALOG_PROPS
+  table: raw.patient
+  load:
+    mode: upsert
+    keys:
+    - PATIENT_ID
+    scd2:
+      effective_from: UPDATED_TS
+      track_columns:
+      - PLAN_CODE
+      - LAST_NAME
+policy:
+  schema_check: fingerprint
+  on_drift: fail
+dq:
+  rules:
+  - check: not_null
+    columns:
+    - PATIENT_ID
+    on_fail: fail
+  - check: accepted_values
+    column: GENDER
+    values:
+    - M
+    - F
+    - U
+    on_fail: warn
+  - check: row_count_min
+    value: 1
+    on_fail: fail
+extract:
+  watermark_column: UPDATED_TS

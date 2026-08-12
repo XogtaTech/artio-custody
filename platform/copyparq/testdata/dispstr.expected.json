@@ -1,0 +1,19 @@
+{
+  "case": "dispstr",
+  "copybook": "dispstr.cpy",
+  "data": "dispstr.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 4,
+  "options": {
+    "display_string": true
+  },
+  "records": [
+    {
+      "ds_num": "0042"
+    },
+    {
+      "ds_num": "-0042"
+    }
+  ]
+}

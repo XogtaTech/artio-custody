@@ -1,0 +1,44 @@
+{
+  "case": "hier",
+  "copybook": "hier.cpy",
+  "data": "hier.dat",
+  "record_format": "fixed",
+  "code_page": "cp037",
+  "record_length": 4,
+  "options": {
+    "segment_field": "HI-TYPE",
+    "segment_id_level0": "R"
+  },
+  "records": [
+    {
+      "hi_type": "R",
+      "hi_val": "AAA",
+      "seg_id0": 1,
+      "seg_id1": null
+    },
+    {
+      "hi_type": "C",
+      "hi_val": "BBB",
+      "seg_id0": 1,
+      "seg_id1": 1
+    },
+    {
+      "hi_type": "C",
+      "hi_val": "CCC",
+      "seg_id0": 1,
+      "seg_id1": 2
+    },
+    {
+      "hi_type": "R",
+      "hi_val": "DDD",
+      "seg_id0": 2,
+      "seg_id1": null
+    },
+    {
+      "hi_type": "C",
+      "hi_val": "EEE",
+      "seg_id0": 2,
+      "seg_id1": 1
+    }
+  ]
+}
