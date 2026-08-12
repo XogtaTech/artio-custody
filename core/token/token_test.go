@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"pci.internal/tokenization/core/gcmsiv"
+	"pci.internal/tokenization/core/panaead"
 )
 
 func TestGenerateIsNeverZero(t *testing.T) {
@@ -71,7 +71,7 @@ func TestNonceIsInjective(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	seen := make(map[[gcmsiv.NonceSize]byte]Token, n)
+	seen := make(map[[panaead.NonceSize]byte]Token, n)
 	for _, tok := range batch {
 		nonce := tok.Nonce()
 		if prev, dup := seen[nonce]; dup {
@@ -100,8 +100,8 @@ func TestNonceLength(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := tok.Nonce()
-	if len(n) != gcmsiv.NonceSize {
-		t.Errorf("nonce is %d bytes, want %d", len(n), gcmsiv.NonceSize)
+	if len(n) != panaead.NonceSize {
+		t.Errorf("nonce is %d bytes, want %d", len(n), panaead.NonceSize)
 	}
 	// The token occupies the leading bytes; the rest is constant padding.
 	for i := 0; i < Len; i++ {
@@ -109,7 +109,7 @@ func TestNonceLength(t *testing.T) {
 			t.Errorf("nonce byte %d = %d, want %d", i, n[i], tok[i])
 		}
 	}
-	for i := Len; i < gcmsiv.NonceSize; i++ {
+	for i := Len; i < panaead.NonceSize; i++ {
 		if n[i] != 0 {
 			t.Errorf("nonce padding byte %d = %d, want 0", i, n[i])
 		}

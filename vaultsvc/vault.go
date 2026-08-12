@@ -33,10 +33,12 @@ import (
 	"sync"
 	"time"
 
+	"crypto/cipher"
 	"pci.internal/tokenization/core/fault"
-	"pci.internal/tokenization/core/gcmsiv"
+
 	"pci.internal/tokenization/core/keys"
 	"pci.internal/tokenization/core/pan"
+	"pci.internal/tokenization/core/panaead"
 	"pci.internal/tokenization/core/reqid"
 	"pci.internal/tokenization/core/token"
 	"pci.internal/tokenization/vaultsvc/vaultstore"
@@ -139,7 +141,7 @@ func (a slogAuditor) Record(ctx context.Context, ev AuditEvent) {
 // to recover.
 type Keyset struct {
 	mu      sync.RWMutex
-	aeads   map[int]*gcmsiv.AEAD
+	aeads   map[int]cipher.AEAD
 	keys    map[int]*keys.Key
 	current int
 }
@@ -147,7 +149,7 @@ type Keyset struct {
 // NewKeyset builds a keyset around the version writes should use.
 func NewKeyset(current *keys.Key) (*Keyset, error) {
 	ks := &Keyset{
-		aeads: make(map[int]*gcmsiv.AEAD),
+		aeads: make(map[int]cipher.AEAD),
 		keys:  make(map[int]*keys.Key),
 	}
 	if err := ks.Add(current); err != nil {
@@ -164,7 +166,7 @@ func (ks *Keyset) Add(k *keys.Key) error {
 	if k.Purpose() != keys.PurposeDEK {
 		return fmt.Errorf("vaultsvc: keyset needs %q, got %q", keys.PurposeDEK, k.Purpose())
 	}
-	aead, err := gcmsiv.New(k.Bytes())
+	aead, err := panaead.New(k.Bytes())
 	if err != nil {
 		return fmt.Errorf("vaultsvc: DEK v%d: %w", k.Version(), err)
 	}
@@ -207,7 +209,7 @@ func (ks *Keyset) Versions() []int {
 	return out
 }
 
-func (ks *Keyset) aead(version int) (*gcmsiv.AEAD, error) {
+func (ks *Keyset) aead(version int) (cipher.AEAD, error) {
 	ks.mu.RLock()
 	defer ks.mu.RUnlock()
 	a, ok := ks.aeads[version]

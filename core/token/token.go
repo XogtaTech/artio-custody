@@ -17,7 +17,7 @@ import (
 	"errors"
 	"fmt"
 
-	"pci.internal/tokenization/core/gcmsiv"
+	"pci.internal/tokenization/core/panaead"
 )
 
 // Len is the token width in bytes.
@@ -64,15 +64,21 @@ func (t Token) Compare(other Token) int {
 // Nonce derives the AEAD nonce for this token's pan_ct.
 //
 // Section 3: the nonce is the token. It is already unique by database
-// constraint, so it never repeats, it does not need storing, and RFC 8452 folds
-// it into tag derivation, which binds each ciphertext to its own token for
-// free. Shuffling rows produces decrypt failures rather than another card's PAN.
+// constraint, so it never repeats and it does not need storing. GCM derives its
+// initial counter block from the nonce and the tag covers it, so a row
+// decrypted under the wrong token fails authentication rather than returning
+// another card's PAN — shuffling rows produces errors, not cross-contamination.
 //
-// GCM-SIV wants 12 bytes and a token is 8, so the value is right-padded with
-// four zero bytes. The padding is constant, so distinct tokens still give
-// distinct nonces, which is the only property required.
-func (t Token) Nonce() [gcmsiv.NonceSize]byte {
-	var n [gcmsiv.NonceSize]byte
+// GCM wants 12 bytes and a token is 8, so the value is right-padded with four
+// zero bytes. The padding is constant, so distinct tokens still give distinct
+// nonces, which is the only property required.
+//
+// That property is now load-bearing rather than merely desirable. The cipher is
+// AES-GCM, not GCM-SIV, and GCM does not survive a repeated (key, nonce) pair —
+// see core/panaead for why reuse is structurally impossible here and what would
+// break it.
+func (t Token) Nonce() [panaead.NonceSize]byte {
+	var n [panaead.NonceSize]byte
 	copy(n[:], t[:])
 	return n
 }

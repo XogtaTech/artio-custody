@@ -15,6 +15,18 @@
 // Package gcmsiv implements AES-GCM-SIV (RFC 8452) with a caller-supplied
 // nonce.
 //
+// # Status: retained for migration only (2026-08-12)
+//
+// This is no longer the cipher behind pan_ct. AES-GCM-SIV is not a FIPS-approved
+// mode — submitted to NIST in 2019, still unapproved — so pan_ct moved to
+// AES-GCM, which is approved under SP 800-38D and comes from the validated Go
+// Cryptographic Module. See core/panaead and design §3.1.
+//
+// This package is kept for one purpose: reading ciphertexts written before the
+// switch, so the online DEK rotation can carry the corpus across. Do not use it
+// for new writes. When the last GCM-SIV-era row has been re-encrypted, delete
+// this package rather than leaving an unapproved mode in reach.
+//
 // # Why this is vendored
 //
 // The design stores pan_ct as AES-GCM-SIV(DEK, nonce=token, PAN). The nonce is

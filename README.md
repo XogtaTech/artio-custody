@@ -25,7 +25,8 @@ standalone, for per-service CI and container builds.
 ```
 core/         shared library — no non-stdlib dependencies, test or otherwise
   pan/        PAN validation, constant-width packing, zeroization
-  gcmsiv/     AES-GCM-SIV (RFC 8452) with a caller-supplied nonce
+  panaead/    AES-GCM behind pan_ct — FIPS-approved, from the validated Go module
+  gcmsiv/     AES-GCM-SIV (RFC 8452) — retained for migration reads only
   keys/       key material off the Go heap, mlock'd, capability-split
   hygiene/    mlockall / RLIMIT_CORE / PR_SET_DUMPABLE, build-tagged
   index/      pan_hmac = HMAC-SHA256(k_index, PAN)[:12], partition routing
@@ -76,7 +77,8 @@ contain Go files.
 | Area | State |
 |---|---|
 | PAN handling, packing, validation | done, tested |
-| AES-GCM-SIV | done — full Wycheproof suite passes |
+| AES-GCM (pan_ct) | done — stdlib GCM, validated module under GOFIPS140 |
+| AES-GCM-SIV | retained for migration reads only; Wycheproof suite passes |
 | Key custody and capability split | done, tested |
 | Memory hygiene | done — verified on linux/arm64 in a container |
 | pan_hmac and partition routing | done, tested |

@@ -31,7 +31,7 @@ Status: **draft for review**. Diagrams are mermaid; edit the fenced blocks direc
 |---|---|
 | Token is random, assigned by vault | **decided** |
 | Lookup key is `HMAC(k_index, PAN)` — deterministic, one-way | **decided** |
-| PAN at rest is AES-GCM-SIV, never raw, never FPE | **decided** |
+| PAN at rest is AES-GCM, never raw, never FPE | **decided** (2026-08-12: was GCM-SIV; see §3.1) |
 | Postgres is system of record; parquet is derived | **decided** |
 | Split tokenize / detokenize services, split key capabilities | **decided** |
 | Single-primary Postgres, no sharded assignment | **decided** |
@@ -105,7 +105,7 @@ flowchart TB
     end
 
     subgraph VLT["Detokenization domain"]
-        PG2["Postgres vault table<br/>token to pan_ct<br/>AES-GCM-SIV"]
+        PG2["Postgres vault table<br/>token to pan_ct<br/>AES-GCM"]
     end
 
     N1["Contains no raw PAN<br/>and nothing reversible to a PAN"]
@@ -119,14 +119,32 @@ flowchart TB
 |---|---|---|---|
 | `pan_hmac` | 12 B | `HMAC-SHA256(k_index, PAN)` truncated to 96 bits | no |
 | `token` | 8 B | CSPRNG, unique, assigned once | no |
-| `pan_ct` | 24 B | `AES-GCM-SIV(DEK, nonce=token, PAN)` | yes, with DEK |
+| `pan_ct` | 24 B | `AES-GCM(DEK, nonce=token, PAN)` | yes, with DEK |
 
 **Raw PAN exists nowhere at rest.** It lives only transiently in service memory during a tokenize or detokenize call.
 
 Two notes on the field choices:
 
 - **96-bit truncation** on `pan_hmac` gives a collision probability of roughly 1.6e-12 at 500M rows. 64 bits would give about 0.7%, which means two cards sharing a token — not acceptable.
-- **Nonce = token** for GCM-SIV. The token is already unique by constraint, so the nonce never repeats, it does not need storing, and RFC 8452 folds it into tag derivation — which binds each ciphertext to its own token for free. Shuffling rows produces decrypt failures.
+- **Nonce = token.** The token is already unique by constraint, so the nonce never repeats and it does not need storing. GCM derives its initial counter block from the nonce and the tag covers it, so a row decrypted under the wrong token fails authentication rather than returning another card's PAN. Shuffling rows produces decrypt failures.
+
+### 3.1 Why AES-GCM and not AES-GCM-SIV (2026-08-12)
+
+The original choice was AES-GCM-SIV (RFC 8452), for nonce-misuse resistance. It was changed for one reason: **AES-GCM-SIV is not a FIPS-approved mode.** It was submitted to NIST in 2019 and remains unapproved, and it is absent from OpenSSL's FIPS provider for the same reason. A platform claiming FIPS 140-3 cannot encrypt its most sensitive ciphertext with an unapproved mode.
+
+AES-GCM is approved under SP 800-38D, and it comes from the Go Cryptographic Module — CMVP certificate #5247 — so building with `GOFIPS140=v1.0.0` puts `pan_ct` encryption inside a validated boundary. GCM-SIV could never have that property.
+
+**Why GCM is safe here despite not tolerating nonce reuse.** Repeating a `(key, nonce)` pair across two *different* plaintexts under GCM leaks the GHASH subkey and enables forgery. That is structurally impossible in this design, for three reasons that hold together:
+
+1. The nonce is the token, and tokens are unique by `PRIMARY KEY (token)` — enforced at insert, not assumed from the random draw.
+2. The token-to-PAN binding is immutable for life, so a nonce is never presented with a second, different plaintext. Re-encrypting a row reproduces an identical ciphertext, which is deterministic rather than leaky.
+3. DEK rotation changes the key and not the token, so the same nonce under a new version is a different pair.
+
+**What it costs.** `PRIMARY KEY (token)` changes status. Under GCM-SIV a repeated token would have been survivable; under GCM it is the control preventing catastrophe. Anything weakening it — a generator that skips the insert check, a bulk load disabling constraints, a restore merging two vaults — is now a cryptographic failure rather than a data-integrity one.
+
+**What it does not cost.** A 12-byte nonce and 16-byte tag, same as GCM-SIV, so `pan_ct` keeps its stored width and the schema does not move.
+
+**Migration.** Ciphertexts written under GCM-SIV cannot be read by GCM. The existing online DEK rotation is the mechanism: rotate to a new DEK version, and the resumable re-encrypt carries the corpus across. `core/gcmsiv` is retained for that window and for nothing else.
 
 ---
 

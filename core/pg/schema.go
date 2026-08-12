@@ -40,9 +40,9 @@ import (
 	"fmt"
 	"strings"
 
-	"pci.internal/tokenization/core/gcmsiv"
 	"pci.internal/tokenization/core/index"
 	"pci.internal/tokenization/core/pan"
+	"pci.internal/tokenization/core/panaead"
 	"pci.internal/tokenization/core/token"
 )
 
@@ -57,7 +57,7 @@ const DefaultPartitions = 64
 // because core/pan pads every PAN to a constant width so the ciphertext length
 // cannot reveal the digit count. Two bytes per row, about 1 GB at 500M rows on
 // a table sized at 12 GB. See docs/deviations.md.
-const PanCTLen = pan.PackedLen + gcmsiv.TagSize
+const PanCTLen = pan.PackedLen + panaead.TagSize
 
 // Config parameterises the generated schema.
 type Config struct {

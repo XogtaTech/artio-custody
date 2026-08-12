@@ -52,10 +52,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"pci.internal/tokenization/core/gcmsiv"
+	"crypto/cipher"
+
 	"pci.internal/tokenization/core/index"
 	"pci.internal/tokenization/core/keys"
 	"pci.internal/tokenization/core/pan"
+	"pci.internal/tokenization/core/panaead"
 	"pci.internal/tokenization/core/pg"
 	"pci.internal/tokenization/core/shard"
 	"pci.internal/tokenization/core/token"
@@ -160,7 +162,7 @@ type Rotator struct {
 // Keyset gives the rotator read access to every DEK version the vault still
 // references. Rotation reads rows written under any of them.
 type Keyset struct {
-	aeads map[int]*gcmsiv.AEAD
+	aeads map[int]cipher.AEAD
 	keys  []*keys.Key
 }
 
@@ -169,13 +171,13 @@ func NewKeyset(dekKeys ...*keys.Key) (*Keyset, error) {
 	if len(dekKeys) == 0 {
 		return nil, errors.New("rotatesvc: at least one DEK version is required")
 	}
-	ks := &Keyset{aeads: make(map[int]*gcmsiv.AEAD, len(dekKeys))}
+	ks := &Keyset{aeads: make(map[int]cipher.AEAD, len(dekKeys))}
 	for _, k := range dekKeys {
 		if k.Purpose() != keys.PurposeDEK {
 			return nil, fmt.Errorf("rotatesvc: keyset needs %q, got %q",
 				keys.PurposeDEK, k.Purpose())
 		}
-		aead, err := gcmsiv.New(k.Bytes())
+		aead, err := panaead.New(k.Bytes())
 		if err != nil {
 			return nil, fmt.Errorf("rotatesvc: DEK v%d: %w", k.Version(), err)
 		}
@@ -185,7 +187,7 @@ func NewKeyset(dekKeys ...*keys.Key) (*Keyset, error) {
 	return ks, nil
 }
 
-func (ks *Keyset) aead(version int) (*gcmsiv.AEAD, error) {
+func (ks *Keyset) aead(version int) (cipher.AEAD, error) {
 	a, ok := ks.aeads[version]
 	if !ok {
 		return nil, fmt.Errorf("rotatesvc: DEK v%d is not loaded; rotation cannot "+

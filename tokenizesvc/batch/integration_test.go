@@ -25,11 +25,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"crypto/cipher"
 	"pci.internal/tokenization/core/fault"
-	"pci.internal/tokenization/core/gcmsiv"
+
 	"pci.internal/tokenization/core/index"
 	"pci.internal/tokenization/core/keys"
 	"pci.internal/tokenization/core/pan"
+	"pci.internal/tokenization/core/panaead"
 	"pci.internal/tokenization/core/pg"
 	"pci.internal/tokenization/core/shard"
 	"pci.internal/tokenization/core/token"
@@ -168,7 +170,7 @@ func (c *hasherClient) SumBatchVersions(dstA, dstB []index.Key, pans [][]byte, k
 // these tests, which is where the global no-token-twice invariant lives.
 type pgVault struct {
 	pool *pgxpool.Pool
-	aead *gcmsiv.AEAD
+	aead cipher.AEAD
 }
 
 func newPGVault(t *testing.T, pool *pgxpool.Pool) *pgVault {
@@ -187,7 +189,7 @@ func newPGVault(t *testing.T, pool *pgxpool.Pool) *pgVault {
 	}
 	t.Cleanup(func() { k.Destroy() })
 
-	aead, err := gcmsiv.New(k.Bytes())
+	aead, err := panaead.New(k.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
