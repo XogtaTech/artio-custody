@@ -1,2 +1,0 @@
-{"op": "append", "ts": "2026-07-19T20:31:00Z", "added": ["/tmp/liverun/tables/patient/data/patient-run1-part-00000.jsonl"], "removed": [], "input_manifest_sha256": "sha256:5b7e3612ea195afcc9dbb40f8ba522eafc8efbc82a9738bf982239e2bf62cf7d"}
-{"op": "replace", "ts": "2026-07-19T20:31:00Z", "added": ["/tmp/liverun/tables/patient/data/rw-692447fb43.jsonl", "/tmp/liverun/tables/patient/data/in-1784493060.jsonl"], "removed": ["patient-run1-part-00000.jsonl"], "input_manifest_sha256": "sha256:0fcd970ae08d80465cac21b156caa93a03732763671406fa1346d1b0d77442a6"}

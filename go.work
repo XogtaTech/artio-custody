@@ -1,6 +1,5 @@
 go 1.26
 
-// The vault (paid tier). See design/secure-ingestion-design.md §8.1.
 use (
 	./core
 	./fileio
@@ -11,13 +10,11 @@ use (
 	./vaultsvc
 )
 
-// The ingestion platform (OSS core). Separate Go modules, deliberately: the
-// licence boundary in §8.1 is architectural, and nothing here may import a
-// vault module. Enforced by `make licence-boundary`, not by discipline.
-use (
-	./platform/cloudcopy
-	./platform/copyparq
-	./platform/parq
-	./platform/pullparq
-	./platform/pushparq
-)
+// The ingestion suite (xogtatech-platform) and the design/API contracts are
+// separate repositories, deliberately — see README.md "Sibling repositories".
+//
+// To work across the boundary, check them out beside this one and add their
+// modules here locally. go.work spans directories rather than repositories, so
+// coordinated builds and tests do not require coordinated history. Do not
+// commit those `use` lines: an import across the licence boundary is the one
+// thing this arrangement exists to prevent.

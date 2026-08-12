@@ -1,41 +1,38 @@
-# xogtatech data platform
+# PCI Tokenization Platform
 
-Two products in one repository, so that changes spanning both are one commit
-rather than a coordination problem:
-
-| Where | What | Tier |
-|---|---|---|
-| repository root | **The tokenization vault** — `core/`, `gateway/`, `hmacsvc/`, `tokenizesvc/`, `vaultsvc/`, `rotatesvc/`, `fileio/`. Implementation of [`tokenization-design.md`](tokenization-design.md). | Paid |
-| [`platform/`](platform/) | **The ingestion suite** — `copyparq`, `pullparq`, `cloudcopy`, `pushparq`, `parq`. Extract anywhere, transfer to any cloud, ingest to Iceberg. | OSS core |
-| [`design/`](design/) | Snook platform design, UI/classification addendum, FIPS posture. | — |
-
-## The boundary between them
-
-They are co-located, **not coupled**. `design/secure-ingestion-design.md` §8.1
-makes the open-core split architectural: the vault is a separate process behind
-a network API, which is "a licence boundary that requires no code forking and no
-linking entanglement". Sharing a repository makes that line easier to cross by
-accident, so it is checked rather than remembered:
-
-    make licence-boundary     # fails if any platform module imports a vault module
-
-A violation is not a style problem. It would mean the OSS binaries could not be
-distributed without the paid vault source.
-
-They stay separate Go modules with separate dependency graphs. `platform/` also
-arrived with one module in a worse state than the other four — see
-[`platform/STATUS.md`](platform/STATUS.md), which records what was inherited
-versus what this repository did to it.
-
----
-
-## The vault
-
-Implementation of [`tokenization-design.md`](tokenization-design.md). Read the
-design first — this file says what exists in code, not what the system is.
+The tokenization vault. Implementation of
+[`tokenization-design.md`](tokenization-design.md) — read the design first, since
+this file says what exists in code, not what the system is.
 
 Where the code departs from the design, it is recorded in
 [`docs/deviations.md`](docs/deviations.md) rather than absorbed silently.
+
+## Sibling repositories
+
+This is the **paid tier** of an open-core split, and it is a standalone
+repository for that reason.
+
+| Repository | Contents | Tier |
+|---|---|---|
+| **this one** | The vault. CDE cryptography. | Paid, private |
+| `xogtatech-platform` | copyparq, pullparq, cloudcopy, pushparq, parq | **OSS core**, publishable |
+| `Snook` | Design documents and the API contracts both tiers implement | Private |
+
+`secure-ingestion-design.md` §8.1 makes the split architectural: the vault is a
+separate process behind a network API, "a licence boundary that requires no code
+forking and no linking entanglement". Keeping the repositories separate is what
+makes publishing the OSS tier **additive** — what is there is what ships — rather
+than subtractive, where you publish by excluding this repository and a single
+forgotten exclusion leaks CDE cryptography permanently.
+
+**Nothing in the OSS tier may import this repository.** The interface is the HTTP
+API in `Snook/api/vault-http-api.md`, which is versioned in neither
+implementation so that neither owns it.
+
+To work across the boundary, check the repositories out side by side and add
+their modules to `go.work` locally — `go.work` spans directories, not
+repositories, so coordinated builds and tests do not require coordinated history.
+Do not commit those `use` lines.
 
 ## Guides
 
