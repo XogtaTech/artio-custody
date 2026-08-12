@@ -27,16 +27,33 @@
 // CBC-MAC PRF and a ten-round Feistel network over AES, which is less code than
 // the machinery required to vendor and track someone else's.
 //
-// # What this is not
+// # FIPS status
 //
-// Not FIPS-validated. The AES primitive underneath comes from the standard
-// library, but FF1 is itself an approved *mode* under SP 800-38G and would need
-// its own CAVP certification to be called FIPS-approved. Deployments claiming
-// FIPS 140-3 must resolve that separately — see docs/fpe.md.
+// FF1 is an approved mode: SP 800-38G specifies it, and the draft Rev 1 carries
+// it forward after FF3 was broken by the Durak-Vaudenay attack and revised to
+// FF3-1. Choosing FF1 over FF3 is deliberate.
+//
+// Dedicated CAVP testing for format-preserving encryption has historically not
+// been available. The established pathway is to CAVP-validate the underlying AES
+// and then vendor-affirm conformance to SP 800-38G — which is open to an
+// implementation written from scratch, because the affirmation is about
+// conformance to the specification, and the known-answer vectors in ff1_test.go
+// are what evidences it. Verify the current ACVP position before repeating any
+// of this to a customer; NIST adds algorithms over time.
+//
+// What this package does not do is decide whether the running build is
+// validated. That is a property of the build and its operational environment,
+// not of this source, and FIPSValidated exists so nothing has to guess. See
+// ~/Desktop/Snook/fips-posture.md.
+//
+// # What this is not
 //
 // Not safe on small domains. SP 800-38G requires radix^n >= 1,000,000 and this
 // package enforces it. The requirement is not bureaucratic: FPE on a small
 // domain is a permutation an attacker can enumerate.
+//
+// Not a substitute for the vault. FF1 output is reversible with the key. Nothing
+// that needs irreversibility — anything descoping-critical — may use it.
 package fpe
 
 import (
