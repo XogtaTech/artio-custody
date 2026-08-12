@@ -33,6 +33,23 @@ const (
 	// PurposeDEK is the data encryption key behind pan_ct. Held by the vault
 	// service only.
 	PurposeDEK Purpose = "dek"
+
+	// PurposeFPE is the FF1 key behind format-preserving tokenization of PII
+	// columns. Held by the inline tokenization stage on the extract host, and by
+	// nothing else.
+	//
+	// It is a third, independent key rather than a reuse of either of the other
+	// two, and the separation is the point. k_index and the DEK are the two
+	// halves of the PAN vault's compromise argument; FPE covers a different
+	// class of data on a different host with a different reversibility property.
+	// Deriving it from either would couple a stateless OSS path to the vault's
+	// key hierarchy and give a single compromise more reach than it should have.
+	//
+	// Note that this key is genuinely more dangerous than the other two in one
+	// respect: FF1 output is reversible, so whoever holds this key can recover
+	// every value it ever tokenized. The vault's random surrogates have no such
+	// property. See core/fpe.
+	PurposeFPE Purpose = "k_fpe"
 )
 
 // Size is the length of both keys. HMAC-SHA256 and AES-256-GCM-SIV both take
@@ -123,7 +140,7 @@ type Ring struct {
 // true in every deployed configuration.
 func NewRing(permitted Purpose, requireLocked bool) (*Ring, error) {
 	switch permitted {
-	case PurposeIndex, PurposeDEK:
+	case PurposeIndex, PurposeDEK, PurposeFPE:
 	default:
 		return nil, fmt.Errorf("keys: unknown purpose %q", permitted)
 	}
