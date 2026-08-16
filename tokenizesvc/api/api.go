@@ -196,6 +196,35 @@ type batchTokenizeRequest struct {
 	BatchID int64    `json:"batch_id"`
 }
 
+// batchTokenizeResponse adds the engine's own accounting to the tokens.
+//
+// The bulk caller is an ingestion job writing a run manifest, and a manifest
+// that says "10,000,000 tokenized" when the vault assigned one million and
+// resolved nine is a document making a claim nobody checked. These counts come
+// from the engine rather than from anything the client can infer, so the
+// manifest can state what happened instead of what was sent.
+//
+// Only on this route. Telling a caller how many of its PANs were new is an
+// oracle at small batch sizes — a batch of one answers "have you seen this card
+// before" — which is precisely what the fixed-floor padding on /v1/tokenize
+// exists to hide. The exemption is the same one the padding exemption above
+// rests on: this endpoint serves a trusted in-CDE client and is never exposed
+// at the gateway. /v1/tokenize keeps returning tokens and nothing else.
+type batchTokenizeResponse struct {
+	Tokens []string    `json:"tokens"`
+	Stats  *batchStats `json:"stats,omitempty"`
+}
+
+// batchStats is what the engine did with this batch. Assigned and Resolved
+// separate the expensive half from the cheap one: assignment mints a surrogate
+// and writes it, resolution reads one that already existed.
+type batchStats struct {
+	Rows       int `json:"rows"`
+	UniquePANs int `json:"unique_pans"`
+	Assigned   int `json:"assigned"`
+	Resolved   int `json:"resolved"`
+}
+
 // handleBatchTokenize is the bulk endpoint the separated file parser calls. It
 // runs one whole batch through the engine — dedupe, merge-scan, replication-
 // gated assign — and returns the tokens in request order.
@@ -237,7 +266,18 @@ func (s *Server) handleBatchTokenize(w http.ResponseWriter, r *http.Request) {
 	for i, t := range res.Tokens {
 		tokens[i] = t.String()
 	}
-	s.respond(w, http.StatusOK, tokenizeResponse{Tokens: tokens})
+	s.respond(w, http.StatusOK, batchTokenizeResponse{
+		Tokens: tokens,
+		Stats: &batchStats{
+			Rows:       res.Stats.Rows,
+			UniquePANs: res.Stats.UniquePANs,
+			Assigned:   res.Stats.Assigned,
+			// Both halves of a resolution are a read of something that already
+			// existed. Where it was found — the hot structure or Postgres — is
+			// this service's business, not the caller's.
+			Resolved: res.Stats.ResolvedHot + res.Stats.ResolvedDB,
+		},
+	})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
