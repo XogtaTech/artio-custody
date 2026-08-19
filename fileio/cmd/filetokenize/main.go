@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -52,6 +53,12 @@ func run() error {
 		batchIDBase = flag.Int64("batch-id-base", 0, "batch_id of the first batch")
 		credential  = flag.String("credential", os.Getenv("TOKENIZE_BATCH_CREDENTIAL"), "bearer credential for the endpoint")
 		timeout     = flag.Duration("timeout", 5*time.Minute, "per-request timeout")
+		// A file is one pass with no resume, so a batch that fails discards
+		// every batch before it. Resending is safe: the engine resolves a PAN it
+		// has already seen to the token it already assigned.
+		maxAttempts = flag.Int("max-attempts", 6, "tries per batch before giving up")
+		retryBase   = flag.Duration("retry-base", time.Second, "first wait after a retryable failure")
+		retryMax    = flag.Duration("retry-max", time.Minute, "longest wait between tries")
 		// mTLS on the PAN hop. Plaintext (http://) is dev only.
 		clientCert = flag.String("client-cert", "", "client certificate for mTLS")
 		clientKey  = flag.String("client-key", "", "client key for mTLS")
@@ -114,7 +121,8 @@ func run() error {
 		if len(real) == 0 {
 			return result, nil
 		}
-		tokens, err := postBatch(ctx, client, url, *credential, batchIdx, real)
+		tokens, err := postBatchRetrying(ctx, client, url, *credential, batchIdx, real,
+			*maxAttempts, *retryBase, *retryMax)
 		if err != nil {
 			return nil, err
 		}
@@ -184,18 +192,107 @@ func postBatch(ctx context.Context, c *http.Client, url, cred string, batchID in
 	}
 	defer resp.Body.Close()
 
-	var out batchResponse
-	// Bound the response; it is only tokens.
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 128<<20)).Decode(&out); err != nil {
-		return nil, fmt.Errorf("decoding engine response (status %d): %w", resp.StatusCode, err)
+	// Bounded; it is only tokens.
+	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
+	if rerr != nil {
+		return nil, &engineError{status: resp.StatusCode, msg: rerr.Error()}
 	}
+
+	// Status before body. A refusal is not obliged to be JSON — a proxy or a
+	// load balancer returning 429 or 503 answers in HTML — and decoding first
+	// reported those as "decoding engine response", which names the parser
+	// rather than the rate limit and sends whoever reads it to the wrong place.
 	if resp.StatusCode != http.StatusOK {
-		if out.Error != "" {
-			return nil, fmt.Errorf("engine returned %d: %s", resp.StatusCode, out.Error)
+		e := &engineError{status: resp.StatusCode}
+		var out batchResponse
+		if json.Unmarshal(raw, &out) == nil && out.Error != "" {
+			e.msg = out.Error
+		} else {
+			e.msg = strings.TrimSpace(string(raw))
+			if len(e.msg) > 200 {
+				e.msg = e.msg[:200]
+			}
 		}
-		return nil, fmt.Errorf("engine returned %d", resp.StatusCode)
+		return nil, e
+	}
+
+	var out batchResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("decoding engine response: %w", err)
 	}
 	return out.Tokens, nil
+}
+
+// engineError is a refusal from the engine, carrying the status so the caller
+// can tell "not now" from "not ever".
+type engineError struct {
+	status int
+	msg    string
+}
+
+func (e *engineError) Error() string {
+	if e.msg == "" {
+		return fmt.Sprintf("engine returned %d", e.status)
+	}
+	return fmt.Sprintf("engine returned %d: %s", e.status, e.msg)
+}
+
+// retryable reports whether the engine said "not now" rather than "not ever".
+//
+// 429 is the engine shedding load. 5xx under this workload is usually the
+// assign path rather than a defect: assignment is gated on synchronous
+// replication, so a standby that drops out blocks every commit until it comes
+// back. Measured on a 50M-row file, the run spent 68% of its elapsed time in
+// three stalls, the longest 255s, which ended one second after Postgres logged
+// the standby rejoining.
+//
+// Retrying matters more here than it usually does because there is no resume.
+// A file is one pass, so an error 4,900 batches into a 5,000-batch run discards
+// the 49 million rows already tokenized. Resending a batch is safe: the engine
+// resolves a PAN it has already seen to the token it already assigned, which is
+// the property that makes the whole batch protocol idempotent.
+func retryable(err error) bool {
+	var e *engineError
+	if errors.As(err, &e) {
+		return e.status == http.StatusTooManyRequests || e.status >= 500
+	}
+	// A connection reset or a timeout is the same answer, arriving differently.
+	return err != nil && !errors.Is(err, context.Canceled)
+}
+
+// postBatchRetrying sends one batch, waiting and trying again while the engine
+// is saying "not now".
+//
+// The backoff is capped rather than unbounded: a stall long enough to exhaust
+// this is an operational problem somebody has to see, and doubling forever
+// would hide it as a run that never finishes. Every wait is reported, because a
+// slow run with no explanation is the thing that took an hour to diagnose.
+func postBatchRetrying(ctx context.Context, c *http.Client, url, cred string,
+	batchID int64, pans []string, attempts int, base, max time.Duration) ([]string, error) {
+
+	wait := base
+	var err error
+	for attempt := 1; ; attempt++ {
+		var tokens []string
+		tokens, err = postBatch(ctx, c, url, cred, batchID, pans)
+		if err == nil {
+			return tokens, nil
+		}
+		if attempt >= attempts || !retryable(err) {
+			return nil, fmt.Errorf("batch %d after %d attempt(s): %w", batchID, attempt, err)
+		}
+		fmt.Fprintf(os.Stderr,
+			"filetokenize: batch %d attempt %d failed (%v); waiting %s\n",
+			batchID, attempt, err, wait.Round(time.Millisecond))
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
+		if wait *= 2; wait > max {
+			wait = max
+		}
+	}
 }
 
 func buildClient(timeout time.Duration, certFile, keyFile, caFile string) (*http.Client, error) {
