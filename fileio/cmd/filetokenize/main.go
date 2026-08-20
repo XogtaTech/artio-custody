@@ -53,9 +53,7 @@ func run() error {
 		batchIDBase = flag.Int64("batch-id-base", 0, "batch_id of the first batch")
 		credential  = flag.String("credential", os.Getenv("TOKENIZE_BATCH_CREDENTIAL"), "bearer credential for the endpoint")
 		timeout     = flag.Duration("timeout", 5*time.Minute, "per-request timeout")
-		// A file is one pass with no resume, so a batch that fails discards
-		// every batch before it. Resending is safe: the engine resolves a PAN it
-		// has already seen to the token it already assigned.
+		// One pass, no resume: a failed batch discards every batch before it.
 		maxAttempts = flag.Int("max-attempts", 6, "tries per batch before giving up")
 		retryBase   = flag.Duration("retry-base", time.Second, "first wait after a retryable failure")
 		retryMax    = flag.Duration("retry-max", time.Minute, "longest wait between tries")
@@ -198,10 +196,8 @@ func postBatch(ctx context.Context, c *http.Client, url, cred string, batchID in
 		return nil, &engineError{status: resp.StatusCode, msg: rerr.Error()}
 	}
 
-	// Status before body. A refusal is not obliged to be JSON — a proxy or a
-	// load balancer returning 429 or 503 answers in HTML — and decoding first
-	// reported those as "decoding engine response", which names the parser
-	// rather than the rate limit and sends whoever reads it to the wrong place.
+	// Status before body: a refusal from a proxy is not obliged to be JSON, and
+	// decoding first reported those as a parse error.
 	if resp.StatusCode != http.StatusOK {
 		e := &engineError{status: resp.StatusCode}
 		var out batchResponse
@@ -238,19 +234,8 @@ func (e *engineError) Error() string {
 }
 
 // retryable reports whether the engine said "not now" rather than "not ever".
-//
-// 429 is the engine shedding load. 5xx under this workload is usually the
-// assign path rather than a defect: assignment is gated on synchronous
-// replication, so a standby that drops out blocks every commit until it comes
-// back. Measured on a 50M-row file, the run spent 68% of its elapsed time in
-// three stalls, the longest 255s, which ended one second after Postgres logged
-// the standby rejoining.
-//
-// Retrying matters more here than it usually does because there is no resume.
-// A file is one pass, so an error 4,900 batches into a 5,000-batch run discards
-// the 49 million rows already tokenized. Resending a batch is safe: the engine
-// resolves a PAN it has already seen to the token it already assigned, which is
-// the property that makes the whole batch protocol idempotent.
+// 5xx here is usually the assign path waiting on synchronous replication, not a
+// defect. Resending is safe: a PAN already seen resolves to its own token.
 func retryable(err error) bool {
 	var e *engineError
 	if errors.As(err, &e) {
@@ -260,13 +245,9 @@ func retryable(err error) bool {
 	return err != nil && !errors.Is(err, context.Canceled)
 }
 
-// postBatchRetrying sends one batch, waiting and trying again while the engine
-// is saying "not now".
-//
-// The backoff is capped rather than unbounded: a stall long enough to exhaust
-// this is an operational problem somebody has to see, and doubling forever
-// would hide it as a run that never finishes. Every wait is reported, because a
-// slow run with no explanation is the thing that took an hour to diagnose.
+// postBatchRetrying sends one batch, retrying while the engine says "not now".
+// The backoff is capped: a stall that exhausts it is something an operator has
+// to see, and every wait is reported for the same reason.
 func postBatchRetrying(ctx context.Context, c *http.Client, url, cred string,
 	batchID int64, pans []string, attempts int, base, max time.Duration) ([]string, error) {
 

@@ -11,13 +11,9 @@ import (
 	"time"
 )
 
-// A refusal is not obliged to be JSON.
-//
-// The engine answers in JSON, but a proxy or a load balancer in front of it
-// does not: a 429 or a 503 from that layer is HTML or plain text. Decoding the
-// body before looking at the status reported those as a JSON parse error, which
-// names the parser and sends whoever reads it to look at the wrong component.
-// This is the case that took an hour to diagnose from the other side.
+// A refusal from a proxy is HTML, not JSON. Decoding before checking the status
+// reported those as a parse error — an hour of diagnosis pointed at the wrong
+// component.
 func TestANonJSONRefusalNamesTheStatusNotTheParser(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -41,8 +37,7 @@ func TestANonJSONRefusalNamesTheStatusNotTheParser(t *testing.T) {
 	}
 }
 
-// "Not now" and "not ever" get different treatment. Retrying a rejected
-// credential forever would turn a clear failure into a run that never ends.
+// Retrying a rejected credential would turn a clear failure into a hang.
 func TestRetryableSeparatesOverloadFromRefusal(t *testing.T) {
 	for status, want := range map[int]bool{
 		http.StatusTooManyRequests:     true,
@@ -59,10 +54,8 @@ func TestRetryableSeparatesOverloadFromRefusal(t *testing.T) {
 	}
 }
 
-// The property that makes retrying safe at all: a file is one pass with no
-// resume, so a batch that fails discards every batch before it. Resending is
-// safe because the engine resolves a PAN it has already seen to the token it
-// already assigned.
+// One pass, no resume: a failed batch discards every batch before it, and
+// resending is safe because a seen PAN resolves to its own token.
 func TestABatchSurvivesAStallAndReturnsItsTokens(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -88,9 +81,8 @@ func TestABatchSurvivesAStallAndReturnsItsTokens(t *testing.T) {
 	}
 }
 
-// A stall long enough to exhaust the attempts is an operational problem
-// somebody has to see, so it fails rather than waiting forever — and the error
-// says which batch, so the operator knows how far the file got.
+// A stall that exhausts the attempts fails, naming the batch so the operator
+// knows how far the file got.
 func TestGivingUpNamesTheBatchAndTheAttempts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -109,8 +101,7 @@ func TestGivingUpNamesTheBatchAndTheAttempts(t *testing.T) {
 	}
 }
 
-// A credential the engine rejects must fail at once. Backing off six times on a
-// 401 wastes the operator's time and hides the cause.
+// A rejected credential must fail at once, not after six backoffs.
 func TestARejectedCredentialIsNotRetried(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
