@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"time"
 
-	"pci.internal/tokenization/core/pan"
-	"pci.internal/tokenization/core/reqid"
-	"pci.internal/tokenization/core/token"
+	"github.com/xogtatech/snook-custody/core/pan"
+	"github.com/xogtatech/snook-custody/core/reqid"
+	"github.com/xogtatech/snook-custody/core/token"
 )
 
 // HTTP transport for the vault service.

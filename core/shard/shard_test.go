@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/token"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/token"
 )
 
 // corpus builds n random mappings spread across partitions, bucketed and

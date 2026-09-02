@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"pci.internal/tokenization/gateway"
+	"github.com/xogtatech/snook-custody/gateway"
 )
 
 const (
@@ -186,11 +186,11 @@ func TestGatewayHoldsNoKeyMaterial(t *testing.T) {
 	}
 
 	forbidden := []string{
-		"pci.internal/tokenization/core/keys",
-		"pci.internal/tokenization/core/index",
-		"pci.internal/tokenization/core/gcmsiv",
-		"pci.internal/tokenization/core/hygiene",
-		"pci.internal/tokenization/core/shard",
+		"github.com/xogtatech/snook-custody/core/keys",
+		"github.com/xogtatech/snook-custody/core/index",
+		"github.com/xogtatech/snook-custody/core/gcmsiv",
+		"github.com/xogtatech/snook-custody/core/hygiene",
+		"github.com/xogtatech/snook-custody/core/shard",
 	}
 	deps := string(out)
 	for _, pkg := range forbidden {

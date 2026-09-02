@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"time"
 
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/pan"
-	"pci.internal/tokenization/core/shard"
-	"pci.internal/tokenization/core/token"
-	"pci.internal/tokenization/tokenizesvc/batch"
-	"pci.internal/tokenization/tokenizesvc/pgstore"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/pan"
+	"github.com/xogtatech/snook-custody/core/shard"
+	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
+	"github.com/xogtatech/snook-custody/tokenizesvc/pgstore"
 )
 
 // MaxRequestBytes bounds an interactive request body.

@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/pg"
-	"pci.internal/tokenization/core/token"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/pg"
+	"github.com/xogtatech/snook-custody/core/token"
 )
 
 // Dual-write, from rotation step A2.

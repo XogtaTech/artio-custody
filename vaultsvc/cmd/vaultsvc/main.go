@@ -33,10 +33,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"pci.internal/tokenization/core/hygiene"
-	"pci.internal/tokenization/core/keys"
-	"pci.internal/tokenization/vaultsvc"
-	"pci.internal/tokenization/vaultsvc/vaultstore"
+	"github.com/xogtatech/snook-custody/core/hygiene"
+	"github.com/xogtatech/snook-custody/core/keys"
+	"github.com/xogtatech/snook-custody/vaultsvc"
+	"github.com/xogtatech/snook-custody/vaultsvc/vaultstore"
 )
 
 func main() {

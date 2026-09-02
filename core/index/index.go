@@ -26,7 +26,7 @@ import (
 	"hash"
 	"math/bits"
 
-	"pci.internal/tokenization/core/keys"
+	"github.com/xogtatech/snook-custody/core/keys"
 )
 
 // Len is the stored width of pan_hmac in bytes.

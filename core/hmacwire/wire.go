@@ -47,8 +47,8 @@ import (
 	"fmt"
 	"io"
 
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/pan"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/pan"
 )
 
 const (

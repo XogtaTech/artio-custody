@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"pci.internal/tokenization/core/hmacwire"
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/keys"
+	"github.com/xogtatech/snook-custody/core/hmacwire"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/keys"
 )
 
 // srvBySocket lets a test reach the server it started, so it can close

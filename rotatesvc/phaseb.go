@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/pan"
-	"pci.internal/tokenization/core/token"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/pan"
+	"github.com/xogtatech/snook-custody/core/token"
 )
 
 // Phase B — the maintenance window, from section 10.1.

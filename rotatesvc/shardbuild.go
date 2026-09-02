@@ -6,9 +6,9 @@ import (
 	"slices"
 	"sync"
 
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/shard"
-	"pci.internal/tokenization/core/token"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/shard"
+	"github.com/xogtatech/snook-custody/core/token"
 )
 
 // shardBuilder accumulates the v2 shard generation from the same crypto pass

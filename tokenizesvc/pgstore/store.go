@@ -18,9 +18,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/pg"
-	"pci.internal/tokenization/core/token"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/pg"
+	"github.com/xogtatech/snook-custody/core/token"
 )
 
 // Store wraps a connection pool.

@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"os"
 
-	"pci.internal/tokenization/core/pg"
+	"github.com/xogtatech/snook-custody/core/pg"
 )
 
 func main() {

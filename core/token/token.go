@@ -17,7 +17,7 @@ import (
 	"errors"
 	"fmt"
 
-	"pci.internal/tokenization/core/gcmsiv"
+	"github.com/xogtatech/snook-custody/core/gcmsiv"
 )
 
 // Len is the token width in bytes.

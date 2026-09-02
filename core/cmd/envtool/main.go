@@ -16,7 +16,7 @@ import (
 	"os"
 	"strings"
 
-	"pci.internal/tokenization/core/envelope"
+	"github.com/xogtatech/snook-custody/core/envelope"
 )
 
 func main() {

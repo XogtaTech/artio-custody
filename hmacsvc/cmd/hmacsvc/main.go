@@ -25,9 +25,9 @@ import (
 	"syscall"
 	"time"
 
-	"pci.internal/tokenization/core/hygiene"
-	"pci.internal/tokenization/core/keys"
-	"pci.internal/tokenization/hmacsvc"
+	"github.com/xogtatech/snook-custody/core/hygiene"
+	"github.com/xogtatech/snook-custody/core/keys"
+	"github.com/xogtatech/snook-custody/hmacsvc"
 )
 
 func main() {

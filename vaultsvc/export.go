@@ -9,9 +9,9 @@ import (
 	"slices"
 	"time"
 
-	"pci.internal/tokenization/core/envelope"
-	"pci.internal/tokenization/core/reqid"
-	"pci.internal/tokenization/core/token"
+	"github.com/xogtatech/snook-custody/core/envelope"
+	"github.com/xogtatech/snook-custody/core/reqid"
+	"github.com/xogtatech/snook-custody/core/token"
 )
 
 // Bulk detokenize export — section 7's "the output file is your largest

@@ -7,10 +7,10 @@ import (
 	"sync"
 	"time"
 
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/pan"
-	"pci.internal/tokenization/core/token"
-	"pci.internal/tokenization/vaultsvc/vaultstore"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/pan"
+	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/snook-custody/vaultsvc/vaultstore"
 )
 
 // DEK rotation, from section 10.

@@ -40,10 +40,10 @@ import (
 	"fmt"
 	"strings"
 
-	"pci.internal/tokenization/core/gcmsiv"
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/pan"
-	"pci.internal/tokenization/core/token"
+	"github.com/xogtatech/snook-custody/core/gcmsiv"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/pan"
+	"github.com/xogtatech/snook-custody/core/token"
 )
 
 // DefaultPartitions is the middle of the 32-to-64 range in section 11. It is a

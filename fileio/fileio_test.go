@@ -12,7 +12,7 @@ import (
 	"github.com/hamba/avro/v2/ocf"
 	"github.com/parquet-go/parquet-go"
 
-	"pci.internal/tokenization/fileio"
+	"github.com/xogtatech/snook-custody/fileio"
 )
 
 // upperToken is a stand-in for tokenization: deterministic, distinct per value,

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"pci.internal/tokenization/core/gcmsiv"
+	"github.com/xogtatech/snook-custody/core/gcmsiv"
 )
 
 func TestGenerateIsNeverZero(t *testing.T) {

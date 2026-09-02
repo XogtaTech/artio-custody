@@ -3,7 +3,7 @@ package batch
 import (
 	"slices"
 
-	"pci.internal/tokenization/core/index"
+	"github.com/xogtatech/snook-custody/core/index"
 )
 
 // sortSlotsByKey orders a partition's slots by their pan_hmac.

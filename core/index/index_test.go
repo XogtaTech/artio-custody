@@ -8,7 +8,7 @@ import (
 	"math"
 	"testing"
 
-	"pci.internal/tokenization/core/keys"
+	"github.com/xogtatech/snook-custody/core/keys"
 )
 
 func testHasher(t *testing.T, seed byte, version int) *Hasher {

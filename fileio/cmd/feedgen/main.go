@@ -17,7 +17,7 @@ import (
 	"github.com/hamba/avro/v2/ocf"
 	"github.com/parquet-go/parquet-go"
 
-	"pci.internal/tokenization/fileio"
+	"github.com/xogtatech/snook-custody/fileio"
 )
 
 type row struct {

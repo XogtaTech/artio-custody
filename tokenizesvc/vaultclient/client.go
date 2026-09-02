@@ -20,8 +20,8 @@ import (
 	"net/http"
 	"time"
 
-	"pci.internal/tokenization/core/pan"
-	"pci.internal/tokenization/tokenizesvc/batch"
+	"github.com/xogtatech/snook-custody/core/pan"
+	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
 )
 
 // Client stores sealed PANs in the vault service.

@@ -44,7 +44,7 @@ import (
 	"net/http"
 	"time"
 
-	"pci.internal/tokenization/core/reqid"
+	"github.com/xogtatech/snook-custody/core/reqid"
 )
 
 // MaxRequestBytes bounds a request body.

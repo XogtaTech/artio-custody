@@ -33,13 +33,13 @@ import (
 	"sync"
 	"time"
 
-	"pci.internal/tokenization/core/fault"
-	"pci.internal/tokenization/core/gcmsiv"
-	"pci.internal/tokenization/core/keys"
-	"pci.internal/tokenization/core/pan"
-	"pci.internal/tokenization/core/reqid"
-	"pci.internal/tokenization/core/token"
-	"pci.internal/tokenization/vaultsvc/vaultstore"
+	"github.com/xogtatech/snook-custody/core/fault"
+	"github.com/xogtatech/snook-custody/core/gcmsiv"
+	"github.com/xogtatech/snook-custody/core/keys"
+	"github.com/xogtatech/snook-custody/core/pan"
+	"github.com/xogtatech/snook-custody/core/reqid"
+	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/snook-custody/vaultsvc/vaultstore"
 )
 
 // ErrTokensNotFound reports tokens the vault has no record of.

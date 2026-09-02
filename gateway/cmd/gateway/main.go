@@ -26,7 +26,7 @@ import (
 	"syscall"
 	"time"
 
-	"pci.internal/tokenization/gateway"
+	"github.com/xogtatech/snook-custody/gateway"
 )
 
 func main() {

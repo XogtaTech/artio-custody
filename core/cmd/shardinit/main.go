@@ -19,8 +19,8 @@ import (
 	"fmt"
 	"os"
 
-	"pci.internal/tokenization/core/pg"
-	"pci.internal/tokenization/core/shard"
+	"github.com/xogtatech/snook-custody/core/pg"
+	"github.com/xogtatech/snook-custody/core/shard"
 )
 
 func main() {

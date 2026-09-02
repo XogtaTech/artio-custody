@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/token"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/token"
 )
 
 // Store is the complete lookup structure: the shards plus the delta.

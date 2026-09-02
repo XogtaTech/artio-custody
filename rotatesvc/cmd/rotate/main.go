@@ -39,9 +39,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"pci.internal/tokenization/core/hygiene"
-	"pci.internal/tokenization/core/keys"
-	"pci.internal/tokenization/rotatesvc"
+	"github.com/xogtatech/snook-custody/core/hygiene"
+	"github.com/xogtatech/snook-custody/core/keys"
+	"github.com/xogtatech/snook-custody/rotatesvc"
 )
 
 func main() {

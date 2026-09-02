@@ -1,8 +1,8 @@
 go 1.26
 
 use (
-	./fileio
 	./core
+	./fileio
 	./gateway
 	./hmacsvc
 	./rotatesvc

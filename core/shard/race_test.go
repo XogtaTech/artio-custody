@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/token"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/token"
 )
 
 // Interleavings, not states. The tests elsewhere in this package check that

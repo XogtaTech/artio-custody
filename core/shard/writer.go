@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/token"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/token"
 )
 
 // Writer builds one shard file.

@@ -33,13 +33,13 @@ import (
 	"sync"
 	"time"
 
-	"pci.internal/tokenization/core/fault"
-	"pci.internal/tokenization/core/hmacwire"
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/pan"
-	"pci.internal/tokenization/core/shard"
-	"pci.internal/tokenization/core/token"
-	"pci.internal/tokenization/tokenizesvc/pgstore"
+	"github.com/xogtatech/snook-custody/core/fault"
+	"github.com/xogtatech/snook-custody/core/hmacwire"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/pan"
+	"github.com/xogtatech/snook-custody/core/shard"
+	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/snook-custody/tokenizesvc/pgstore"
 )
 
 // HMACClient computes pan_hmac. Satisfied by hmacwire.Client.

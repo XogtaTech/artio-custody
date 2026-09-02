@@ -35,12 +35,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"pci.internal/tokenization/core/hmacwire"
-	"pci.internal/tokenization/core/shard"
-	"pci.internal/tokenization/tokenizesvc/api"
-	"pci.internal/tokenization/tokenizesvc/batch"
-	"pci.internal/tokenization/tokenizesvc/pgstore"
-	"pci.internal/tokenization/tokenizesvc/vaultclient"
+	"github.com/xogtatech/snook-custody/core/hmacwire"
+	"github.com/xogtatech/snook-custody/core/shard"
+	"github.com/xogtatech/snook-custody/tokenizesvc/api"
+	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
+	"github.com/xogtatech/snook-custody/tokenizesvc/pgstore"
+	"github.com/xogtatech/snook-custody/tokenizesvc/vaultclient"
 )
 
 func main() {

@@ -33,12 +33,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/pg"
-	"pci.internal/tokenization/core/shard"
-	"pci.internal/tokenization/core/token"
-	"pci.internal/tokenization/tokenizesvc/batch"
-	"pci.internal/tokenization/tokenizesvc/pgstore"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/pg"
+	"github.com/xogtatech/snook-custody/core/shard"
+	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
+	"github.com/xogtatech/snook-custody/tokenizesvc/pgstore"
 )
 
 func drDSNs(t *testing.T) (primary, standby string) {

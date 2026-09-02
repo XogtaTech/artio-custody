@@ -37,8 +37,8 @@ import (
 	"sync"
 	"time"
 
-	"pci.internal/tokenization/core/token"
-	"pci.internal/tokenization/tokenizesvc/batch"
+	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
 )
 
 // ErrShuttingDown is returned to callers waiting when the batcher stops.

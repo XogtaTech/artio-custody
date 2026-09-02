@@ -31,7 +31,7 @@ import (
 	"syscall"
 	"time"
 
-	"pci.internal/tokenization/fileio"
+	"github.com/xogtatech/snook-custody/fileio"
 )
 
 func main() {

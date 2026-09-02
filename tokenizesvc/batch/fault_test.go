@@ -30,9 +30,9 @@ import (
 	"errors"
 	"testing"
 
-	"pci.internal/tokenization/core/fault"
-	"pci.internal/tokenization/core/index"
-	"pci.internal/tokenization/core/token"
+	"github.com/xogtatech/snook-custody/core/fault"
+	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/token"
 )
 
 var errInjected = errors.New("injected failure")

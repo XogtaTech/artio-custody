@@ -1,7 +1,7 @@
-module pci.internal/tokenization/gateway
+module github.com/xogtatech/snook-custody/gateway
 
 go 1.26
 
-require pci.internal/tokenization/core v0.0.0
+require github.com/xogtatech/snook-custody/core v0.0.0
 
-replace pci.internal/tokenization/core => ../core
+replace github.com/xogtatech/snook-custody/core => ../core

@@ -23,14 +23,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"pci.internal/tokenization/core/envelope"
-	"pci.internal/tokenization/core/keys"
-	"pci.internal/tokenization/core/pan"
-	"pci.internal/tokenization/core/pg"
-	"pci.internal/tokenization/core/reqid"
-	"pci.internal/tokenization/core/token"
-	"pci.internal/tokenization/vaultsvc"
-	"pci.internal/tokenization/vaultsvc/vaultstore"
+	"github.com/xogtatech/snook-custody/core/envelope"
+	"github.com/xogtatech/snook-custody/core/keys"
+	"github.com/xogtatech/snook-custody/core/pan"
+	"github.com/xogtatech/snook-custody/core/pg"
+	"github.com/xogtatech/snook-custody/core/reqid"
+	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/snook-custody/vaultsvc"
+	"github.com/xogtatech/snook-custody/vaultsvc/vaultstore"
 )
 
 func newPool(t *testing.T) *pgxpool.Pool {

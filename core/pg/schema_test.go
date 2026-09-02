@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"pci.internal/tokenization/core/index"
+	"github.com/xogtatech/snook-custody/core/index"
 )
 
 // The one property that cannot be checked by reading the SQL: the emitted

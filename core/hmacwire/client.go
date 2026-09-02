@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"time"
 
-	"pci.internal/tokenization/core/index"
+	"github.com/xogtatech/snook-custody/core/index"
 )
 
 // Client speaks to the HMAC service over a unix socket.
