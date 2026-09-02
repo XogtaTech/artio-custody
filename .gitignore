@@ -28,3 +28,7 @@ testdata/live/
 # stray go build artifacts (binaries share their dir name)
 /core/envtool
 /fileio/feedgen
+/tokenize
+
+# Agent session state and worktrees
+.claude/
