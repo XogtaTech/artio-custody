@@ -68,4 +68,6 @@ for _ in $(seq 1 30); do
   curl -sf "http://127.0.0.1:${GATEWAY_PORT}/health" >/dev/null 2>&1 && break
   sleep 2
 done
-docker ps --format '   {{.Names}}\t{{.Status}}' | grep '^   tok-' | sort
+# docker trims leading whitespace from --format output; indent here, and a
+# quiet estate is not a failure under pipefail.
+docker ps --format '{{.Names}}\t{{.Status}}' | { grep '^tok-' || true; } | sort | sed 's/^/   /'
