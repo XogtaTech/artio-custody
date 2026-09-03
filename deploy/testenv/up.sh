@@ -17,6 +17,7 @@
 #
 #   ./deploy/testenv/up.sh        bring it up
 #   ./deploy/testenv/verify.sh    run the checks
+#   ./deploy/testenv/reseed.sh    after a stop/start: put Vault's keys, policies and roles back
 #   ./deploy/testenv/down.sh      tear it down
 #
 # WHAT THIS DOES NOT MODEL
@@ -68,9 +69,14 @@ ok "unsealed and serving (dev mode — see the header)"
 # Key material generated here, so a leaked copy of this script is not a leaked
 # key. One version of each: a KV version IS a key generation, so k2 does not
 # exist until a rotation creates it — which is what rotate.sh does.
-v vault kv put secret/tokenization/k_index key="$(openssl rand -hex 32)" >/dev/null
-v vault kv put secret/tokenization/dek     key="$(openssl rand -hex 32)" >/dev/null
-ok "k_index v1 and dek v1 written to KV v2"
+# Kept in the state directory (mode 600) as well, so reseed.sh can put the
+# same keys back after the dev-mode Vault — in-memory by design — restarts;
+# without them a restart would orphan every token and DEK issued before it.
+K_INDEX_KEY="$(openssl rand -hex 32)"; DEK_KEY="$(openssl rand -hex 32)"
+printf 'K_INDEX_KEY=%s\nDEK_KEY=%s\n' "$K_INDEX_KEY" "$DEK_KEY" > "$STATE/keys.env"; chmod 600 "$STATE/keys.env"
+v vault kv put secret/tokenization/k_index key="$K_INDEX_KEY" >/dev/null
+v vault kv put secret/tokenization/dek     key="$DEK_KEY" >/dev/null
+ok "k_index v1 and dek v1 written to KV v2 (and to $STATE/keys.env for reseed.sh)"
 
 # The capability split as Vault policy. This is what the code cannot do for
 # itself: section 4 requires that the two services be unable to hold each
