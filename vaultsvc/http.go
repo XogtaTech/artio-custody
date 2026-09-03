@@ -11,8 +11,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/xogtatech/snook-custody/core/obs"
+	"github.com/xogtatech/snook-custody/core/obs/health"
 	"github.com/xogtatech/snook-custody/core/pan"
-	"github.com/xogtatech/snook-custody/core/reqid"
 	"github.com/xogtatech/snook-custody/core/token"
 )
 
@@ -42,6 +43,14 @@ type Handler struct {
 	vault *Vault
 	auth  Authorizer
 	log   *slog.Logger
+	obs   obs.Options
+}
+
+// Observe sets the metrics and tracer the routes record against. Without
+// it the routes still carry a request id, which the audit needs.
+func (h *Handler) Observe(o obs.Options) {
+	o.RequestID = true
+	h.obs = o
 }
 
 // NewHandler builds the HTTP handler.
@@ -52,7 +61,7 @@ func NewHandler(v *Vault, auth Authorizer, log *slog.Logger) (*Handler, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Handler{vault: v, auth: auth, log: log}, nil
+	return &Handler{vault: v, auth: auth, log: log, obs: obs.Options{RequestID: true}}, nil
 }
 
 // Routes returns the mux.
@@ -67,11 +76,15 @@ func (h *Handler) Routes() *http.ServeMux {
 	// The parser never sees a PAN.
 	mux.HandleFunc("POST /v1/export", h.handleExport)
 	mux.HandleFunc("GET /health", h.handleHealth)
+	// Liveness on the API listener, so the gateway's readiness can ask
+	// whether this process is up without holding a credential for it.
+	// It says nothing the health endpoint does not already say.
+	mux.Handle("GET /live", health.Live())
 
 	// The gateway stamps every call it forwards; this picks the id up so the
-	// two audit trails join.
+	// two audit trails join, and continues the gateway's trace.
 	wrapped := http.NewServeMux()
-	wrapped.Handle("/", reqid.Middleware(mux))
+	wrapped.Handle("/", obs.Middleware(mux, h.obs))
 	return wrapped
 }
 

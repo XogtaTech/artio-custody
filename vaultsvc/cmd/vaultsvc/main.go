@@ -35,6 +35,7 @@ import (
 
 	"github.com/xogtatech/snook-custody/core/hygiene"
 	"github.com/xogtatech/snook-custody/core/keys"
+	"github.com/xogtatech/snook-custody/core/obs"
 	"github.com/xogtatech/snook-custody/vaultsvc"
 	"github.com/xogtatech/snook-custody/vaultsvc/vaultstore"
 )
@@ -82,12 +83,23 @@ func run() error {
 			"CA bundle pinning Vault's certificate")
 		vaultInsecure = flag.Bool("vault-insecure", os.Getenv("VAULT_SKIP_VERIFY") != "",
 			"skip Vault TLS verification — development only")
-		logLevel = flag.String("log-level", "info", "debug, info, warn or error")
+		logLevel  = flag.String("log-level", "", "debug, info, warn or error (default info, or LOG_LEVEL)")
+		logFormat = flag.String("log-format", "", "json or text (default json, or LOG_FORMAT)")
+		adminAddr = flag.String("admin-addr", "",
+			"listener for /metrics, /live and /ready; empty disables it (or ADMIN_ADDR)")
 	)
 	flag.Parse()
 
-	log := newLogger(*logLevel)
+	rt := obs.NewRuntime(obs.RuntimeConfig{
+		Service: "vaultsvc", LogLevel: *logLevel, LogFormat: *logFormat, AdminAddr: *adminAddr,
+	})
+	log := rt.Log
 	slog.SetDefault(log)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rt.Shutdown(ctx)
+	}()
 
 	// 1. Hygiene first.
 	report, err := hygiene.MustApply(*devUnprotected)
@@ -192,7 +204,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	vault, err := vaultsvc.New(store, keyset, vaultsvc.NewSlogAuditor(log), log)
+	vault, err := vaultsvc.New(store, keyset,
+		vaultsvc.NewMetricsAuditor(vaultsvc.NewSlogAuditor(log), rt.Metrics), log)
 	if err != nil {
 		return err
 	}
@@ -204,6 +217,21 @@ func run() error {
 	handler, err := vaultsvc.NewHandler(vault, auth, log)
 	if err != nil {
 		return err
+	}
+	handler.Observe(rt.Options())
+
+	// Readiness: the database must answer, and a DEK must be loaded. The
+	// report names components, not versions — which DEK generations are
+	// held is still not something to say on an unauthenticated path.
+	rt.Ready.Add("database", func(ctx context.Context) error { return pool.Ping(ctx) })
+	rt.Ready.Add("dek", func(context.Context) error {
+		if len(keyset.Versions()) == 0 {
+			return errors.New("no DEK loaded")
+		}
+		return nil
+	})
+	if err := rt.ServeAdmin(); err != nil {
+		return fmt.Errorf("admin listener: %w", err)
 	}
 
 	// 3. Serve.
@@ -278,21 +306,6 @@ func parseVersions(s string) []int {
 		}
 	}
 	return out
-}
-
-func newLogger(level string) *slog.Logger {
-	var l slog.Level
-	switch level {
-	case "debug":
-		l = slog.LevelDebug
-	case "warn":
-		l = slog.LevelWarn
-	case "error":
-		l = slog.LevelError
-	default:
-		l = slog.LevelInfo
-	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
 }
 
 // envOr returns the environment value or a default.

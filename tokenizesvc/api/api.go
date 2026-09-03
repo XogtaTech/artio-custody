@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/snook-custody/core/obs"
+	"github.com/xogtatech/snook-custody/core/obs/health"
+	"github.com/xogtatech/snook-custody/core/obs/metrics"
 	"github.com/xogtatech/snook-custody/core/pan"
 	"github.com/xogtatech/snook-custody/core/shard"
 	"github.com/xogtatech/snook-custody/core/token"
@@ -34,6 +37,14 @@ type Config struct {
 	MaxMicroBatch int
 
 	Logger *slog.Logger
+
+	// Metrics receives the service's counters; nil means metrics.Default.
+	Metrics *metrics.Registry
+
+	// Observe carries the tracer and HTTP metrics the routes record
+	// against. A request id is always attached whatever this says: the
+	// gateway stamps one and the audit needs it.
+	Observe obs.Options
 }
 
 // HMACClient computes pan_hmac. Satisfied by hmacwire.Client.
@@ -53,6 +64,8 @@ type Server struct {
 	tokenizer *batch.Tokenizer
 	batcher   *microBatcher
 	log       *slog.Logger
+	obs       obs.Options
+	pans      *metrics.CounterVec
 }
 
 // NewServer builds the API.
@@ -63,13 +76,23 @@ func NewServer(cfg Config, hmac HMACClient, tokenizer *batch.Tokenizer, shards *
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	if cfg.Metrics == nil {
+		cfg.Metrics = metrics.Default
+	}
+	cfg.Observe.RequestID = true
+	batcher := newMicroBatcher(tokenizer, cfg.MicroBatchWindow, cfg.MaxMicroBatch)
+	batcher.gauge = cfg.Metrics.NewGauge("tokenize_microbatch_pending",
+		"PANs waiting in the micro-batcher for the window to close.").With()
 	return &Server{
 		hmac:      hmac,
 		shards:    shards,
 		store:     store,
 		tokenizer: tokenizer,
-		batcher:   newMicroBatcher(tokenizer, cfg.MicroBatchWindow, cfg.MaxMicroBatch),
+		batcher:   batcher,
 		log:       cfg.Logger,
+		obs:       cfg.Observe,
+		pans: cfg.Metrics.NewCounter("tokenize_pans_total",
+			"PANs accepted by the tokenize service, by route.", "route"),
 	}, nil
 }
 
@@ -85,7 +108,15 @@ func (s *Server) Routes() *http.ServeMux {
 	// never exposed at the gateway.
 	mux.HandleFunc("POST /v1/batch/tokenize", s.handleBatchTokenize)
 	mux.HandleFunc("GET /health", s.handleHealth)
-	return mux
+	// Liveness on the API listener, for the gateway's readiness probe.
+	mux.Handle("GET /live", health.Live())
+
+	// The gateway stamps a request id on every call it forwards. This
+	// service dropped it until now, which left the gateway's audit line
+	// with nothing on this side to join to.
+	wrapped := http.NewServeMux()
+	wrapped.Handle("/", obs.Middleware(mux, s.obs))
+	return wrapped
 }
 
 // Close drains the micro-batcher.
@@ -122,6 +153,7 @@ func (s *Server) handleLookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer zeroAll(pans)
+	s.pans.With("lookup").Add(float64(len(pans)))
 
 	keys := make([]index.Key, len(pans))
 	if err := s.hmac.SumBatch(keys, pans); err != nil {
@@ -167,6 +199,7 @@ func (s *Server) handleTokenize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer zeroAll(pans)
+	s.pans.With("tokenize").Add(float64(len(pans)))
 
 	tokens := make([]string, len(pans))
 	for i, p := range pans {
@@ -219,6 +252,7 @@ func (s *Server) handleBatchTokenize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer zeroAll(pans)
+	s.pans.With("batch").Add(float64(len(pans)))
 
 	res, err := s.tokenizer.Tokenize(r.Context(), req.BatchID, pans)
 	if err != nil {

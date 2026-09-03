@@ -404,3 +404,29 @@ Two details that only show up in production and are handled here:
 - **The rename lock.** `ACCESS EXCLUSIVE` queues ahead of new readers, so one
   long-running query stacks everything behind it. The swap retries with a short
   `lock_timeout` rather than waiting, and aborts after five minutes.
+
+## Observability
+
+Every HTTP service — gateway, vaultsvc, tokenize — logs JSON to stderr with
+a `request_id` on every line (and `trace_id` when tracing is on), records
+request metrics by route, starts a span per request and carries the trace
+to its upstreams alongside the request id the audit already carries.
+`-admin-addr` (or `ADMIN_ADDR`) opens a second listener serving `/metrics`
+for Prometheus and `/live` and `/ready` for an orchestrator; `/ready`
+names the component that is not ready (`database`, `dek`, `vault`,
+`tokenize`), and the gateway's says only that an upstream is unavailable,
+not why. The API listeners gain `/live` so the gateway can probe them
+without a credential.
+
+Beyond the request metrics, the services count what section 7 sizes
+everything by: `gateway_rows_total`, `tokenize_pans_total`,
+`vault_access_total` by capability and outcome, `vault_rows_total`, and
+`tokenize_microbatch_pending`. hmacsvc is left as it was — text logs, no
+listener — on purpose: section 11 wants that process shipping nothing to
+a collector that might also receive a crash report.
+
+Tracing is off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set; `LOG_FORMAT=text`
+restores plain logs. `core/obs` is a copy of `snook/snook-obs`, kept
+dependency-free; the stack it reports into is `snook/deploy/observability`.
+`deploy/testenv/up.sh` starts every service with an admin listener and
+publishes the gateway's on 19464.

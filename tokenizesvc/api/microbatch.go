@@ -37,6 +37,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xogtatech/snook-custody/core/obs/metrics"
 	"github.com/xogtatech/snook-custody/core/token"
 	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
 )
@@ -54,6 +55,9 @@ type microBatcher struct {
 	pending []*pendingRequest
 	timer   *time.Timer
 	closed  bool
+
+	// gauge is the queue-depth metric; the zero value records nowhere.
+	gauge metrics.Gauge
 
 	// batchID is a monotonic counter for audit. Real batch identity comes from
 	// the file path; API assignments still need something to attribute a row
@@ -99,6 +103,7 @@ func (m *microBatcher) submit(ctx context.Context, pan []byte) (token.Token, err
 		return token.Zero, ErrShuttingDown
 	}
 	m.pending = append(m.pending, req)
+	m.gauge.Set(float64(len(m.pending)))
 	full := len(m.pending) >= m.maxBatch
 
 	switch {
@@ -140,6 +145,7 @@ func (m *microBatcher) fire() {
 func (m *microBatcher) takeLocked() []*pendingRequest {
 	ready := m.pending
 	m.pending = nil
+	m.gauge.Set(0)
 	if m.timer != nil {
 		m.timer.Stop()
 		m.timer = nil

@@ -38,6 +38,7 @@ ROOT_TOKEN="${ROOT_TOKEN:-root-token-for-testing-only}"
 PG_PASS="${PG_PASS:-dev}"
 GATEWAY_PORT="${GATEWAY_PORT:-18500}"
 VAULT_PORT="${VAULT_PORT:-18200}"
+ADMIN_PORT="${ADMIN_PORT:-19464}"
 PARTITIONS="${PARTITIONS:-8}"
 STATE=".testenv"
 
@@ -266,7 +267,7 @@ docker create --name tok-vaultsvc --network tok-app \
   --cap-add IPC_LOCK --ulimit memlock=-1 \
   -v tok-conf:/etc/tok:ro \
   tok/vaultsvc \
-  -addr 0.0.0.0:8443 \
+  -addr 0.0.0.0:8443 -admin-addr 0.0.0.0:9464 \
   -dsn "postgres://postgres:$PG_PASS@tok-pg:5432/tokenization" \
   -vault-addr http://tok-vault:8200 \
   -vault-role-id "$VAULT_RID" -vault-secret-id "$VAULT_SID" \
@@ -287,7 +288,7 @@ docker create --name tok-tokenize --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
   tok/tokenize \
-  -addr 0.0.0.0:8081 \
+  -addr 0.0.0.0:8081 -admin-addr 0.0.0.0:9464 \
   -dsn "postgres://postgres:$PG_PASS@tok-pg:5432/tokenization" \
   -hmac-socket /run/tok/hmac.sock \
   -shard-dir /var/lib/tokenization/shards \
@@ -298,9 +299,9 @@ docker start tok-tokenize >/dev/null
 ok "tok-tokenize   [app data]"
 
 docker create --name tok-gateway --network tok-edge \
-  -v tok-conf:/etc/tok:ro -p "${GATEWAY_PORT}:8080" \
+  -v tok-conf:/etc/tok:ro -p "${GATEWAY_PORT}:8080" -p "${ADMIN_PORT}:9464" \
   tok/gateway \
-  -addr 0.0.0.0:8080 \
+  -addr 0.0.0.0:8080 -admin-addr 0.0.0.0:9464 \
   -tokenize-upstream http://tok-tokenize:8081 \
   -vault-upstream http://tok-vaultsvc:8443 \
   -principals /etc/tok/gw-principals.json \
@@ -317,5 +318,6 @@ docker ps --filter 'name=tok-' --format '   {{.Names}}\t{{.Status}}' | sort
 echo
 echo "Vault    http://127.0.0.1:${VAULT_PORT}   root token in ${STATE}/approle.env"
 echo "Gateway  http://127.0.0.1:${GATEWAY_PORT}"
+echo "Admin    http://127.0.0.1:${ADMIN_PORT}/metrics  /live  /ready   (gateway; the others are on :9464 inside tok-app)"
 echo
 echo "Next: ./deploy/testenv/verify.sh"

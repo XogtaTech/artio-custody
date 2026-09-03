@@ -44,6 +44,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/xogtatech/snook-custody/core/obs"
+	"github.com/xogtatech/snook-custody/core/obs/metrics"
+	"github.com/xogtatech/snook-custody/core/obs/trace"
 	"github.com/xogtatech/snook-custody/core/reqid"
 )
 
@@ -73,6 +76,13 @@ type Config struct {
 	UpstreamTimeout time.Duration
 
 	Logger *slog.Logger
+
+	// Metrics receives the gateway's counters; nil means metrics.Default.
+	Metrics *metrics.Registry
+
+	// Tracer starts a span per request and carries the trace to each
+	// upstream. Nil is a no-op tracer that still propagates ids.
+	Tracer *trace.Provider
 }
 
 func (c *Config) setDefaults() error {
@@ -85,6 +95,9 @@ func (c *Config) setDefaults() error {
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
+	if c.Metrics == nil {
+		c.Metrics = metrics.Default
+	}
 	return nil
 }
 
@@ -96,6 +109,7 @@ type Gateway struct {
 	http  *http.Client
 	log   *slog.Logger
 	audit Auditor
+	m     *gatewayMetrics
 }
 
 // AuditEvent is one request. It never carries a PAN.
@@ -160,12 +174,19 @@ func New(cfg Config, auth Authenticator, audit Auditor) (*Gateway, error) {
 		audit = NewSlogAuditor(cfg.Logger)
 	}
 	return &Gateway{
-		cfg:   cfg,
-		auth:  auth,
-		rate:  newRateLimiter(),
-		http:  &http.Client{Timeout: cfg.UpstreamTimeout},
+		cfg:  cfg,
+		auth: auth,
+		rate: newRateLimiter(),
+		http: &http.Client{
+			Timeout: cfg.UpstreamTimeout,
+			// Every upstream call is a client span in the caller's trace
+			// and carries traceparent, so one trace spans gateway and
+			// backend the way the request id already joins their audits.
+			Transport: trace.Transport(cfg.Tracer, nil),
+		},
 		log:   cfg.Logger,
 		audit: audit,
+		m:     newGatewayMetrics(cfg.Metrics),
 	}, nil
 }
 
@@ -188,10 +209,15 @@ func (g *Gateway) Routes() *http.ServeMux {
 	mux.HandleFunc("GET /health", g.handleHealth)
 
 	// Every route gets a request id, attached to the context and echoed to the
-	// caller. Wrapping the whole mux rather than each handler means a route
-	// added later cannot forget it.
+	// caller, plus a server span and the request metrics. Wrapping the whole
+	// mux rather than each handler means a route added later cannot forget
+	// any of them.
 	wrapped := http.NewServeMux()
-	wrapped.Handle("/", reqid.Middleware(mux))
+	wrapped.Handle("/", obs.Middleware(mux, obs.Options{
+		Metrics:   metrics.NewHTTP(g.cfg.Metrics),
+		Tracer:    g.cfg.Tracer,
+		RequestID: true,
+	}))
 	return wrapped
 }
 
@@ -425,12 +451,14 @@ func (g *Gateway) denied(w http.ResponseWriter, r *http.Request, start time.Time
 }
 
 func (g *Gateway) finish(r *http.Request, start time.Time, p Principal, cap Capability, status, rows int, errStr string) {
-	g.audit.Record(r.Context(), AuditEvent{
+	ev := AuditEvent{
 		Time: start, Principal: p.Name, Capability: cap, Path: r.URL.Path,
 		Rows: rows, Status: status, Duration: time.Since(start),
 		Remote: r.RemoteAddr, Err: errStr,
 		RequestID: reqid.FromContext(r.Context()),
-	})
+	}
+	g.audit.Record(r.Context(), ev)
+	g.m.record(ev)
 }
 
 func (g *Gateway) fail(w http.ResponseWriter, status int, msg string) {

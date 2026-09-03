@@ -36,6 +36,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xogtatech/snook-custody/core/hmacwire"
+	"github.com/xogtatech/snook-custody/core/obs"
 	"github.com/xogtatech/snook-custody/core/shard"
 	"github.com/xogtatech/snook-custody/tokenizesvc/api"
 	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
@@ -86,12 +87,23 @@ func run() error {
 			"assign tokens without a confirmed synchronous standby — "+
 				"development and initial load only, never steady state")
 
-		logLevel = flag.String("log-level", "info", "debug, info, warn or error")
+		logLevel  = flag.String("log-level", "", "debug, info, warn or error (default info, or LOG_LEVEL)")
+		logFormat = flag.String("log-format", "", "json or text (default json, or LOG_FORMAT)")
+		adminAddr = flag.String("admin-addr", "",
+			"listener for /metrics, /live and /ready; empty disables it (or ADMIN_ADDR)")
 	)
 	flag.Parse()
 
-	log := newLogger(*logLevel)
+	rt := obs.NewRuntime(obs.RuntimeConfig{
+		Service: "tokenize", LogLevel: *logLevel, LogFormat: *logFormat, AdminAddr: *adminAddr,
+	})
+	log := rt.Log
 	slog.SetDefault(log)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rt.Shutdown(ctx)
+	}()
 
 	if *dsn == "" {
 		return errors.New("no database configured: set TOKENIZE_DSN or pass -dsn")
@@ -189,11 +201,36 @@ func run() error {
 		MicroBatchWindow: *microBatchWindow,
 		MaxMicroBatch:    *maxMicroBatch,
 		Logger:           log,
+		Metrics:          rt.Metrics,
+		Observe:          rt.Options(),
 	}, hmacClient, tokenizer, shards, store)
 	if err != nil {
 		return err
 	}
 	defer apiServer.Close()
+
+	// Readiness: the database and the vault upstream. The HMAC service has
+	// no probe on its socket protocol; a failed hash surfaces on the first
+	// request, and the error metric shows it.
+	rt.Ready.Add("database", func(ctx context.Context) error { return pool.Ping(ctx) })
+	rt.Ready.Add("vault", func(ctx context.Context) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, *vaultEndpoint+"/live", nil)
+		if err != nil {
+			return err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("vault answered %d", resp.StatusCode)
+		}
+		return nil
+	})
+	if err := rt.ServeAdmin(); err != nil {
+		return fmt.Errorf("admin listener: %w", err)
+	}
 
 	// 3. Serve.
 	srv := &http.Server{
@@ -237,19 +274,4 @@ func run() error {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer shutdownCancel()
 	return srv.Shutdown(shutdownCtx)
-}
-
-func newLogger(level string) *slog.Logger {
-	var l slog.Level
-	switch level {
-	case "debug":
-		l = slog.LevelDebug
-	case "warn":
-		l = slog.LevelWarn
-	case "error":
-		l = slog.LevelError
-	default:
-		l = slog.LevelInfo
-	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
 }

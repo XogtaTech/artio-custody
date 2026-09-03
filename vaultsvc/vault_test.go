@@ -1329,3 +1329,21 @@ func TestExportCarriesRequestID(t *testing.T) {
 		t.Errorf("manifest Requester = %q", m.Requester)
 	}
 }
+
+// The gateway's readiness asks /live without a credential; it must answer
+// and it must say nothing more than that the process is up.
+func TestLiveIsUnauthenticatedAndSaysNothingElse(t *testing.T) {
+	srv := newTestServer(t, newVault(t, newPool(t)), map[string]vaultsvc.Principal{})
+	resp, err := http.Get(srv.URL + "/live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != `{"status":"alive"}` {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+	if resp.Header.Get("X-Request-Id") == "" {
+		t.Fatal("no request id on the response; the middleware is not applied to the wrapped mux")
+	}
+}

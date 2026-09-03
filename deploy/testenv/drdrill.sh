@@ -175,7 +175,7 @@ done
 docker logs tok-b-tokenize 2>&1 | grep -q 'delta rebuilt' \
   && ok "site B tokenize rebuilt its delta from the promoted database" \
   || bad "site B tokenize did not start: $(docker logs tok-b-tokenize 2>&1 | tail -1)"
-note "$(docker logs tok-b-tokenize 2>&1 | grep -o 'mappings=[0-9]*' | tail -1) recovered into the delta"
+note "$(docker logs tok-b-tokenize 2>&1 | grep -oE 'mappings[=":]+[0-9]+' | tail -1 | tr -d '":') recovered into the delta"
 
 # ===========================================================================
 say "the assertions that matter: DR serves both directions"

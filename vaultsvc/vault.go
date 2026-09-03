@@ -36,6 +36,7 @@ import (
 	"github.com/xogtatech/snook-custody/core/fault"
 	"github.com/xogtatech/snook-custody/core/gcmsiv"
 	"github.com/xogtatech/snook-custody/core/keys"
+	"github.com/xogtatech/snook-custody/core/obs/metrics"
 	"github.com/xogtatech/snook-custody/core/pan"
 	"github.com/xogtatech/snook-custody/core/reqid"
 	"github.com/xogtatech/snook-custody/core/token"
@@ -124,6 +125,51 @@ func (a slogAuditor) Record(ctx context.Context, ev AuditEvent) {
 		slog.Int("missing", ev.Missing),
 		slog.Duration("duration", ev.Duration),
 		slog.String("error", ev.Err))
+}
+
+// metricsAuditor counts what the audit records, so a dashboard can show
+// vault traffic by capability and outcome without parsing the audit log.
+// It never sees a PAN either: it counts the same event the logger sees.
+type metricsAuditor struct {
+	next    Auditor
+	access  *metrics.CounterVec
+	rows    *metrics.CounterVec
+	latency *metrics.HistogramVec
+}
+
+// NewMetricsAuditor wraps an Auditor with counters on reg.
+func NewMetricsAuditor(next Auditor, reg *metrics.Registry) Auditor {
+	if reg == nil {
+		reg = metrics.Default
+	}
+	return metricsAuditor{
+		next: next,
+		access: reg.NewCounter("vault_access_total",
+			"Vault accesses by capability and outcome (ok, partial, error).", "capability", "outcome"),
+		rows: reg.NewCounter("vault_rows_total",
+			"Tokens requested, returned and missing, by capability.", "capability", "kind"),
+		latency: reg.NewHistogram("vault_access_seconds",
+			"Vault access latency by capability.", nil, "capability"),
+	}
+}
+
+func (a metricsAuditor) Record(ctx context.Context, ev AuditEvent) {
+	outcome := "ok"
+	switch {
+	case ev.Err != "":
+		outcome = "error"
+	case ev.Missing > 0:
+		outcome = "partial"
+	}
+	c := string(ev.Capability)
+	a.access.With(c, outcome).Inc()
+	a.rows.With(c, "requested").Add(float64(ev.Requested))
+	a.rows.With(c, "returned").Add(float64(ev.Returned))
+	a.rows.With(c, "missing").Add(float64(ev.Missing))
+	a.latency.With(c).Observe(ev.Duration.Seconds())
+	if a.next != nil {
+		a.next.Record(ctx, ev)
+	}
 }
 
 // Keyset holds the DEK versions this service can use.

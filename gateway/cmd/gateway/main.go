@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xogtatech/snook-custody/core/obs"
 	"github.com/xogtatech/snook-custody/gateway"
 )
 
@@ -61,12 +62,24 @@ func run() error {
 
 		devAllowPlaintext = flag.Bool("dev-allow-plaintext", false,
 			"serve without TLS — development only, never in production")
-		logLevel = flag.String("log-level", "info", "debug, info, warn or error")
+		logLevel  = flag.String("log-level", "", "debug, info, warn or error (default info, or LOG_LEVEL)")
+		logFormat = flag.String("log-format", "", "json or text (default json, or LOG_FORMAT)")
+		adminAddr = flag.String("admin-addr", "",
+			"listener for /metrics, /live and /ready; empty disables it (or ADMIN_ADDR). "+
+				"Bind it to the pod network, never to the interface callers use")
 	)
 	flag.Parse()
 
-	log := newLogger(*logLevel)
+	rt := obs.NewRuntime(obs.RuntimeConfig{
+		Service: "gateway", LogLevel: *logLevel, LogFormat: *logFormat, AdminAddr: *adminAddr,
+	})
+	log := rt.Log
 	slog.SetDefault(log)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rt.Shutdown(ctx)
+	}()
 
 	if *tokenizeFloor <= 0 && !*devAllowPlaintext {
 		// Residual risk 3 is mitigated by this and nothing else on the
@@ -92,9 +105,15 @@ func run() error {
 		TokenizeFloor:      *tokenizeFloor,
 		UpstreamTimeout:    *upstreamTimeout,
 		Logger:             log,
+		Metrics:            rt.Metrics,
+		Tracer:             rt.Tracer,
 	}, auth, gateway.NewSlogAuditor(log))
 	if err != nil {
 		return err
+	}
+	rt.Ready = gw.Readiness()
+	if err := rt.ServeAdmin(); err != nil {
+		return fmt.Errorf("admin listener: %w", err)
 	}
 
 	srv := &http.Server{
@@ -263,19 +282,4 @@ func readJSONFile[T any](path string) (T, error) {
 		return zero, fmt.Errorf("parsing %s: %w", path, err)
 	}
 	return out, nil
-}
-
-func newLogger(level string) *slog.Logger {
-	var l slog.Level
-	switch level {
-	case "debug":
-		l = slog.LevelDebug
-	case "warn":
-		l = slog.LevelWarn
-	case "error":
-		l = slog.LevelError
-	default:
-		l = slog.LevelInfo
-	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: l}))
 }
