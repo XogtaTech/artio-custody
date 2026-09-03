@@ -88,6 +88,8 @@ func run() error {
 		return err
 	}
 	log.Info("memory hygiene", "report", report.String())
+	// A locked heap can only grow, so it is capped and paced here — see hygiene.HeapPolicy.
+	log.Info("heap policy", "report", hygiene.ApplyHeapPolicy(report.Locked()).String())
 	if !report.Supported {
 		log.Warn("running without memory protections — development only, " +
 			"key material is readable from this process")
