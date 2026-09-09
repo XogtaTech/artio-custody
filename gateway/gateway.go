@@ -179,6 +179,11 @@ func New(cfg Config, auth Authenticator, audit Auditor) (*Gateway, error) {
 		rate: newRateLimiter(),
 		http: &http.Client{
 			Timeout: cfg.UpstreamTimeout,
+			// Upstream redirects must not replay PANs or credentials outside
+			// the configured backend, even to another port on the same host.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errors.New("gateway: upstream redirects are not permitted")
+			},
 			// Every upstream call is a client span in the caller's trace
 			// and carries traceparent, so one trace spans gateway and
 			// backend the way the request id already joins their audits.

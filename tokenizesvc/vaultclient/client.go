@@ -65,7 +65,12 @@ func New(cfg Config) (*Client, error) {
 		endpoint:   cfg.Endpoint,
 		credential: cfg.Credential,
 		maxBatch:   cfg.MaxBatch,
-		http:       &http.Client{Timeout: cfg.Timeout},
+		http: &http.Client{
+			Timeout: cfg.Timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return fmt.Errorf("vaultclient: redirects are not permitted")
+			},
+		},
 	}, nil
 }
 

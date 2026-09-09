@@ -233,8 +233,11 @@ func splitCSV(s string) []string {
 }
 
 func buildClient(timeout time.Duration, certFile, keyFile, caFile string) (*http.Client, error) {
+	refuseRedirect := func(*http.Request, []*http.Request) error {
+		return errors.New("fileexport: endpoint redirects are not permitted")
+	}
 	if certFile == "" && keyFile == "" && caFile == "" {
-		return &http.Client{Timeout: timeout}, nil
+		return &http.Client{Timeout: timeout, CheckRedirect: refuseRedirect}, nil
 	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if certFile != "" || keyFile != "" {
@@ -255,5 +258,5 @@ func buildClient(timeout time.Duration, certFile, keyFile, caFile string) (*http
 		}
 		tlsCfg.RootCAs = pool
 	}
-	return &http.Client{Timeout: timeout, Transport: &http.Transport{TLSClientConfig: tlsCfg}}, nil
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{TLSClientConfig: tlsCfg}, CheckRedirect: refuseRedirect}, nil
 }

@@ -2,6 +2,8 @@ module github.com/xogtatech/snook-custody/fileio
 
 go 1.26
 
+toolchain go1.26.8
+
 require (
 	github.com/hamba/avro/v2 v2.31.0
 	github.com/parquet-go/parquet-go v0.30.1

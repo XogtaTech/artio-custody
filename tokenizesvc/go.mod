@@ -2,6 +2,8 @@ module github.com/xogtatech/snook-custody/tokenizesvc
 
 go 1.26
 
+toolchain go1.26.8
+
 require (
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/xogtatech/snook-custody/core v0.0.0
