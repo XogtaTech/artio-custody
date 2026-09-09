@@ -1,0 +1,52 @@
+#!/bin/sh
+# Everything the tokenization platform claims, checked in one command.
+#
+# The claims are the ones a PCI assessor would ask about: that a token cannot
+# be reversed without the vault, that format-preserving encryption preserves
+# the format, that a card number never reaches a log. Ungated until now,
+# across seven modules.
+#
+#   ci/check.sh
+#
+# What it does not cover is printed at the end. That list is the point as much
+# as the checks are: a gate that quietly covers less than the reader assumes is
+# how a guarantee turns back into a habit.
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$root"
+
+# Every module in the repository, found rather than listed, so a module added
+# without being named here is still gated. Vendored trees and leftover
+# worktrees are not ours to check.
+modules=$(find . -name go.mod \
+	-not -path '*/vendor/*' -not -path '*/third_party/*' \
+	-not -path '*/node_modules/*' -not -path '*/.claude/*' \
+	-exec dirname {} \; | sort)
+
+for m in $modules; do
+	echo "== $m"
+	(
+		cd "$m"
+		unformatted=$(gofmt -l . | grep -vE 'vendor/|third_party/' || true)
+		if [ -n "$unformatted" ]; then
+			echo "gofmt would rewrite:" >&2
+			echo "$unformatted" >&2
+			exit 1
+		fi
+		go vet ./...
+		go build ./...
+		go test ./... -race -count=1 -timeout=900s
+	)
+done
+
+cat <<'GAPS'
+
+== passed. what this gate does not cover:
+
+  - Postgres and Vault. The services' stores are exercised against fakes
+    unless the environment names real ones.
+  - The gateway end to end. Each service is tested on its own; the path a
+    card actually takes through all of them is a deployment, not a test.
+  - Anything an assessor would call evidence. Green here is not an audit.
+GAPS
