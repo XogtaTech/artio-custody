@@ -161,10 +161,18 @@ func (a *AEAD) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
 	encKey := encKeyData[:a.keySize]
 	a.deriveKeys(nonce, authKey, encKey)
 
+	// One AES instance of the derived encryption key serves both the tag and
+	// the keystream. The two were built separately, each an expansion of the
+	// same key, which with the heap-allocated POLYVAL made nine allocations a
+	// PAN; the vault's profile under load was mostly the collector.
+	encBlock, err := aes.NewCipher(encKey)
+	if err != nil {
+		panic("gcmsiv: " + err.Error())
+	}
 	polyval := a.computePolyval(authKey, plaintext, additionalData)
-	a.computeTag(polyval[:], nonce, encKey, tag)
+	computeTagWith(encBlock, polyval[:], nonce, tag)
 
-	if err := aesCTR(encKey, tag, plaintext, ct); err != nil {
+	if err := aesCTRWith(encBlock, tag, plaintext, ct); err != nil {
 		// Unreachable: lengths and key size are already established above.
 		panic("gcmsiv: " + err.Error())
 	}
@@ -209,13 +217,17 @@ func (a *AEAD) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, erro
 	a.deriveKeys(nonce, authKey, encKey)
 
 	ret, out := sliceForAppend(dst, len(ct))
-	if err := aesCTR(encKey, tag, ct, out); err != nil {
+	encBlock, err := aes.NewCipher(encKey)
+	if err != nil {
+		panic("gcmsiv: " + err.Error())
+	}
+	if err := aesCTRWith(encBlock, tag, ct, out); err != nil {
 		panic("gcmsiv: " + err.Error())
 	}
 
 	polyval := a.computePolyval(authKey, out, additionalData)
 	var expected [TagSize]byte
-	a.computeTag(polyval[:], nonce, encKey, expected[:])
+	computeTagWith(encBlock, polyval[:], nonce, expected[:])
 
 	clear(authKeyData[:])
 	clear(encKeyData[:])
@@ -267,11 +279,12 @@ func (a *AEAD) computePolyval(authKey, pt, ad []byte) [aesgcmsivPolyvalSize]byte
 	binary.LittleEndian.PutUint64(lengthBlock[:8], uint64(len(ad))*8)
 	binary.LittleEndian.PutUint64(lengthBlock[8:], uint64(len(pt))*8)
 
-	p, err := NewPolyval(authKey)
-	if err != nil {
-		panic("gcmsiv: " + err.Error())
-	}
-
+	// The POLYVAL state lives on the stack: NewPolyval returns it behind an
+	// interface, which puts it on the heap once per call.
+	p := polyval{key: fieldElement{
+		lo: binary.LittleEndian.Uint64(authKey[:8]),
+		hi: binary.LittleEndian.Uint64(authKey[8:]),
+	}}
 	p.Update(ad)
 	p.Update(pt)
 	p.Update(lengthBlock[:])
@@ -281,14 +294,17 @@ func (a *AEAD) computePolyval(authKey, pt, ad []byte) [aesgcmsivPolyvalSize]byte
 // MODIFIED: size checks became caller invariants, so no error return. The
 // computation is unchanged.
 func (a *AEAD) computeTag(polyval, nonce, encKey, out []byte) {
-	subtle.XORBytes(polyval, polyval, nonce)
-	polyval[aesgcmsivPolyvalSize-1] &= 0x7f
-
 	block, err := aes.NewCipher(encKey)
 	if err != nil {
 		panic("gcmsiv: " + err.Error())
 	}
+	computeTagWith(block, polyval, nonce, out)
+}
 
+// computeTagWith is computeTag over an AES instance the caller already holds.
+func computeTagWith(block cipher.Block, polyval, nonce, out []byte) {
+	subtle.XORBytes(polyval, polyval, nonce)
+	polyval[aesgcmsivPolyvalSize-1] &= 0x7f
 	block.Encrypt(out, polyval)
 }
 
@@ -310,6 +326,17 @@ func aesCTR(key, tag, in, out []byte) error {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return fmt.Errorf("gcmsiv: failed to create block cipher, error: %v", err)
+	}
+	return aesCTRWith(block, tag, in, out)
+}
+
+// aesCTRWith is aesCTR over an AES instance the caller already holds.
+func aesCTRWith(block cipher.Block, tag, in, out []byte) error {
+	if len(out) != len(in) {
+		return fmt.Errorf("gcmsiv: output buffer should have the same length as input buffer; got %d, want %d", len(out), len(in))
+	}
+	if len(tag) != TagSize {
+		return fmt.Errorf("gcmsiv: incorrect IV size for stream cipher")
 	}
 
 	var counter [aesgcmsivBlockSize]byte
