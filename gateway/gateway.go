@@ -36,6 +36,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,6 +76,12 @@ type Config struct {
 	// UpstreamTimeout bounds a call to a backend.
 	UpstreamTimeout time.Duration
 
+	// UpstreamTLS verifies the backends and presents the gateway's own
+	// certificate to them. Nil is plaintext, which is the single-host test
+	// environment; when the backends are on another host this is the hop the
+	// card number travels on.
+	UpstreamTLS *tls.Config
+
 	Logger *slog.Logger
 
 	// Metrics receives the gateway's counters; nil means metrics.Default.
@@ -99,6 +106,27 @@ func (c *Config) setDefaults() error {
 		c.Metrics = metrics.Default
 	}
 	return nil
+}
+
+// UpstreamIdleConnsPerHost is how many connections to each backend the gateway
+// keeps for reuse. The default transport allows two, which is a browser's
+// number; this proxy talks to exactly two hosts under all of the estate's
+// load, and at two idle connections it opens a socket per request and exhausts
+// the ephemeral range. See vaultclient.IdleConnsPerHost for the failure that
+// found this.
+const UpstreamIdleConnsPerHost = 512
+
+// upstreamTransport is the transport under the tracing one: the standard
+// transport's timeouts, a pool sized for a proxy rather than a browser, and
+// the estate's TLS when it is configured.
+func upstreamTransport(cfg *tls.Config) http.RoundTripper {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = UpstreamIdleConnsPerHost
+	tr.MaxIdleConns = UpstreamIdleConnsPerHost * 2
+	if cfg != nil {
+		tr.TLSClientConfig = cfg
+	}
+	return tr
 }
 
 // Gateway routes authenticated requests to the two backends.
@@ -187,7 +215,7 @@ func New(cfg Config, auth Authenticator, audit Auditor) (*Gateway, error) {
 			// Every upstream call is a client span in the caller's trace
 			// and carries traceparent, so one trace spans gateway and
 			// backend the way the request id already joins their audits.
-			Transport: trace.Transport(cfg.Tracer, nil),
+			Transport: trace.Transport(cfg.Tracer, upstreamTransport(cfg.UpstreamTLS)),
 		},
 		log:   cfg.Logger,
 		audit: audit,
@@ -208,6 +236,12 @@ func (g *Gateway) Routes() *http.ServeMux {
 	// the mitigation.
 	mux.Handle("POST /v1/tokenize",
 		FixedFloor(g.cfg.TokenizeFloor, g.log, http.HandlerFunc(g.handleTokenize)))
+
+	// Bulk ingestion. Not padded: see CapBatchTokenize. This is the route a
+	// source system uses to load a file, and it reaches the tokenize service's
+	// own bulk endpoint, which runs a whole batch through the engine instead of
+	// feeding it to the interactive micro-batcher one call at a time.
+	mux.Handle("POST /v1/batch/tokenize", http.HandlerFunc(g.handleBatchTokenize))
 
 	mux.Handle("POST /v1/detokenize", http.HandlerFunc(g.handleDetokenize))
 	mux.Handle("POST /v1/attributes", http.HandlerFunc(g.handleAttributes))
@@ -246,6 +280,11 @@ func (g *Gateway) handleLookup(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) handleTokenize(w http.ResponseWriter, r *http.Request) {
 	g.proxyPANs(w, r, CapTokenize, g.cfg.TokenizeUpstream+"/v1/tokenize", g.cfg.TokenizeCredential)
+}
+
+// handleBatchTokenize is the ingestion route: whole batches, no floor.
+func (g *Gateway) handleBatchTokenize(w http.ResponseWriter, r *http.Request) {
+	g.proxyPANs(w, r, CapBatchTokenize, g.cfg.TokenizeUpstream+"/v1/batch/tokenize", g.cfg.TokenizeCredential)
 }
 
 // proxyPANs handles the two PAN-bearing inbound routes.

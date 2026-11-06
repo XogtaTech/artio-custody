@@ -36,6 +36,7 @@ import (
 	"github.com/xogtatech/snook-custody/core/hygiene"
 	"github.com/xogtatech/snook-custody/core/keys"
 	"github.com/xogtatech/snook-custody/core/obs"
+	"github.com/xogtatech/snook-custody/core/tlsconf"
 	"github.com/xogtatech/snook-custody/vaultsvc"
 	"github.com/xogtatech/snook-custody/vaultsvc/vaultstore"
 )
@@ -83,6 +84,16 @@ func run() error {
 			"CA bundle pinning Vault's certificate")
 		vaultInsecure = flag.Bool("vault-insecure", os.Getenv("VAULT_SKIP_VERIFY") != "",
 			"skip Vault TLS verification — development only")
+		certFile = flag.String("tls-cert", "",
+			"server certificate. Required unless -dev-allow-plaintext: this service "+
+				"answers with sealed card numbers and holds the DEK that opens them")
+		tlsKeyFile = flag.String("tls-key", "", "server private key for -tls-cert")
+		clientCA   = flag.String("client-ca", "",
+			"CA that signs client certificates; set, a caller must present one. The "+
+				"principal credential says which service is calling, this says it is "+
+				"a service of this estate")
+		devAllowPlaintext = flag.Bool("dev-allow-plaintext", false,
+			"serve HTTP without TLS, for the single-host test environment only")
 		logLevel  = flag.String("log-level", "", "debug, info, warn or error (default info, or LOG_LEVEL)")
 		logFormat = flag.String("log-format", "", "json or text (default json, or LOG_FORMAT)")
 		adminAddr = flag.String("admin-addr", "",
@@ -237,15 +248,36 @@ func run() error {
 	}
 
 	// 3. Serve.
+	serveTLS := *certFile != "" || *tlsKeyFile != ""
+	if !serveTLS && !*devAllowPlaintext {
+		return fmt.Errorf("refusing to serve sealed card numbers over plaintext: " +
+			"pass -tls-cert and -tls-key, or -dev-allow-plaintext on a single-host test environment")
+	}
 	srv := vaultsvc.Server(*addr, handler)
-	log.Info("vault service listening", "addr", *addr)
+	if serveTLS {
+		cfg, err := tlsconf.Server(*certFile, *tlsKeyFile, *clientCA)
+		if err != nil {
+			return err
+		}
+		srv.TLSConfig = cfg
+	}
+	log.Info("vault service listening", "addr", *addr, "tls", serveTLS, "client_certificates", *clientCA != "")
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 
 	errCh := make(chan error, 1)
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		var err error
+		if serveTLS {
+			// The pair is already loaded into TLSConfig, so the arguments here
+			// are empty: tlsconf.Server fails at startup rather than at the
+			// first connection.
+			err = srv.ListenAndServeTLS("", "")
+		} else {
+			err = srv.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()

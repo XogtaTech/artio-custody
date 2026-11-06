@@ -273,7 +273,7 @@ docker create --name tok-vaultsvc --network tok-app \
   --cap-add IPC_LOCK --ulimit memlock=-1 \
   -v tok-conf:/etc/tok:ro \
   tok/vaultsvc \
-  -addr 0.0.0.0:8443 -admin-addr 0.0.0.0:9464 \
+  -addr 0.0.0.0:8443 -admin-addr 0.0.0.0:9464 -dev-allow-plaintext \
   -dsn "postgres://postgres:$PG_PASS@tok-pg:5432/tokenization" \
   -vault-addr http://tok-vault:8200 \
   -vault-role-id "$VAULT_RID" -vault-secret-id "$VAULT_SID" \
@@ -294,7 +294,7 @@ docker create --name tok-tokenize --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
   tok/tokenize \
-  -addr 0.0.0.0:8081 -admin-addr 0.0.0.0:9464 \
+  -addr 0.0.0.0:8081 -admin-addr 0.0.0.0:9464 -dev-allow-plaintext \
   -dsn "postgres://postgres:$PG_PASS@tok-pg:5432/tokenization" \
   -hmac-socket /run/tok/hmac.sock \
   -shard-dir /var/lib/tokenization/shards \

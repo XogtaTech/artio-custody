@@ -26,6 +26,22 @@ const (
 	// CapTokenize may create. Rate-limited, padded, audited.
 	CapTokenize Capability = "api:tokenize"
 
+	// CapBatchTokenize is bulk ingestion: a source system loading a file or a
+	// table, not an application asking about one card.
+	//
+	// It is separate from CapTokenize because the two differ in every way that
+	// matters to the mitigations. The oracle in residual risk 3 is "is this
+	// card already known to you", asked one card at a time and answered by
+	// latency; the fixed floor on /tokenize is what denies it. A migration
+	// submitting five hundred cards per call and measuring the whole batch
+	// learns nothing per card, so the floor buys no safety there — it only
+	// caps a load that is meant to run at volume, and the micro-batcher behind
+	// /tokenize is built for interactive lookups rather than ingestion.
+	//
+	// So this capability is granted to source systems and to nothing else, and
+	// it is audited and row-limited like the rest.
+	CapBatchTokenize Capability = "api:batch-tokenize"
+
 	// CapDetokenize returns plaintext PANs. Section 13: any application
 	// receiving detokenized data is CDE by definition, and that cascades to
 	// its logs, backups, memory and downstream systems. This should be a very

@@ -23,10 +23,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/xogtatech/snook-custody/core/obs"
+	"github.com/xogtatech/snook-custody/core/tlsconf"
 	"github.com/xogtatech/snook-custody/gateway"
 )
 
@@ -51,6 +53,13 @@ func run() error {
 		vaultUpstream = flag.String("vault-upstream", "http://127.0.0.1:8443",
 			"vault service base URL")
 
+		upstreamCA = flag.String("upstream-ca", "",
+			"CA the gateway verifies its two backends against. Required when an "+
+				"upstream URL is https, which it is whenever the backends are not "+
+				"on this host")
+		upstreamCert = flag.String("upstream-client-cert", "",
+			"certificate the gateway presents to its backends")
+		upstreamKey    = flag.String("upstream-client-key", "", "private key for -upstream-client-cert")
 		principalsFile = flag.String("principals", "", "JSON file mapping credential to principal")
 		upstreamCreds  = flag.String("upstream-credentials", "",
 			"JSON file with the gateway's own credentials for each upstream")
@@ -97,6 +106,11 @@ func run() error {
 		return err
 	}
 
+	upstreamTLS, err := upstreamTLSConfig(*tokenizeUpstream, *vaultUpstream, *upstreamCA, *upstreamCert, *upstreamKey)
+	if err != nil {
+		return err
+	}
+
 	gw, err := gateway.New(gateway.Config{
 		TokenizeUpstream:   *tokenizeUpstream,
 		VaultUpstream:      *vaultUpstream,
@@ -104,6 +118,7 @@ func run() error {
 		VaultCredential:    vaultCred,
 		TokenizeFloor:      *tokenizeFloor,
 		UpstreamTimeout:    *upstreamTimeout,
+		UpstreamTLS:        upstreamTLS,
 		Logger:             log,
 		Metrics:            rt.Metrics,
 		Tracer:             rt.Tracer,
@@ -282,4 +297,26 @@ func readJSONFile[T any](path string) (T, error) {
 		return zero, fmt.Errorf("parsing %s: %w", path, err)
 	}
 	return out, nil
+}
+
+// upstreamTLSConfig is how the gateway reaches its backends, or nil when both
+// are plaintext.
+//
+// Mixing the two is refused. A gateway that speaks TLS to the vault and
+// plaintext to the tokenize service protects the sealed card number and
+// publishes the one that is still a card number.
+func upstreamTLSConfig(tokenize, vault, ca, cert, key string) (*tls.Config, error) {
+	secure := func(u string) bool { return strings.HasPrefix(strings.TrimSpace(u), "https://") }
+	switch {
+	case secure(tokenize) != secure(vault):
+		return nil, fmt.Errorf("upstreams disagree about TLS: tokenize %q, vault %q", tokenize, vault)
+	case !secure(tokenize):
+		if ca != "" || cert != "" || key != "" {
+			return nil, errors.New("upstreams are plaintext, but upstream TLS flags were given")
+		}
+		return nil, nil
+	case ca == "":
+		return nil, errors.New("upstreams are https, so -upstream-ca is required")
+	}
+	return tlsconf.Client(ca, cert, key)
 }
