@@ -830,12 +830,11 @@ func TestCompactPreservesEverything(t *testing.T) {
 	}
 	s.Close()
 
-	// Compact writes to .new names so the live generation keeps serving; the
-	// swap is the caller's to perform.
+	// Compact renames the new generation into place itself; nothing is left
+	// under a .new name.
 	for p := 0; p < partitions; p++ {
-		if err := os.Rename(ShardPath(newDir, p, partitions)+".new",
-			ShardPath(newDir, p, partitions)); err != nil {
-			t.Fatal(err)
+		if _, err := os.Stat(ShardPath(newDir, p, partitions) + ".new"); !os.IsNotExist(err) {
+			t.Errorf("partition %d: .new file left behind (%v)", p, err)
 		}
 	}
 

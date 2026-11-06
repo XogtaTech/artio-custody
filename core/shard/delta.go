@@ -1,6 +1,7 @@
 package shard
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -33,6 +34,16 @@ type Delta struct {
 	// highest is the highest token_id currently in the delta, which becomes
 	// the next watermark after a compaction.
 	highest int64
+
+	// frozen is the generation a compaction in progress is folding into new
+	// shards. Between freeze and commit the delta is two maps: m, which every
+	// Merge goes into, and frozen, which nothing writes. Get consults both, so
+	// lookups stay complete throughout; commit drops frozen once the shards
+	// that now hold it are serving, and entries merged during the compaction
+	// stay in m. frozenHighest is the high-water mark taken at freeze, which
+	// becomes the watermark at commit.
+	frozen        map[index.Key]token.Token
+	frozenHighest int64
 }
 
 // NewDelta returns an empty delta covering token_ids above watermark.
@@ -48,6 +59,9 @@ func NewDelta(watermark int64) *Delta {
 func (d *Delta) Get(k index.Key) (token.Token, bool) {
 	d.mu.RLock()
 	t, ok := d.m[k]
+	if !ok && d.frozen != nil {
+		t, ok = d.frozen[k]
+	}
 	d.mu.RUnlock()
 	return t, ok
 }
@@ -55,7 +69,7 @@ func (d *Delta) Get(k index.Key) (token.Token, bool) {
 // Len reports how many mappings the delta holds.
 func (d *Delta) Len() int {
 	d.mu.RLock()
-	n := len(d.m)
+	n := len(d.m) + len(d.frozen)
 	d.mu.RUnlock()
 	return n
 }
@@ -146,6 +160,15 @@ func (d *Delta) Merge(builders ...*Builder) error {
 				return fmt.Errorf("shard: key %v already maps to token %v, "+
 					"cannot also map to %v", e.key, prev, e.token)
 			}
+			if prev, inFrozen := d.frozen[e.key]; inFrozen {
+				if prev != e.token {
+					return fmt.Errorf("shard: key %v already maps to token %v, "+
+						"cannot also map to %v", e.key, prev, e.token)
+				}
+				// Already being compacted; holding it twice would only make
+				// Len overcount.
+				continue
+			}
 			d.m[e.key] = e.token
 			if e.tokenID > d.highest {
 				d.highest = e.tokenID
@@ -202,23 +225,91 @@ func (d *Delta) Rebuild(src RowSource, watermark int64) error {
 
 	d.mu.Lock()
 	d.m = rebuilt
+	d.frozen = nil
 	d.watermark = watermark
 	d.highest = highest
 	d.mu.Unlock()
 	return nil
 }
 
-// Snapshot returns the delta's contents sorted by key, for compaction.
+// Snapshot returns the delta's contents sorted by key, including any
+// generation a compaction has frozen.
 func (d *Delta) Snapshot() []Entry {
 	d.mu.RLock()
-	out := make([]Entry, 0, len(d.m))
+	out := make([]Entry, 0, len(d.m)+len(d.frozen))
 	for k, t := range d.m {
 		out = append(out, Entry{Key: k, Token: t})
+	}
+	for k, t := range d.frozen {
+		if _, inM := d.m[k]; !inM {
+			out = append(out, Entry{Key: k, Token: t})
+		}
 	}
 	d.mu.RUnlock()
 
 	sortEntries(out)
 	return out
+}
+
+// errCompacting means a second compaction tried to freeze the delta while the
+// first still held a frozen generation.
+var errCompacting = errors.New("shard: a compaction is already in progress")
+
+// freeze starts a compaction. Under one lock acquisition it sets the current
+// contents aside as the frozen generation and records their high-water mark,
+// so the entries and the watermark they justify cannot tear: a Merge either
+// lands wholly before the freeze (and is in the snapshot, under the mark) or
+// wholly after (and stays in the live map, which commit keeps).
+//
+// The swap is O(1) under the lock; sorting the frozen map happens outside it.
+// The frozen map is never written again, so reading it unlocked is safe.
+func (d *Delta) freeze() (entries []Entry, highWater int64, err error) {
+	d.mu.Lock()
+	if d.frozen != nil {
+		d.mu.Unlock()
+		return nil, 0, errCompacting
+	}
+	frozen := d.m
+	d.frozen = frozen
+	d.frozenHighest = d.highest
+	d.m = make(map[index.Key]token.Token)
+	highWater = d.frozenHighest
+	d.mu.Unlock()
+
+	entries = make([]Entry, 0, len(frozen))
+	for k, t := range frozen {
+		entries = append(entries, Entry{Key: k, Token: t})
+	}
+	sortEntries(entries)
+	return entries, highWater, nil
+}
+
+// commitFreeze ends a compaction whose shards are now serving: the frozen
+// generation is dropped, everything merged since the freeze is kept, and the
+// watermark moves to the freeze's high-water mark.
+func (d *Delta) commitFreeze() {
+	d.mu.Lock()
+	if d.frozen != nil {
+		d.frozen = nil
+		if d.frozenHighest > d.watermark {
+			d.watermark = d.frozenHighest
+		}
+	}
+	d.mu.Unlock()
+}
+
+// abortFreeze ends a compaction that failed: the frozen generation is folded
+// back into the live map, so the delta holds exactly what it would have if the
+// compaction had never started.
+func (d *Delta) abortFreeze() {
+	d.mu.Lock()
+	for k, t := range d.frozen {
+		if _, ok := d.m[k]; !ok {
+			d.m[k] = t
+		}
+	}
+	d.frozen = nil
+	d.mu.Unlock()
 }
 
 // Entry is one mapping.

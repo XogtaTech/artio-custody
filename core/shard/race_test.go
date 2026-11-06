@@ -3,7 +3,6 @@ package shard
 import (
 	"crypto/rand"
 	"fmt"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -75,6 +74,10 @@ func TestCompactionRacesAssignment(t *testing.T) {
 					return
 				default:
 				}
+				// The batch path holds the assignment guard from token_id
+				// allocation to merge; without it a compaction could freeze
+				// between the two and record a watermark above an unmerged id.
+				release := store.AssignGuard()
 				b := NewBuilder(16)
 				local := map[index.Key]token.Token{}
 				for i := 0; i < 16; i++ {
@@ -82,13 +85,16 @@ func TestCompactionRacesAssignment(t *testing.T) {
 					rand.Read(k[:])
 					tok, err := token.Generate()
 					if err != nil {
+						release()
 						t.Error(err)
 						return
 					}
 					b.Add(nextID.Add(1), k, tok)
 					local[k] = tok
 				}
-				if err := delta.Merge(b); err != nil {
+				err := delta.Merge(b)
+				release()
+				if err != nil {
 					t.Errorf("Merge: %v", err)
 					return
 				}
@@ -143,12 +149,6 @@ func TestCompactionRacesAssignment(t *testing.T) {
 	// mapping it contains must be one that was genuinely assigned, and the
 	// shard files must be well formed.
 	for _, out := range compactDirs {
-		for p := 0; p < partitions; p++ {
-			if err := os.Rename(ShardPath(out, p, partitions)+".new",
-				ShardPath(out, p, partitions)); err != nil {
-				t.Fatal(err)
-			}
-		}
 		s, err := OpenStore(out, NewDelta(0))
 		if err != nil {
 			t.Fatalf("compacted generation is unreadable: %v", err)

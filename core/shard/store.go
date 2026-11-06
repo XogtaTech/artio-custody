@@ -1,11 +1,14 @@
 package shard
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/xogtatech/snook-custody/core/index"
 	"github.com/xogtatech/snook-custody/core/token"
@@ -22,9 +25,24 @@ import (
 //
 // Safe for concurrent use.
 type Store struct {
-	shards     []*Reader // indexed by partition; nil where no shard exists yet
+	// genMu guards shards. Lookups hold it shared across the delta check and
+	// the shard check, so a compaction's swap — new readers in, frozen delta
+	// generation out — is atomic with respect to every lookup: each one sees
+	// the old generation with its frozen entries or the new one without them,
+	// never the new delta with the old shards.
+	genMu  sync.RWMutex
+	shards []*Reader // indexed by partition; nil where no shard exists yet
+
 	partitions int
 	delta      *Delta
+
+	// assignMu is the assignment guard. Every batch holds it shared from its
+	// first lookup to its delta merge (AssignGuard); a compaction holds it
+	// exclusively for the instant it freezes the delta. See AssignGuard.
+	assignMu sync.RWMutex
+
+	// compactMu serialises compactions.
+	compactMu sync.Mutex
 }
 
 // NewStore assembles a Store from open readers and a delta.
@@ -116,6 +134,8 @@ func (s *Store) Delta() *Delta { return s.delta }
 // store; non-empty after a fresh install, or after a compaction that failed
 // partway.
 func (s *Store) MissingPartitions() []int {
+	s.genMu.RLock()
+	defer s.genMu.RUnlock()
 	var missing []int
 	for i, r := range s.shards {
 		if r == nil {
@@ -132,6 +152,8 @@ func (s *Store) MissingPartitions() []int {
 // in-memory map first avoids a page touch for the most recently assigned keys,
 // which are also the ones most likely to be looked up again.
 func (s *Store) Lookup(k index.Key) (token.Token, bool) {
+	s.genMu.RLock()
+	defer s.genMu.RUnlock()
 	if t, ok := s.delta.Get(k); ok {
 		return t, true
 	}
@@ -157,6 +179,9 @@ func (s *Store) MergeScanPartition(partition int, keys []index.Key, hit func(i i
 	}
 
 	resolved := make([]bool, len(keys))
+
+	s.genMu.RLock()
+	defer s.genMu.RUnlock()
 
 	if r := s.shards[partition]; r != nil {
 		err := r.MergeScan(keys, func(i int, tok token.Token) {
@@ -185,6 +210,8 @@ func (s *Store) MergeScanPartition(partition int, keys []index.Key, hit func(i i
 // Close unmaps every shard. The delta is left alone — it is memory, and the
 // caller may still need to compact it.
 func (s *Store) Close() error {
+	s.genMu.Lock()
+	defer s.genMu.Unlock()
 	var firstErr error
 	for _, r := range s.shards {
 		if r == nil {
@@ -197,64 +224,256 @@ func (s *Store) Close() error {
 	return firstErr
 }
 
-// Compact folds the delta into a new generation of shards in dir and returns
-// the watermark the caller should record once the swap is complete.
+// AssignGuard is held by every batch from its first lookup to its delta merge.
+// It returns the release function.
 //
-// The new shards are written beside the old ones and only become visible on
-// rename, so a failure partway leaves the previous generation serving. The
-// caller is responsible for reopening the store and advancing the watermark in
-// Postgres — in that order, because a watermark ahead of the shards means the
-// rebuilt delta skips rows that were never compacted.
-func (s *Store) Compact(dir string) (newWatermark int64, err error) {
-	entries := s.delta.Snapshot()
-	newWatermark = s.delta.Highest()
+// It exists for compaction. token_ids come from a Postgres sequence, and
+// concurrent batches commit them out of order: batch A can hold token_id 100
+// committed but not yet merged while batch B has merged 200. A compaction
+// that froze the delta at that instant would record watermark 200, and A's
+// mapping would be in neither the new shards nor — after a restart, which
+// rebuilds only above the watermark — the delta. That is a lost mapping, and
+// the card's next appearance mints a second token.
+//
+// Holding the guard shared costs a batch nothing. A compaction takes it
+// exclusively only for the O(1) freeze, so it waits for batches in flight to
+// finish and holds new ones back for no longer than the swap of two maps.
+//
+// Lookups that assign nothing (Lookup, the API's read path) need no guard.
+func (s *Store) AssignGuard() (release func()) {
+	s.assignMu.RLock()
+	return s.assignMu.RUnlock
+}
 
-	// Bucket by partition. Snapshot is already sorted, so each bucket comes
-	// out sorted too — the "partition, then sort" pattern in reverse.
+// WatermarkRecorder persists a completed compaction's watermark. pgstore.Store
+// satisfies it; core holds no database driver.
+type WatermarkRecorder interface {
+	AdvanceWatermark(ctx context.Context, w int64) error
+}
+
+// CompactAndRecord is the whole compaction sequence, in the order the
+// watermark contract requires:
+//
+//  1. Compact: write the new generation, rename it into place, reopen the
+//     store's shards from it.
+//  2. Record the new watermark in the system of record.
+//
+// Never the other way round. A watermark recorded ahead of the shards makes
+// the next restart rebuild the delta from above rows that were never
+// compacted, and those mappings vanish. A watermark left behind — step 2
+// failing after step 1 — costs only a longer rebuild: the rows between the two
+// are in the shards and are replayed into the delta as well, which is
+// harmless.
+//
+// Returns the new watermark, or the current one when the delta was empty and
+// there was nothing to compact.
+func (s *Store) CompactAndRecord(ctx context.Context, dir string, rec WatermarkRecorder) (int64, error) {
+	before := s.delta.Watermark()
+	w, err := s.Compact(dir)
+	if err != nil {
+		return 0, err
+	}
+	if w <= before {
+		return w, nil
+	}
+	if err := rec.AdvanceWatermark(ctx, w); err != nil {
+		return w, fmt.Errorf("shard: compacted to watermark %d and reopened, "+
+			"but recording it failed (the next restart replays more rows, nothing is lost): %w", w, err)
+	}
+	return w, nil
+}
+
+// Compact folds the delta into a new generation of shards in dir, swaps the
+// store onto it, and returns the watermark the caller must then record in
+// Postgres (CompactAndRecord does both).
+//
+// The sequence:
+//
+//  1. Freeze the delta under the assignment guard: the entries to compact and
+//     their high-water mark are taken together, and anything merged from
+//     here on lands in a fresh live map that the compaction does not touch.
+//  2. Write every partition to path+".new", merging the old shard with the
+//     frozen entries.
+//  3. Rename each .new over its shard, keeping a hard link to the old file as
+//     path+".old" until the whole set has moved.
+//  4. Open readers on the new files, then — under the store's generation lock
+//     — swap them in and drop the frozen generation from the delta, advancing
+//     its in-memory watermark.
+//
+// Any failure before step 4 completes removes the .new files, restores every
+// shard already renamed from its .old link, and folds the frozen entries back
+// into the delta: the previous generation keeps serving and nothing is lost.
+// Lookups are complete throughout, because the frozen generation stays
+// visible until the readers that contain it are in place.
+//
+// dir is normally the directory the store was opened from. It may be another,
+// in which case the store simply serves from there afterwards.
+func (s *Store) Compact(dir string) (newWatermark int64, err error) {
+	s.compactMu.Lock()
+	defer s.compactMu.Unlock()
+
+	// Step 1.
+	s.assignMu.Lock()
+	entries, highWater, ferr := s.delta.freeze()
+	s.assignMu.Unlock()
+	if ferr != nil {
+		return 0, ferr
+	}
+	if afterFreeze != nil {
+		afterFreeze()
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			s.delta.abortFreeze()
+		}
+	}()
+	if len(entries) == 0 {
+		return s.delta.Watermark(), nil
+	}
+	newWatermark = highWater
+
+	// Bucket by partition. Partitions are contiguous key ranges and the
+	// entries are sorted, so each bucket is a sub-slice — no second copy of
+	// what may be tens of millions of entries.
 	buckets := make([][]Entry, s.partitions)
-	for _, e := range entries {
-		p := e.Key.Partition(s.partitions)
-		buckets[p] = append(buckets[p], e)
+	for i := 0; i < len(entries); {
+		p := entries[i].Key.Partition(s.partitions)
+		j := i + 1
+		for j < len(entries) && entries[j].Key.Partition(s.partitions) == p {
+			j++
+		}
+		buckets[p] = entries[i:j]
+		i = j
 	}
 
+	// Step 2. Only compactions replace s.shards, and compactMu excludes other
+	// compactions, so the old readers are stable here; the read lock is held
+	// for the merge so that Close cannot unmap them underneath it.
+	paths := make([]string, s.partitions)
 	written := make([]string, 0, s.partitions)
 	defer func() {
-		if err != nil {
-			for _, p := range written {
-				os.Remove(p)
+		for _, p := range written {
+			os.Remove(p) // .new files; a no-op once renamed
+		}
+	}()
+	writeAll := func() error {
+		s.genMu.RLock()
+		defer s.genMu.RUnlock()
+		for p := 0; p < s.partitions; p++ {
+			paths[p] = ShardPath(dir, p, s.partitions)
+			tmpPath := paths[p] + ".new"
+
+			w, err := Create(tmpPath, CreateOptions{
+				Partition:  p,
+				Partitions: s.partitions,
+				Watermark:  newWatermark,
+			})
+			if err != nil {
+				return err
+			}
+			written = append(written, tmpPath)
+
+			if err := mergePartitionInto(w, s.shards[p], buckets[p]); err != nil {
+				w.Abort()
+				return err
+			}
+			if err := w.Close(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := writeAll(); err != nil {
+		return 0, err
+	}
+
+	// Step 3.
+	if err := renameGeneration(paths); err != nil {
+		return 0, err
+	}
+	// From here a failure must put the old files back.
+	restore := true
+	defer func() {
+		if restore {
+			restoreGeneration(paths)
+		} else {
+			for _, p := range paths {
+				os.Remove(p + ".old")
 			}
 		}
 	}()
 
-	for p := 0; p < s.partitions; p++ {
-		path := ShardPath(dir, p, s.partitions)
-		tmpPath := path + ".new"
+	// Step 4.
+	readers := make([]*Reader, s.partitions)
+	for p, path := range paths {
+		r, oerr := Open(path)
+		if oerr != nil {
+			for _, opened := range readers[:p] {
+				opened.Close()
+			}
+			return 0, fmt.Errorf("shard: reopening compacted %s: %w", path, oerr)
+		}
+		readers[p] = r
+	}
 
-		w, cerr := Create(tmpPath, CreateOptions{
-			Partition:  p,
-			Partitions: s.partitions,
-			Watermark:  newWatermark,
-		})
-		if cerr != nil {
-			return 0, cerr
-		}
+	s.genMu.Lock()
+	replaced := s.shards
+	s.shards = readers
+	s.delta.commitFreeze()
+	s.genMu.Unlock()
+	committed = true
+	restore = false
 
-		if merr := s.mergePartition(w, p, buckets[p]); merr != nil {
-			w.Abort()
-			return 0, merr
+	// Nothing can hold the old readers now: every lookup that used them held
+	// genMu shared, and the swap waited for all of them.
+	for _, r := range replaced {
+		if r != nil {
+			r.Close()
 		}
-		if cerr := w.Close(); cerr != nil {
-			return 0, cerr
-		}
-		written = append(written, tmpPath)
 	}
 	return newWatermark, nil
 }
 
-// mergePartition writes the union of an existing shard and the delta's slice
-// for that partition, in key order.
-func (s *Store) mergePartition(w *Writer, partition int, fresh []Entry) error {
-	old := s.shards[partition]
+// afterFreeze, when set by a test, runs between the freeze and the writes, so
+// a test can merge into the delta at the one moment that matters.
+var afterFreeze func()
+
+// renameGeneration moves each path+".new" over path, keeping the old file as
+// path+".old". On failure it puts back whatever it had already moved.
+func renameGeneration(paths []string) error {
+	for i, path := range paths {
+		os.Remove(path + ".old") // a leftover from a crashed compaction
+		if err := os.Link(path, path+".old"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			restoreGeneration(paths[:i])
+			return fmt.Errorf("shard: keeping %s during compaction: %w", path, err)
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			os.Remove(path + ".old")
+			restoreGeneration(paths[:i])
+			return fmt.Errorf("shard: renaming the compacted %s into place: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// restoreGeneration undoes renameGeneration: each path gets its .old file back,
+// or is removed if there was no old file. Best effort — it runs on a path that
+// is already failing, and the in-process store is still serving the old
+// generation from its mapped readers whatever happens on disk.
+func restoreGeneration(paths []string) {
+	for _, path := range paths {
+		if _, err := os.Stat(path + ".old"); err == nil {
+			os.Rename(path+".old", path)
+		} else {
+			os.Remove(path)
+		}
+	}
+}
+
+// mergePartitionInto writes the union of an existing shard (nil for none) and
+// the delta's slice for that partition, in key order.
+func mergePartitionInto(w *Writer, old *Reader, fresh []Entry) error {
 	oldLen := 0
 	if old != nil {
 		oldLen = old.Len()
