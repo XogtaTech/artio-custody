@@ -682,19 +682,19 @@ func TestCompactionPreservesResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The full sequence: write, rename into place, reopen, then record the
+	// watermark in Postgres.
 	newDir := t.TempDir()
-	watermark, err := h.shard.Compact(newDir)
+	watermark, err := h.shard.CompactAndRecord(ctx, newDir, h.store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for p := 0; p < testPartitions; p++ {
-		if err := os.Rename(shard.ShardPath(newDir, p, testPartitions)+".new",
-			shard.ShardPath(newDir, p, testPartitions)); err != nil {
-			t.Fatal(err)
-		}
+	if got, err := h.store.Watermark(ctx); err != nil || got != watermark {
+		t.Fatalf("Postgres watermark = %d (%v), want %d", got, err, watermark)
 	}
-	if err := h.store.AdvanceWatermark(ctx, watermark); err != nil {
-		t.Fatal(err)
+	// The live store now resolves from the new shards alone.
+	if n := h.shard.Delta().Len(); n != 0 {
+		t.Fatalf("live delta holds %d after compaction, want 0", n)
 	}
 
 	// Reopen with an empty delta, as a restart after compaction would.

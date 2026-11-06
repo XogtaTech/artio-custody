@@ -23,6 +23,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -30,6 +31,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -38,6 +41,7 @@ import (
 	"github.com/xogtatech/snook-custody/core/hmacwire"
 	"github.com/xogtatech/snook-custody/core/obs"
 	"github.com/xogtatech/snook-custody/core/shard"
+	"github.com/xogtatech/snook-custody/core/tlsconf"
 	"github.com/xogtatech/snook-custody/tokenizesvc/api"
 	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
 	"github.com/xogtatech/snook-custody/tokenizesvc/pgstore"
@@ -57,6 +61,12 @@ func run() error {
 		dsn        = flag.String("dsn", os.Getenv("TOKENIZE_DSN"), "Postgres DSN")
 		hmacSocket = flag.String("hmac-socket", "/run/tokenization/hmac.sock",
 			"unix socket of the HMAC service")
+		hmacConns = flag.Int("hmac-conns", min(runtime.GOMAXPROCS(0), 16),
+			"connections to the HMAC service; each carries one exchange at a time, "+
+				"so this bounds how many batches hash concurrently")
+		compactAfter = flag.Int("compact-after", 5_000_000,
+			"compact the delta into the shards once it holds this many mappings; "+
+				"0 disables the size trigger (a SIGTERM still compacts)")
 		shardDir = flag.String("shard-dir", "/var/lib/tokenization/shards",
 			"directory holding the sorted shards")
 		partitions = flag.Int("partitions", 64,
@@ -87,9 +97,23 @@ func run() error {
 			"assign tokens without a confirmed synchronous standby — "+
 				"development and initial load only, never steady state")
 
-		logLevel  = flag.String("log-level", "", "debug, info, warn or error (default info, or LOG_LEVEL)")
-		logFormat = flag.String("log-format", "", "json or text (default json, or LOG_FORMAT)")
-		adminAddr = flag.String("admin-addr", "",
+		certFile = flag.String("tls-cert", "",
+			"server certificate. Required unless -dev-allow-plaintext: card numbers "+
+				"arrive on this listener")
+		tlsKeyFile = flag.String("tls-key", "", "server private key for -tls-cert")
+		clientCA   = flag.String("client-ca", "",
+			"CA that signs client certificates; set, a caller must present one")
+		devAllowPlaintext = flag.Bool("dev-allow-plaintext", false,
+			"serve HTTP without TLS, for the single-host test environment only")
+		vaultCA = flag.String("vault-ca", "",
+			"CA this service verifies the vault service against. Needed whenever "+
+				"-vault-endpoint is https, which it is whenever the two are not the same host")
+		vaultClientCert = flag.String("vault-client-cert", "",
+			"certificate this service presents to the vault service")
+		vaultClientKey = flag.String("vault-client-key", "", "private key for -vault-client-cert")
+		logLevel       = flag.String("log-level", "", "debug, info, warn or error (default info, or LOG_LEVEL)")
+		logFormat      = flag.String("log-format", "", "json or text (default json, or LOG_FORMAT)")
+		adminAddr      = flag.String("admin-addr", "",
 			"listener for /metrics, /live and /ready; empty disables it (or ADMIN_ADDR)")
 	)
 	flag.Parse()
@@ -169,17 +193,27 @@ func run() error {
 		"highest_token_id", delta.Highest(),
 		"duration", time.Since(rebuildStart))
 
-	// The HMAC service. One client per worker is the batch path's shape; the
-	// API path shares one, which its mutex makes safe.
-	hmacClient, err := hmacwire.Dial(*hmacSocket, 30*time.Second)
+	// The HMAC service, as a pool. A single client is one connection behind
+	// one mutex, and under load every batch queued on it while hmacsvc sat
+	// idle. The batch path hashes its chunks concurrently across the pool and
+	// the API path shares it.
+	if *hmacConns < 1 {
+		return fmt.Errorf("-hmac-conns must be at least 1, got %d", *hmacConns)
+	}
+	hmacClient, err := hmacwire.DialPool(*hmacSocket, *hmacConns, 30*time.Second)
 	if err != nil {
 		return fmt.Errorf("connecting to the HMAC service: %w", err)
 	}
 	defer hmacClient.Close()
 
+	vaultTLS, err := clientTLS(*vaultEndpoint, *vaultCA, *vaultClientCert, *vaultClientKey)
+	if err != nil {
+		return err
+	}
 	vault, err := vaultclient.New(vaultclient.Config{
 		Endpoint:   *vaultEndpoint,
 		Credential: *vaultCredential,
+		TLS:        vaultTLS,
 	})
 	if err != nil {
 		return err
@@ -192,6 +226,7 @@ func run() error {
 		DualWriteTable:      *dualWriteTable,
 		DualWriteKeyVersion: uint16(*dualWriteKeyVersion),
 		Logger:              log,
+		Metrics:             rt.Metrics,
 	}, hmacClient, store, shards, vault)
 	if err != nil {
 		return err
@@ -213,26 +248,21 @@ func run() error {
 	// no probe on its socket protocol; a failed hash surfaces on the first
 	// request, and the error metric shows it.
 	rt.Ready.Add("database", func(ctx context.Context) error { return pool.Ping(ctx) })
-	rt.Ready.Add("vault", func(ctx context.Context) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, *vaultEndpoint+"/live", nil)
-		if err != nil {
-			return err
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return err
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("vault answered %d", resp.StatusCode)
-		}
-		return nil
-	})
+	// Through the vault client, so the probe presents the same estate CA and
+	// client certificate as the traffic it is vouching for. Built by hand with
+	// http.DefaultClient it trusted nothing, and reported a healthy vault as
+	// "certificate signed by unknown authority".
+	rt.Ready.Add("vault", vault.Live)
 	if err := rt.ServeAdmin(); err != nil {
 		return fmt.Errorf("admin listener: %w", err)
 	}
 
 	// 3. Serve.
+	serveTLS := *certFile != "" || *tlsKeyFile != ""
+	if !serveTLS && !*devAllowPlaintext {
+		return fmt.Errorf("refusing to accept card numbers over plaintext: " +
+			"pass -tls-cert and -tls-key, or -dev-allow-plaintext on a single-host test environment")
+	}
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           apiServer.Routes(),
@@ -242,6 +272,14 @@ func run() error {
 		IdleTimeout:       60 * time.Second,
 	}
 
+	if serveTLS {
+		cfg, err := tlsconf.Server(*certFile, *tlsKeyFile, *clientCA)
+		if err != nil {
+			return err
+		}
+		srv.TLSConfig = cfg
+	}
+
 	if *dualWriteTable != "" {
 		log.Warn("dual-write is enabled — a rotation is in progress",
 			"generation", *dualWriteTable, "k_index_version", *dualWriteKeyVersion)
@@ -249,17 +287,43 @@ func run() error {
 
 	log.Info("tokenize service listening",
 		"addr", *addr,
+		"tls", serveTLS,
+		"client_certificates", *clientCA != "",
 		"partitions", *partitions,
 		"shard_dir", *shardDir,
 		"delta_mappings", delta.Len(),
 		"replication_gate", store.ReplicationGateEnabled())
+
+	// Compaction: fold the delta into the shards once it is large, so a
+	// restart reloads mmap'd shards instead of replaying all of pan_index, and
+	// the delta stops growing without bound. The store's assignment guard
+	// serialises it against batches in flight.
+	compactor := newCompactor(shards, store, *shardDir, *compactAfter, log)
+	compactCtx, stopCompactor := context.WithCancel(context.Background())
+	compactorDone := make(chan struct{})
+	go func() {
+		defer close(compactorDone)
+		compactor.watch(compactCtx, 10*time.Second)
+	}()
+	// On every exit path, stop the watcher and wait for a compaction in
+	// progress before the deferred shards.Close unmaps what it is reading.
+	defer func() {
+		stopCompactor()
+		<-compactorDone
+	}()
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 
 	errCh := make(chan error, 1)
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		var err error
+		if serveTLS {
+			err = srv.ListenAndServeTLS("", "")
+		} else {
+			err = srv.ListenAndServe()
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
@@ -273,5 +337,97 @@ func run() error {
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer shutdownCancel()
-	return srv.Shutdown(shutdownCtx)
+	shutdownErr := srv.Shutdown(shutdownCtx)
+
+	// Last, a compaction of whatever the delta holds, so the next start opens
+	// shards rather than rebuilding from Postgres. After the listener has
+	// drained; anything still assigning is excluded by the guard, not by this
+	// ordering. A failure here loses nothing: the delta rebuilds from Postgres
+	// above the last recorded watermark.
+	stopCompactor()
+	<-compactorDone
+	recordCtx, recordCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer recordCancel()
+	compactor.run(recordCtx, "shutdown")
+
+	return shutdownErr
+}
+
+// compactor triggers shard compaction.
+type compactor struct {
+	shards *shard.Store
+	store  *pgstore.Store
+	dir    string
+	after  int
+	log    *slog.Logger
+}
+
+func newCompactor(shards *shard.Store, store *pgstore.Store, dir string, after int, log *slog.Logger) *compactor {
+	return &compactor{shards: shards, store: store, dir: dir, after: after, log: log}
+}
+
+// watch compacts whenever the delta holds more than c.after mappings, checking
+// every interval until ctx is cancelled.
+func (c *compactor) watch(ctx context.Context, interval time.Duration) {
+	if c.after <= 0 {
+		return
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if c.shards.Delta().Len() > c.after {
+			c.run(ctx, "size")
+		}
+	}
+}
+
+// run performs one compaction and records its watermark. Errors are logged,
+// not returned: a failed compaction leaves the previous generation serving
+// and the delta intact, and the next trigger tries again.
+func (c *compactor) run(ctx context.Context, reason string) {
+	n := c.shards.Delta().Len()
+	if n == 0 {
+		return
+	}
+	start := time.Now()
+	c.log.Info("compacting delta into shards", "reason", reason, "mappings", n, "dir", c.dir)
+	// The Postgres write gets its own context: the compaction itself may
+	// outlast a cancelled watch, and its watermark must still be recorded.
+	w, err := c.shards.CompactAndRecord(context.WithoutCancel(ctx), c.dir, c.store)
+	if err != nil {
+		c.log.Error("compaction failed", "reason", reason, "error", err,
+			"duration", time.Since(start))
+		return
+	}
+	c.log.Info("compaction complete",
+		"reason", reason,
+		"watermark", w,
+		"compacted", n,
+		"delta_remaining", c.shards.Delta().Len(),
+		"duration", time.Since(start))
+}
+
+// clientTLS is the configuration for reaching the vault service, or nil when
+// the endpoint is plaintext.
+//
+// An https endpoint with no CA is refused rather than falling back to the
+// system roots: the estate's certificates are signed by the estate's own CA,
+// and a system-root verification would fail later, on the first card, in a
+// message about certificates rather than about configuration.
+func clientTLS(endpoint, ca, cert, key string) (*tls.Config, error) {
+	if !strings.HasPrefix(strings.TrimSpace(endpoint), "https://") {
+		if ca != "" || cert != "" || key != "" {
+			return nil, fmt.Errorf("-vault-endpoint %s is plaintext, but TLS flags were given", endpoint)
+		}
+		return nil, nil
+	}
+	if ca == "" {
+		return nil, fmt.Errorf("-vault-endpoint is https, so -vault-ca is required")
+	}
+	return tlsconf.Client(ca, cert, key)
 }

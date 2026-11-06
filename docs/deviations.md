@@ -720,3 +720,43 @@ box, not a key.
 (parser → engine) instead of a function call. The clients speak TLS 1.2+ with an
 optional client certificate; the dev environment runs plaintext like the rest of
 it, and production supplies `-client-cert`/`-ca-cert`.
+
+---
+
+## 23. The vault write is per request; the index inserts stay per partition
+
+**Design:** section 11 — "insert misses parallel per partition"; section 5 has
+the vault written before `pan_index` for each new mapping.
+
+**Code:** `batch.(*Tokenizer).assign` collects the misses of every partition
+first, generates all their tokens, and makes **one** `VaultWriter.Store` call
+for the whole request (vaultclient still splits it at `MaxBatch` under the
+service's body cap). Only then do the `pan_index` inserts run, in parallel per
+partition as before, with the tokens already generated. The replication gate
+moved with it: it runs once, in `assign`, only when there is at least one miss,
+and before the vault write.
+
+**Why the two writes are shaped differently.** `pan_index` is partitioned by
+`pan_hmac`, so a per-partition insert touches one child table and one index:
+partition-local work that parallelises cleanly, which is what section 11 asks
+for. The vault is partitioned by the *token*, which is random — so any Put,
+whatever its size, lands rows in every vault partition. Issued per `pan_hmac`
+partition, an 8,192-value request made 64 Puts, each locking the parent, 64
+children and 64 primary-key indexes: far past Postgres's 16 fast-path relation
+lock slots per backend, so every one went through the shared lock manager.
+That is the most plausible source of the `LockManager` wait (402 active) that
+capped parallel minting at about 101k rows/s (estate-lab
+`MINT-FINDINGS.md`, "Parallel mints scale once commits are cheap"). One Put per
+request pays that lock set once.
+
+**What is unchanged.** The ordering rule: every vault row is durable before any
+index insert starts, so a failure between them — or partway through the
+per-partition inserts — wastes tokens and never orphans one. The fault points
+keep their meaning: `AfterVaultStore` is now once per request, `MidPartitions`
+still fires between partitions' inserts, `AfterAssign` after all of them.
+
+**Cost.** A request's whole set of new PAN copies is alive at once for the vault
+call (zeroed on return), rather than one partition's at a time; and a vault
+failure now fails the whole request instead of only the partitions not yet
+written — which, since nothing is emitted either way, only changes how much a
+retry has to redo.

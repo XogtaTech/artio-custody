@@ -14,6 +14,7 @@ package vaultclient
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -44,6 +45,12 @@ type Config struct {
 	// at roughly 40 bytes of JSON per entry, 20k entries stays well inside it.
 	MaxBatch int
 
+	// TLS verifies the vault service and presents this service's own
+	// certificate to it. Nil serves the single-host test environment, where
+	// the endpoint is a loopback address; across hosts this carries the
+	// sealed PAN and must be set.
+	TLS *tls.Config
+
 	Timeout time.Duration
 }
 
@@ -66,12 +73,44 @@ func New(cfg Config) (*Client, error) {
 		credential: cfg.Credential,
 		maxBatch:   cfg.MaxBatch,
 		http: &http.Client{
-			Timeout: cfg.Timeout,
+			Timeout:   cfg.Timeout,
+			Transport: transportFor(cfg.TLS),
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return fmt.Errorf("vaultclient: redirects are not permitted")
 			},
 		},
 	}, nil
+}
+
+// IdleConnsPerHost is how many connections to the vault are kept for reuse.
+//
+// http.DefaultTransport allows two. That is a browser's number: it assumes many
+// hosts and little concurrency per host. This client is the opposite — one
+// upstream, hundreds of concurrent stores — so every request beyond the second
+// opened a fresh socket, used it once and left it in TIME_WAIT. On a 112-core
+// node minting 100M rows that consumed the whole ephemeral range
+// (32768-60999) in about sixteen minutes and the run died with 21,536 of:
+//
+//	dial tcp ...:8444: connect: cannot assign requested address
+//
+// while the vault itself was healthy and had never restarted.
+// 4096, not 512: assign() fans out across every partition, so one batch can
+// issue `partitions` concurrent stores and many batches run at once. At 64
+// partitions and 128 client concurrency the peak is thousands. 512 cut the
+// failures from 21,536 to 4,908 but did not remove them.
+const IdleConnsPerHost = 4096
+
+// transportFor starts from the default transport, so the timeouts and proxy
+// rules are the standard ones, and raises the per-host idle pool to match how
+// this client is actually used. TLS is added when the estate has any.
+func transportFor(cfg *tls.Config) http.RoundTripper {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = IdleConnsPerHost
+	tr.MaxIdleConns = IdleConnsPerHost * 2
+	if cfg != nil {
+		tr.TLSClientConfig = cfg
+	}
+	return tr
 }
 
 var _ batch.VaultWriter = (*Client)(nil)
@@ -148,5 +187,30 @@ func (c *Client) storeChunk(ctx context.Context, entries []batch.VaultEntry) err
 			resp.StatusCode, len(entries))
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return nil
+}
+
+// Live reports whether the vault service answers its liveness probe, using
+// this client's TLS configuration.
+//
+// The readiness probe used to build its own request with http.DefaultClient,
+// which carries no estate CA and no client certificate: it reported the vault
+// as "certificate signed by unknown authority" while the same endpoint,
+// queried with the configured material, answered 200. The service was healthy
+// and declared itself not ready, and the gateway in front of it refused to
+// come up.
+func (c *Client) Live(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"/live", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("vault answered %d", resp.StatusCode)
+	}
 	return nil
 }

@@ -110,7 +110,8 @@ func (s *Store) ReplicationStatus(ctx context.Context) (ReplicationStatus, error
 	}
 
 	rows, err := s.pool.Query(ctx,
-		`SELECT application_name, sync_state FROM pg_stat_replication`)
+		`SELECT coalesce(application_name, ''), coalesce(sync_state, 'unknown')
+		   FROM pg_stat_replication`)
 	if err != nil {
 		return r, fmt.Errorf("pgstore: reading pg_stat_replication: %w", err)
 	}
