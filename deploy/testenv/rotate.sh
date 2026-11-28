@@ -24,7 +24,7 @@ rotate() {
     -v tok-shards:/shards \
     --network-alias rotate-tmp \
     -e ROTATE_DSN="$DSN" \
-    tok/rotate "$@"
+    xogtatech/artio-custody-rotate "$@"
 }
 # The rotate container needs both the data network (Postgres) and the secrets
 # network (Vault), so it is created rather than run.
@@ -34,7 +34,7 @@ rotate_net() {
     --cap-add IPC_LOCK --ulimit memlock=-1 \
     -v tok-shards:/shards \
     -e ROTATE_DSN="$DSN" \
-    tok/rotate "$@" >/dev/null
+    xogtatech/artio-custody-rotate "$@" >/dev/null
   docker network connect tok-secrets "$name"
   docker start -a "$name"
   local code=$?
@@ -82,14 +82,14 @@ say "A2: enable dual-write"
 docker rm -f tok-hmac tok-tokenize >/dev/null
 docker run -d --name tok-hmac --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok \
-  tok/hmacsvc -socket /run/tok/hmac.sock \
+  xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock \
   -vault-addr http://tok-vault:8200 \
   -vault-role-id "$HMAC_RID" -vault-secret-id "$HMAC_SID" \
   -key-version 1 -dual-write-versions 2 >/dev/null
 docker create --name tok-tokenize --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
-  tok/tokenize -addr 0.0.0.0:8081 -dsn "$DSN" \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -dsn "$DSN" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" -vault-endpoint http://tok-vaultsvc:8443 \
   -dual-write-table pan_index_v2 -dual-write-key-version 2 >/dev/null
@@ -141,14 +141,14 @@ say "restart the live stack under k2 alone — as after C5 destroys k1"
 docker rm -f tok-hmac tok-tokenize >/dev/null
 docker run -d --name tok-hmac --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok \
-  tok/hmacsvc -socket /run/tok/hmac.sock \
+  xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock \
   -vault-addr http://tok-vault:8200 \
   -vault-role-id "$HMAC_RID" -vault-secret-id "$HMAC_SID" \
   -key-version 2 >/dev/null
 docker create --name tok-tokenize --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
-  tok/tokenize -addr 0.0.0.0:8081 -dsn "$DSN" \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -dsn "$DSN" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" -vault-endpoint http://tok-vaultsvc:8443 >/dev/null
 docker network connect tok-data tok-tokenize

@@ -17,7 +17,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/xogtatech/snook-custody/core/gcmsiv"
+	"github.com/xogtatech/artio-custody/core/gcmsiv"
 )
 
 // Len is the token width in bytes.

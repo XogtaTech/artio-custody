@@ -16,7 +16,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/xogtatech/snook-custody/core/envelope"
+	"github.com/xogtatech/artio-custody/core/envelope"
 )
 
 func main() {

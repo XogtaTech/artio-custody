@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/xogtatech/snook-custody/core/obs/metrics"
-	"github.com/xogtatech/snook-custody/core/obs/trace"
-	"github.com/xogtatech/snook-custody/core/reqid"
+	"github.com/xogtatech/artio-custody/core/obs/metrics"
+	"github.com/xogtatech/artio-custody/core/obs/trace"
+	"github.com/xogtatech/artio-custody/core/reqid"
 )
 
 type memExporter struct {

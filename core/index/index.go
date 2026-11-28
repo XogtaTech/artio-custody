@@ -26,7 +26,7 @@ import (
 	"hash"
 	"math/bits"
 
-	"github.com/xogtatech/snook-custody/core/keys"
+	"github.com/xogtatech/artio-custody/core/keys"
 )
 
 // Len is the stored width of pan_hmac in bytes.

@@ -27,9 +27,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/obs"
-	"github.com/xogtatech/snook-custody/core/tlsconf"
-	"github.com/xogtatech/snook-custody/gateway"
+	"github.com/xogtatech/artio-custody/core/obs"
+	"github.com/xogtatech/artio-custody/core/tlsconf"
+	"github.com/xogtatech/artio-custody/gateway"
 )
 
 func main() {

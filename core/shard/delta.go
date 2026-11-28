@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // Delta holds every mapping assigned since the last compaction.

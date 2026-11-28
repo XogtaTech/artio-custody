@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/index"
 )
 
 // Client speaks to the HMAC service over a unix socket.

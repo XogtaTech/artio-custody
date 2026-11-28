@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/hmacwire"
-	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/hmacwire"
+	"github.com/xogtatech/artio-custody/core/index"
 )
 
 // A pool must compute exactly what a single client does, for both the

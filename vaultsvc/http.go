@@ -11,10 +11,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/obs"
-	"github.com/xogtatech/snook-custody/core/obs/health"
-	"github.com/xogtatech/snook-custody/core/pan"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/obs"
+	"github.com/xogtatech/artio-custody/core/obs/health"
+	"github.com/xogtatech/artio-custody/core/pan"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // HTTP transport for the vault service.

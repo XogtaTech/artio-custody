@@ -141,7 +141,7 @@ rot() {
   local name="rot-race-$RANDOM"
   docker create --name "$name" --network tok-data --cap-add IPC_LOCK --ulimit memlock=-1 \
     -v tok-shards:/shards -e ROTATE_DSN="postgres://postgres:${PG_PASS}@tok-pg:5432/tokenization" \
-    tok/rotate "$@" >/dev/null
+    xogtatech/artio-custody-rotate "$@" >/dev/null
   docker network connect tok-secrets "$name"
   docker start -a "$name" 2>&1
   docker rm -f "$name" >/dev/null 2>&1

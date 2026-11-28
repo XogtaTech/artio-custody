@@ -7,15 +7,15 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/obs"
-	"github.com/xogtatech/snook-custody/core/obs/health"
-	"github.com/xogtatech/snook-custody/core/obs/metrics"
-	"github.com/xogtatech/snook-custody/core/pan"
-	"github.com/xogtatech/snook-custody/core/shard"
-	"github.com/xogtatech/snook-custody/core/token"
-	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
-	"github.com/xogtatech/snook-custody/tokenizesvc/pgstore"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/obs"
+	"github.com/xogtatech/artio-custody/core/obs/health"
+	"github.com/xogtatech/artio-custody/core/obs/metrics"
+	"github.com/xogtatech/artio-custody/core/pan"
+	"github.com/xogtatech/artio-custody/core/shard"
+	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
+	"github.com/xogtatech/artio-custody/tokenizesvc/pgstore"
 )
 
 // MaxRequestBytes bounds an interactive request body.

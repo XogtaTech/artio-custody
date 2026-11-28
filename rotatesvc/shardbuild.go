@@ -6,9 +6,9 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/shard"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/shard"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // shardBuilder accumulates the v2 shard generation from the same crypto pass

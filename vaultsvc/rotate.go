@@ -7,10 +7,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/pan"
-	"github.com/xogtatech/snook-custody/core/token"
-	"github.com/xogtatech/snook-custody/vaultsvc/vaultstore"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/pan"
+	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-custody/vaultsvc/vaultstore"
 )
 
 // DEK rotation, from section 10.

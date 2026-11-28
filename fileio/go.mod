@@ -1,4 +1,4 @@
-module github.com/xogtatech/snook-custody/fileio
+module github.com/xogtatech/artio-custody/fileio
 
 go 1.26
 

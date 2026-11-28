@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/pan"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/pan"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // Phase B — the maintenance window, from section 10.1.

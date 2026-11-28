@@ -30,9 +30,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/xogtatech/snook-custody/core/fault"
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/fault"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 var errInjected = errors.New("injected failure")

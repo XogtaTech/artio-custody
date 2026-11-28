@@ -18,19 +18,19 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/obs/metrics"
-	"github.com/xogtatech/snook-custody/core/shard"
-	"github.com/xogtatech/snook-custody/core/token"
-	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
-	"github.com/xogtatech/snook-custody/tokenizesvc/pgstore"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/obs/metrics"
+	"github.com/xogtatech/artio-custody/core/shard"
+	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
+	"github.com/xogtatech/artio-custody/tokenizesvc/pgstore"
 )
 
 // unreachableStore is a store whose every query fails.
 func unreachableStore(t *testing.T) *pgstore.Store {
 	t.Helper()
 	pool, err := pgxpool.New(context.Background(),
-		"host=/nonexistent-snook-custody-test port=1 user=nobody dbname=none connect_timeout=1")
+		"host=/nonexistent-artio-custody-test port=1 user=nobody dbname=none connect_timeout=1")
 	if err != nil {
 		t.Fatal(err)
 	}

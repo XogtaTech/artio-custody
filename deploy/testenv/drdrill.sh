@@ -75,12 +75,12 @@ docker run --rm -v tok-b-shards:/s alpine chown -R 65532:65532 /s >/dev/null
 
 docker run -d --name tok-b-hmac --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-b-run:/run/tok \
-  tok/hmacsvc -socket /run/tok/hmac.sock -vault-addr http://tok-vault:8200 \
+  xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock -vault-addr http://tok-vault:8200 \
   -vault-role-id "$HMAC_RID" -vault-secret-id "$HMAC_SID" >/dev/null
 
 docker create --name tok-b-vaultsvc --network tok-app \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-conf:/etc/tok:ro \
-  tok/vaultsvc -addr 0.0.0.0:8443 -dsn "$DSN_B" \
+  xogtatech/artio-custody-vaultsvc -addr 0.0.0.0:8443 -dsn "$DSN_B" \
   -vault-addr http://tok-vault:8200 \
   -vault-role-id "$VAULT_RID" -vault-secret-id "$VAULT_SID" \
   -principals /etc/tok/vault-principals.json >/dev/null
@@ -90,7 +90,7 @@ docker start tok-b-vaultsvc >/dev/null
 
 docker create --name tok-b-gateway --network tok-edge \
   -v tok-conf:/etc/tok:ro -p "${GB_PORT}:8080" \
-  tok/gateway -addr 0.0.0.0:8080 \
+  xogtatech/artio-custody-gateway -addr 0.0.0.0:8080 \
   -tokenize-upstream http://tok-b-tokenize:8081 \
   -vault-upstream http://tok-b-vaultsvc:8443 \
   -principals /etc/tok/gw-principals.json \
@@ -163,7 +163,7 @@ docker rm -f tok-b-tokenize >/dev/null 2>&1
 docker create --name tok-b-tokenize --network tok-app \
   -v tok-b-run:/run/tok -v tok-b-shards:/var/lib/tokenization/shards \
   -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
-  tok/tokenize -addr 0.0.0.0:8081 -dsn "$DSN_B" \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -dsn "$DSN_B" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" -vault-endpoint http://tok-b-vaultsvc:8443 \
   -dev-allow-unreplicated >/dev/null

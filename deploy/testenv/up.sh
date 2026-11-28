@@ -60,7 +60,7 @@ say "vault"
 docker run -d --name tok-vault --network tok-secrets --cap-add IPC_LOCK \
   -e VAULT_DEV_ROOT_TOKEN_ID="$ROOT_TOKEN" \
   -e VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200 \
-  -p "${VAULT_PORT}:8200" hashicorp/vault:latest >/dev/null
+  -p "127.0.0.1:${VAULT_PORT}:8200" hashicorp/vault:latest >/dev/null
 
 v() { docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault "$@"; }
 for _ in $(seq 1 60); do v vault status >/dev/null 2>&1 && break; sleep 1; done
@@ -240,7 +240,7 @@ for spec in hmacsvc:hmacsvc/cmd/hmacsvc vaultsvc:vaultsvc/cmd/vaultsvc \
             tokenize:tokenizesvc/cmd/tokenize gateway:gateway/cmd/gateway \
             rotate:rotatesvc/cmd/rotate \
             filetokenize:fileio/cmd/filetokenize fileexport:fileio/cmd/fileexport; do
-  docker build -q --build-arg SERVICE="${spec#*:}" -t "tok/${spec%%:*}" \
+  docker build -q --build-arg SERVICE="${spec#*:}" -t "xogtatech/artio-custody-${spec%%:*}" \
     -f deploy/Dockerfile . >/dev/null
   ok "tok/${spec%%:*}"
 done
@@ -259,7 +259,7 @@ say "services"
 docker run -d --name tok-hmac --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 \
   -v tok-run:/run/tok \
-  tok/hmacsvc \
+  xogtatech/artio-custody-hmacsvc \
   -socket /run/tok/hmac.sock \
   -vault-addr http://tok-vault:8200 \
   -vault-role-id "$HMAC_RID" -vault-secret-id "$HMAC_SID" \
@@ -272,7 +272,7 @@ ok "tok-hmac       [secrets]"
 docker create --name tok-vaultsvc --network tok-app \
   --cap-add IPC_LOCK --ulimit memlock=-1 \
   -v tok-conf:/etc/tok:ro \
-  tok/vaultsvc \
+  xogtatech/artio-custody-vaultsvc \
   -addr 0.0.0.0:8443 -admin-addr 0.0.0.0:9464 -dev-allow-plaintext \
   -dsn "postgres://postgres:$PG_PASS@tok-pg:5432/tokenization" \
   -vault-addr http://tok-vault:8200 \
@@ -293,7 +293,7 @@ done
 docker create --name tok-tokenize --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
-  tok/tokenize \
+  xogtatech/artio-custody-tokenize \
   -addr 0.0.0.0:8081 -admin-addr 0.0.0.0:9464 -dev-allow-plaintext \
   -dsn "postgres://postgres:$PG_PASS@tok-pg:5432/tokenization" \
   -hmac-socket /run/tok/hmac.sock \
@@ -305,8 +305,8 @@ docker start tok-tokenize >/dev/null
 ok "tok-tokenize   [app data]"
 
 docker create --name tok-gateway --network tok-edge \
-  -v tok-conf:/etc/tok:ro -p "${GATEWAY_PORT}:8080" -p "${ADMIN_PORT}:9464" \
-  tok/gateway \
+  -v tok-conf:/etc/tok:ro -p "127.0.0.1:${GATEWAY_PORT}:8080" -p "127.0.0.1:${ADMIN_PORT}:9464" \
+  xogtatech/artio-custody-gateway \
   -addr 0.0.0.0:8080 -admin-addr 0.0.0.0:9464 \
   -tokenize-upstream http://tok-tokenize:8081 \
   -vault-upstream http://tok-vaultsvc:8443 \

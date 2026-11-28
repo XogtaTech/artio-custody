@@ -19,8 +19,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/xogtatech/snook-custody/core/pg"
-	"github.com/xogtatech/snook-custody/core/shard"
+	"github.com/xogtatech/artio-custody/core/pg"
+	"github.com/xogtatech/artio-custody/core/shard"
 )
 
 func main() {

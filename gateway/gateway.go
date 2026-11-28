@@ -45,10 +45,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/obs"
-	"github.com/xogtatech/snook-custody/core/obs/metrics"
-	"github.com/xogtatech/snook-custody/core/obs/trace"
-	"github.com/xogtatech/snook-custody/core/reqid"
+	"github.com/xogtatech/artio-custody/core/obs"
+	"github.com/xogtatech/artio-custody/core/obs/metrics"
+	"github.com/xogtatech/artio-custody/core/obs/trace"
+	"github.com/xogtatech/artio-custody/core/reqid"
 )
 
 // MaxRequestBytes bounds a request body.

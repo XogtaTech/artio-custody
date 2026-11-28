@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
+	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
 )
 
 func TestStoreRedirectCannotForwardPANs(t *testing.T) {

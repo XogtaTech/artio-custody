@@ -3,7 +3,7 @@ package batch
 import (
 	"slices"
 
-	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/index"
 )
 
 // sortSlotsByKey orders a partition's slots by their pan_hmac.

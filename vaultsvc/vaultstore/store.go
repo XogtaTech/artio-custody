@@ -18,8 +18,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/xogtatech/snook-custody/core/pg"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/pg"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // ErrDuplicateToken means a token already exists with different ciphertext.

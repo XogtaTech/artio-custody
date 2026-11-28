@@ -33,14 +33,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/fault"
-	"github.com/xogtatech/snook-custody/core/hmacwire"
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/obs/metrics"
-	"github.com/xogtatech/snook-custody/core/pan"
-	"github.com/xogtatech/snook-custody/core/shard"
-	"github.com/xogtatech/snook-custody/core/token"
-	"github.com/xogtatech/snook-custody/tokenizesvc/pgstore"
+	"github.com/xogtatech/artio-custody/core/fault"
+	"github.com/xogtatech/artio-custody/core/hmacwire"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/obs/metrics"
+	"github.com/xogtatech/artio-custody/core/pan"
+	"github.com/xogtatech/artio-custody/core/shard"
+	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-custody/tokenizesvc/pgstore"
 )
 
 // HMACClient computes pan_hmac. Satisfied by hmacwire.Client and, for

@@ -1,4 +1,4 @@
-module github.com/xogtatech/snook-custody/tokenizesvc
+module github.com/xogtatech/artio-custody/tokenizesvc
 
 go 1.26
 
@@ -6,7 +6,7 @@ toolchain go1.26.8
 
 require (
 	github.com/jackc/pgx/v5 v5.10.0
-	github.com/xogtatech/snook-custody/core v0.0.0
+	github.com/xogtatech/artio-custody/core v0.0.0
 )
 
 require (
@@ -17,6 +17,6 @@ require (
 	golang.org/x/text v0.39.0 // indirect
 )
 
-replace github.com/xogtatech/snook-custody/core => ../core
+replace github.com/xogtatech/artio-custody/core => ../core
 
-replace github.com/xogtatech/snook-custody/fileio => ../fileio
+replace github.com/xogtatech/artio-custody/fileio => ../fileio

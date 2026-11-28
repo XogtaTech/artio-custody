@@ -5,8 +5,8 @@ import (
 	"os"
 	"sort"
 
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // Reader is a read-only view of one shard file.

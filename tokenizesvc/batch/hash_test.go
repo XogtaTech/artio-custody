@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/index"
 )
 
 // slowHasher stands in for an hmacwire.Pool: safe for concurrent use, with a

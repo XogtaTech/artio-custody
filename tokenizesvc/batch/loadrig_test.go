@@ -11,18 +11,18 @@ import (
 )
 
 // A local throughput run against the harness: mint N fresh PANs in batches,
-// then look the same PANs up. CUSTODY_LOAD_ROWS sets N (default 300000),
-// CUSTODY_LOAD_BATCH the batch size (10000). Skipped unless both the DSN and
-// CUSTODY_LOAD are set. Not a correctness test.
+// then look the same PANs up. ARTIO_CUSTODY_LOAD_ROWS sets N (default 300000),
+// ARTIO_CUSTODY_LOAD_BATCH the batch size (10000). Skipped unless both the DSN and
+// ARTIO_CUSTODY_LOAD are set. Not a correctness test.
 func TestLoadMintThenLookup(t *testing.T) {
-	if os.Getenv("CUSTODY_LOAD") == "" {
-		t.Skip("set CUSTODY_LOAD=1")
+	if os.Getenv("ARTIO_CUSTODY_LOAD") == "" {
+		t.Skip("set ARTIO_CUSTODY_LOAD=1")
 	}
-	n, _ := strconv.Atoi(os.Getenv("CUSTODY_LOAD_ROWS"))
+	n, _ := strconv.Atoi(os.Getenv("ARTIO_CUSTODY_LOAD_ROWS"))
 	if n == 0 {
 		n = 300000
 	}
-	bs, _ := strconv.Atoi(os.Getenv("CUSTODY_LOAD_BATCH"))
+	bs, _ := strconv.Atoi(os.Getenv("ARTIO_CUSTODY_LOAD_BATCH"))
 	if bs == 0 {
 		bs = 10000
 	}

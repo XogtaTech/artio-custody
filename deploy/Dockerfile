@@ -5,7 +5,7 @@
 # image gets that literally: a statically linked binary, a CA bundle, and
 # nothing else. There is no shell to pivot into and nothing to install.
 #
-#   docker build --build-arg SERVICE=hmacsvc/cmd/hmacsvc -t tok/hmacsvc .
+#   docker build --build-arg SERVICE=hmacsvc/cmd/hmacsvc -t xogtatech/artio-custody-hmacsvc .
 #
 # The builder is pinned by digest-less tag here for convenience; a real pipeline
 # should pin the digest so the toolchain is not a moving part.

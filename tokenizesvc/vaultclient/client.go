@@ -21,8 +21,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/pan"
-	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
+	"github.com/xogtatech/artio-custody/core/pan"
+	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
 )
 
 // Client stores sealed PANs in the vault service.

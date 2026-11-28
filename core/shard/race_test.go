@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // Interleavings, not states. The tests elsewhere in this package check that

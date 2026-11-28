@@ -33,14 +33,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/fault"
-	"github.com/xogtatech/snook-custody/core/gcmsiv"
-	"github.com/xogtatech/snook-custody/core/keys"
-	"github.com/xogtatech/snook-custody/core/obs/metrics"
-	"github.com/xogtatech/snook-custody/core/pan"
-	"github.com/xogtatech/snook-custody/core/reqid"
-	"github.com/xogtatech/snook-custody/core/token"
-	"github.com/xogtatech/snook-custody/vaultsvc/vaultstore"
+	"github.com/xogtatech/artio-custody/core/fault"
+	"github.com/xogtatech/artio-custody/core/gcmsiv"
+	"github.com/xogtatech/artio-custody/core/keys"
+	"github.com/xogtatech/artio-custody/core/obs/metrics"
+	"github.com/xogtatech/artio-custody/core/pan"
+	"github.com/xogtatech/artio-custody/core/reqid"
+	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-custody/vaultsvc/vaultstore"
 )
 
 // ErrTokensNotFound reports tokens the vault has no record of.

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/index"
 )
 
 // The one property that cannot be checked by reading the SQL: the emitted

@@ -1,4 +1,4 @@
-# PCI Tokenization Platform — Design
+# Artio Custody — PCI Tokenization — Design
 
 Status: **draft for review**. Diagrams are mermaid; edit the fenced blocks directly.
 

@@ -39,9 +39,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/xogtatech/snook-custody/core/hygiene"
-	"github.com/xogtatech/snook-custody/core/keys"
-	"github.com/xogtatech/snook-custody/rotatesvc"
+	"github.com/xogtatech/artio-custody/core/hygiene"
+	"github.com/xogtatech/artio-custody/core/keys"
+	"github.com/xogtatech/artio-custody/rotatesvc"
 )
 
 func main() {

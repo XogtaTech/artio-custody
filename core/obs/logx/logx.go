@@ -13,8 +13,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/xogtatech/snook-custody/core/obs/trace"
-	"github.com/xogtatech/snook-custody/core/reqid"
+	"github.com/xogtatech/artio-custody/core/obs/trace"
+	"github.com/xogtatech/artio-custody/core/reqid"
 )
 
 // Format selects the line encoding.

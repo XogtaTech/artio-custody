@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/xogtatech/snook-custody/core/gcmsiv"
+	"github.com/xogtatech/artio-custody/core/gcmsiv"
 )
 
 func TestGenerateIsNeverZero(t *testing.T) {

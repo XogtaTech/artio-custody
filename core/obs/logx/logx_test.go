@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/xogtatech/snook-custody/core/obs/trace"
-	"github.com/xogtatech/snook-custody/core/reqid"
+	"github.com/xogtatech/artio-custody/core/obs/trace"
+	"github.com/xogtatech/artio-custody/core/reqid"
 )
 
 func TestLinesAreJSONWithServiceAndCorrelationIds(t *testing.T) {

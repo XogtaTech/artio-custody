@@ -38,14 +38,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/xogtatech/snook-custody/core/hmacwire"
-	"github.com/xogtatech/snook-custody/core/obs"
-	"github.com/xogtatech/snook-custody/core/shard"
-	"github.com/xogtatech/snook-custody/core/tlsconf"
-	"github.com/xogtatech/snook-custody/tokenizesvc/api"
-	"github.com/xogtatech/snook-custody/tokenizesvc/batch"
-	"github.com/xogtatech/snook-custody/tokenizesvc/pgstore"
-	"github.com/xogtatech/snook-custody/tokenizesvc/vaultclient"
+	"github.com/xogtatech/artio-custody/core/hmacwire"
+	"github.com/xogtatech/artio-custody/core/obs"
+	"github.com/xogtatech/artio-custody/core/shard"
+	"github.com/xogtatech/artio-custody/core/tlsconf"
+	"github.com/xogtatech/artio-custody/tokenizesvc/api"
+	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
+	"github.com/xogtatech/artio-custody/tokenizesvc/pgstore"
+	"github.com/xogtatech/artio-custody/tokenizesvc/vaultclient"
 )
 
 func main() {

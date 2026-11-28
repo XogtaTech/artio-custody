@@ -133,13 +133,13 @@ heap (deviations §5); the mitigation is the hardened, dedicated node.
 One `deploy/Dockerfile`, one scratch image per service, selected by `SERVICE`:
 
 ```
-docker build --build-arg SERVICE=hmacsvc/cmd/hmacsvc      -t tok/hmacsvc .
-docker build --build-arg SERVICE=vaultsvc/cmd/vaultsvc    -t tok/vaultsvc .
-docker build --build-arg SERVICE=tokenizesvc/cmd/tokenize -t tok/tokenize .
-docker build --build-arg SERVICE=gateway/cmd/gateway      -t tok/gateway .
-docker build --build-arg SERVICE=rotatesvc/cmd/rotate     -t tok/rotate .
-docker build --build-arg SERVICE=fileio/cmd/filetokenize  -t tok/filetokenize .
-docker build --build-arg SERVICE=fileio/cmd/fileexport    -t tok/fileexport .
+docker build --build-arg SERVICE=hmacsvc/cmd/hmacsvc      -t xogtatech/artio-custody-hmacsvc .
+docker build --build-arg SERVICE=vaultsvc/cmd/vaultsvc    -t xogtatech/artio-custody-vaultsvc .
+docker build --build-arg SERVICE=tokenizesvc/cmd/tokenize -t xogtatech/artio-custody-tokenize .
+docker build --build-arg SERVICE=gateway/cmd/gateway      -t xogtatech/artio-custody-gateway .
+docker build --build-arg SERVICE=rotatesvc/cmd/rotate     -t xogtatech/artio-custody-rotate .
+docker build --build-arg SERVICE=fileio/cmd/filetokenize  -t xogtatech/artio-custody-filetokenize .
+docker build --build-arg SERVICE=fileio/cmd/fileexport    -t xogtatech/artio-custody-fileexport .
 ```
 
 Every image is `FROM scratch`, statically linked, `CGO_ENABLED=0`, runs as uid
@@ -183,7 +183,7 @@ key/value batches with an engine over the network, and holds nothing itself.
 ### Ingest
 
 ```
-docker run --rm --network tok-app -v /feeds:/data tok/filetokenize \
+docker run --rm --network tok-app -v /feeds:/data xogtatech/artio-custody-filetokenize \
   -in /data/cards.parquet -out /data/cards.tokenized.parquet \
   -endpoint http://tok-tokenize:8081 -pan-column pan -token-column token \
   -credential "$TOKENIZE_BATCH_CREDENTIAL" \
@@ -199,7 +199,7 @@ column. Output is written to a `.partial` file renamed on success.
 ### Export
 
 ```
-docker run --rm --network tok-app -v /feeds:/data tok/fileexport \
+docker run --rm --network tok-app -v /feeds:/data xogtatech/artio-custody-fileexport \
   -in /data/tokens.parquet -out /data/pans.sealed -endpoint http://tok-vaultsvc:8443 \
   -token-column token -recipient-key /data/recipient.pub -recipient-name analytics \
   -approvals alice,bob -credential "$VAULT_EXPORT_CREDENTIAL"

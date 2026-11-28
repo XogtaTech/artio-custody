@@ -25,9 +25,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/hygiene"
-	"github.com/xogtatech/snook-custody/core/keys"
-	"github.com/xogtatech/snook-custody/hmacsvc"
+	"github.com/xogtatech/artio-custody/core/hygiene"
+	"github.com/xogtatech/artio-custody/core/keys"
+	"github.com/xogtatech/artio-custody/hmacsvc"
 )
 
 func main() {

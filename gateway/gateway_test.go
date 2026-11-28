@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xogtatech/snook-custody/gateway"
+	"github.com/xogtatech/artio-custody/gateway"
 )
 
 const (
@@ -186,11 +186,11 @@ func TestGatewayHoldsNoKeyMaterial(t *testing.T) {
 	}
 
 	forbidden := []string{
-		"github.com/xogtatech/snook-custody/core/keys",
-		"github.com/xogtatech/snook-custody/core/index",
-		"github.com/xogtatech/snook-custody/core/gcmsiv",
-		"github.com/xogtatech/snook-custody/core/hygiene",
-		"github.com/xogtatech/snook-custody/core/shard",
+		"github.com/xogtatech/artio-custody/core/keys",
+		"github.com/xogtatech/artio-custody/core/index",
+		"github.com/xogtatech/artio-custody/core/gcmsiv",
+		"github.com/xogtatech/artio-custody/core/hygiene",
+		"github.com/xogtatech/artio-custody/core/shard",
 	}
 	deps := string(out)
 	for _, pkg := range forbidden {

@@ -28,8 +28,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // RecordLen is the on-disk width of one mapping: pan_hmac then token. This is

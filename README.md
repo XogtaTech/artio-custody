@@ -1,4 +1,4 @@
-# PCI Tokenization Platform
+# Artio Custody — PCI Tokenization
 
 Implementation of [`tokenization-design.md`](tokenization-design.md). Read the
 design first — this file says what exists in code, not what the system is.
@@ -426,8 +426,8 @@ listener — on purpose: section 11 wants that process shipping nothing to
 a collector that might also receive a crash report.
 
 Tracing is off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set; `LOG_FORMAT=text`
-restores plain logs. `core/obs` is a copy of `snook/snook-obs`, kept
-dependency-free; the stack it reports into is `snook/deploy/observability`.
+restores plain logs. `core/obs` is a copy of `artio-ingest/artio-obs`, kept
+dependency-free; the stack it reports into is `artio-ingest/deploy/observability`.
 `deploy/testenv/up.sh` starts every service with an admin listener and
 publishes the gateway's on 19464.
 

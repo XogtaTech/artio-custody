@@ -9,8 +9,8 @@
 #   ingest:  file --[filetokenize container, app-net only]--> tokenize /v1/batch/tokenize
 #   export:  file --[fileexport   container, app-net only]--> vaultsvc /v1/export (sealed back)
 #
-# Requires the environment from up.sh (which now also builds tok/filetokenize and
-# tok/fileexport), with replication healthy.
+# Requires the environment from up.sh (which now also builds xogtatech/artio-custody-filetokenize and
+# xogtatech/artio-custody-fileexport), with replication healthy.
 
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -53,7 +53,7 @@ say "0. The parser process holds nothing (the point of the split)"
 # on the app network only, and must have no volume carrying keys, shards or the
 # hmac socket.
 docker create --name tok-filejob --network tok-app -v "$WORK":/data \
-  tok/filetokenize -in /data/x -out /data/y -endpoint "$TOKENIZE_URL" >/dev/null 2>&1
+  xogtatech/artio-custody-filetokenize -in /data/x -out /data/y -endpoint "$TOKENIZE_URL" >/dev/null 2>&1
 nets=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' tok-filejob)
 mounts=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{.Source}} {{end}}' tok-filejob)
 docker rm -f tok-filejob >/dev/null 2>&1
@@ -73,7 +73,7 @@ say "1. File tokenization end to end, through the separated parser"
 
 for fmt in parquet avro; do
   feedgen -out "$WORK/feed.$fmt" -rows 50 || { fail "$fmt: feedgen"; continue; }
-  rc=$(run_parser tok/filetokenize -in "/data/feed.$fmt" -out "/data/out.$fmt" -endpoint "$TOKENIZE_URL")
+  rc=$(run_parser xogtatech/artio-custody-filetokenize -in "/data/feed.$fmt" -out "/data/out.$fmt" -endpoint "$TOKENIZE_URL")
   if [ "$rc" != "0" ]; then
     fail "$fmt: parser exited $rc: $(tail -1 "$WORK/.job.out")"; continue
   fi
@@ -96,7 +96,7 @@ print(bad)')
     && pass "$fmt: row 7 token detokenizes to its original PAN — mapping is real" \
     || fail "$fmt: row 7 did not resolve to $want7: $got"
 
-  run_parser tok/filetokenize -in "/data/feed.$fmt" -out "/data/out2.$fmt" -endpoint "$TOKENIZE_URL" >/dev/null
+  run_parser xogtatech/artio-custody-filetokenize -in "/data/feed.$fmt" -out "/data/out2.$fmt" -endpoint "$TOKENIZE_URL" >/dev/null
   [ "$(feedgen -verify "$WORK/out.$fmt" -column token)" = "$(feedgen -verify "$WORK/out2.$fmt" -column token)" ] \
     && pass "$fmt: re-run identical (idempotent)" || fail "$fmt: tokens changed on re-run"
 done
@@ -106,7 +106,7 @@ say "2. Bulk export end to end, through the separated parser"
 
 envtool -keygen -pub "$WORK/rcpt.pub" -priv "$WORK/rcpt.priv" || fail "keygen"
 
-rc=$(run_parser tok/fileexport \
+rc=$(run_parser xogtatech/artio-custody-fileexport \
   -in /data/out.parquet -out /data/sealed.bin -endpoint "$VAULT_URL" \
   -token-column token -recipient-key /data/rcpt.pub -recipient-name analytics \
   -approvals alice,bob -credential vault-export-credential-00000001)
@@ -158,7 +158,7 @@ head -c 200 "$WORK/feed.avro"  > "$WORK/truncated.avro"
 
 attack() { # name infile [extra args...]
   local name="$1" infile="$2"; shift 2
-  local rc; rc=$(run_parser tok/filetokenize -in "/data/$infile" -out /data/attack.out -endpoint "$TOKENIZE_URL" "$@")
+  local rc; rc=$(run_parser xogtatech/artio-custody-filetokenize -in "/data/$infile" -out /data/attack.out -endpoint "$TOKENIZE_URL" "$@")
   local log; log=$(cat "$WORK/.job.out")
   if [ "$rc" = "0" ]; then fail "$name: parser ACCEPTED malformed input"
   elif echo "$log" | grep -qi 'panic:'; then fail "$name: parser PANICKED"

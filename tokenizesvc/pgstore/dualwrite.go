@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/pg"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/pg"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // Dual-write, from rotation step A2.

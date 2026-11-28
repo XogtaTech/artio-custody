@@ -10,8 +10,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // Store is the complete lookup structure: the shards plus the delta.

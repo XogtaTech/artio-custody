@@ -9,9 +9,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/envelope"
-	"github.com/xogtatech/snook-custody/core/reqid"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/envelope"
+	"github.com/xogtatech/artio-custody/core/reqid"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // Bulk detokenize export — section 7's "the output file is your largest

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xogtatech/snook-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/index"
 )
 
 // ErrPoolClosed is returned by a Pool that has been closed.

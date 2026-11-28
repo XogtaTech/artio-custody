@@ -8,7 +8,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/xogtatech/snook-custody/core/keys"
+	"github.com/xogtatech/artio-custody/core/keys"
 )
 
 func testHasher(t *testing.T, seed byte, version int) *Hasher {

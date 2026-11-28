@@ -145,11 +145,11 @@ DSN_A="postgres://postgres:${PG_PASS}@tok-pg:5432/tokenization"
 docker rm -f tok-hmac tok-vaultsvc tok-tokenize tok-gateway >/dev/null 2>&1
 docker run -d --name tok-hmac --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok \
-  tok/hmacsvc -socket /run/tok/hmac.sock -vault-addr http://tok-vault:8200 \
+  xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock -vault-addr http://tok-vault:8200 \
   -vault-role-id "$HMAC_RID" -vault-secret-id "$HMAC_SID" >/dev/null
 docker create --name tok-vaultsvc --network tok-app \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-conf:/etc/tok:ro \
-  tok/vaultsvc -addr 0.0.0.0:8443 -dsn "$DSN_A" \
+  xogtatech/artio-custody-vaultsvc -addr 0.0.0.0:8443 -dsn "$DSN_A" \
   -vault-addr http://tok-vault:8200 \
   -vault-role-id "$VAULT_RID" -vault-secret-id "$VAULT_SID" \
   -principals /etc/tok/vault-principals.json >/dev/null
@@ -158,13 +158,13 @@ docker start tok-vaultsvc >/dev/null
 docker create --name tok-tokenize --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
-  tok/tokenize -addr 0.0.0.0:8081 -dsn "$DSN_A" \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -dsn "$DSN_A" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" -vault-endpoint http://tok-vaultsvc:8443 \
   -dev-allow-unreplicated >/dev/null
 docker network connect tok-data tok-tokenize; docker start tok-tokenize >/dev/null
 docker create --name tok-gateway --network tok-edge -v tok-conf:/etc/tok:ro \
-  -p "${GATEWAY_PORT}:8080" tok/gateway -addr 0.0.0.0:8080 \
+  -p "${GATEWAY_PORT}:8080" xogtatech/artio-custody-gateway -addr 0.0.0.0:8080 \
   -tokenize-upstream http://tok-tokenize:8081 -vault-upstream http://tok-vaultsvc:8443 \
   -principals /etc/tok/gw-principals.json -upstream-credentials /etc/tok/gw-upstream.json \
   -tokenize-floor 100ms -dev-allow-plaintext >/dev/null

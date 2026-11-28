@@ -23,14 +23,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/xogtatech/snook-custody/core/envelope"
-	"github.com/xogtatech/snook-custody/core/keys"
-	"github.com/xogtatech/snook-custody/core/pan"
-	"github.com/xogtatech/snook-custody/core/pg"
-	"github.com/xogtatech/snook-custody/core/reqid"
-	"github.com/xogtatech/snook-custody/core/token"
-	"github.com/xogtatech/snook-custody/vaultsvc"
-	"github.com/xogtatech/snook-custody/vaultsvc/vaultstore"
+	"github.com/xogtatech/artio-custody/core/envelope"
+	"github.com/xogtatech/artio-custody/core/keys"
+	"github.com/xogtatech/artio-custody/core/pan"
+	"github.com/xogtatech/artio-custody/core/pg"
+	"github.com/xogtatech/artio-custody/core/reqid"
+	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-custody/vaultsvc"
+	"github.com/xogtatech/artio-custody/vaultsvc/vaultstore"
 )
 
 func newPool(t *testing.T) *pgxpool.Pool {

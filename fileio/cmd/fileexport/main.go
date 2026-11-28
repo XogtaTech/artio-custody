@@ -31,7 +31,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/xogtatech/snook-custody/fileio"
+	"github.com/xogtatech/artio-custody/fileio"
 )
 
 func main() {

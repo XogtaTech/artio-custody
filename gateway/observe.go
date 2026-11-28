@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/xogtatech/snook-custody/core/obs/health"
-	"github.com/xogtatech/snook-custody/core/obs/metrics"
+	"github.com/xogtatech/artio-custody/core/obs/health"
+	"github.com/xogtatech/artio-custody/core/obs/metrics"
 )
 
 // gatewayMetrics are the counters the gateway keeps beyond the generic HTTP

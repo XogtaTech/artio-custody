@@ -12,7 +12,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/xogtatech/snook-custody/core/pg"
+	"github.com/xogtatech/artio-custody/core/pg"
 )
 
 func main() {

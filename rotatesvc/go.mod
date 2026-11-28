@@ -1,10 +1,10 @@
-module github.com/xogtatech/snook-custody/rotatesvc
+module github.com/xogtatech/artio-custody/rotatesvc
 
 go 1.26
 
 require (
 	github.com/jackc/pgx/v5 v5.10.0
-	github.com/xogtatech/snook-custody/core v0.0.0
+	github.com/xogtatech/artio-custody/core v0.0.0
 )
 
 require (
@@ -15,4 +15,4 @@ require (
 	golang.org/x/text v0.39.0 // indirect
 )
 
-replace github.com/xogtatech/snook-custody/core => ../core
+replace github.com/xogtatech/artio-custody/core => ../core

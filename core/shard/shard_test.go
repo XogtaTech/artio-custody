@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // corpus builds n random mappings spread across partitions, bucketed and

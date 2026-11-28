@@ -40,10 +40,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/xogtatech/snook-custody/core/gcmsiv"
-	"github.com/xogtatech/snook-custody/core/index"
-	"github.com/xogtatech/snook-custody/core/pan"
-	"github.com/xogtatech/snook-custody/core/token"
+	"github.com/xogtatech/artio-custody/core/gcmsiv"
+	"github.com/xogtatech/artio-custody/core/index"
+	"github.com/xogtatech/artio-custody/core/pan"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // DefaultPartitions is the middle of the 32-to-64 range in section 11. It is a
