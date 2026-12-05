@@ -194,8 +194,8 @@ streaming to destination, a hard TTL with verified deletion, per-request authz
 and audit including row counts.
 
 **Code:** `vaultsvc.Export` implements all of it. `core/envelope` seals the
-stream with HPKE (RFC 9180, Go 1.26 stdlib) to the recipient's X25519 public
-key — the platform holds no matching private key, so it genuinely cannot read
+stream with HPKE (RFC 9180, Go 1.26 stdlib) to the recipient's MLKEM768-X25519
+(X-Wing, a hybrid post-quantum KEM) public key — the platform holds no matching private key, so it genuinely cannot read
 what it produced. One KEM encapsulation covers the stream and each chunk is
 sealed as it is produced, so nothing is buffered and nothing touches disk.
 

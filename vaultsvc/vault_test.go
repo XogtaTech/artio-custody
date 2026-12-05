@@ -6,8 +6,7 @@ package vaultsvc_test
 import (
 	"bytes"
 	"context"
-	"crypto/ecdh"
-	"crypto/rand"
+	"crypto/hpke"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1093,9 +1092,9 @@ func TestPANPackingIsConstantWidth(t *testing.T) {
 
 // ------------------------------------------------------------ bulk export ----
 
-func recipientKeyPair(t *testing.T) (*ecdh.PrivateKey, *ecdh.PublicKey) {
+func recipientKeyPair(t *testing.T) (hpke.PrivateKey, hpke.PublicKey) {
 	t.Helper()
-	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	priv, err := envelope.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}

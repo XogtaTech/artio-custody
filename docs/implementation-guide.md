@@ -206,8 +206,8 @@ docker run --rm --network tok-app -v /feeds:/data xogtatech/artio-custody-fileex
 ```
 
 The client reads the token column and calls `POST /v1/export` on the vault
-service, which decrypts and re-seals the PANs to the recipient's X25519 public
-key (HPKE) and streams back ciphertext. **The export client never sees a PAN** —
+service, which decrypts and re-seals the PANs to the recipient's MLKEM768-X25519
+public key (HPKE with a hybrid post-quantum KEM) and streams back ciphertext. **The export client never sees a PAN** —
 tokens in, sealed bytes out. The output is envelope-encrypted before it reaches
 disk; only the recipient's private key can open it.
 

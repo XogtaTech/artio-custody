@@ -18,12 +18,33 @@ import (
 	"crypto/x509"
 	"fmt"
 	"os"
+	"strings"
 )
 
 // Server configures a listener. TLS 1.2 is the floor PCI DSS requires; 1.3 is
 // what anything modern will negotiate. A non-empty clientCA turns the listener
 // into a mutual one: the certificate is checked before a request body is read,
 // which is earlier than any credential in that body can be.
+// MinVersion is TLS 1.3 for every link between this estate's own services.
+//
+// TLS 1.3 is where Go negotiates the hybrid post-quantum key exchange,
+// X25519MLKEM768, by default; TLS 1.2 has no post-quantum option, so a 1.2
+// floor would let a session fall back to a key exchange that traffic recorded
+// today could be decrypted from later. Every caller of these services is this
+// estate's own Go code, so nothing needs 1.2.
+const MinVersion = tls.VersionTLS13
+
+// OutsideMinVersion is the floor for links to systems outside this estate,
+// such as HashiCorp Vault: TLS 1.3, unless ARTIO_TLS_MIN=1.2 is set for an
+// older server that cannot speak it. A 1.2 session has no post-quantum key
+// exchange, so lowering it is a decision the operator makes explicitly.
+func OutsideMinVersion() uint16 {
+	if strings.TrimSpace(os.Getenv("ARTIO_TLS_MIN")) == "1.2" {
+		return tls.VersionTLS12
+	}
+	return tls.VersionTLS13
+}
+
 func Server(certFile, keyFile, clientCA string) (*tls.Config, error) {
 	if certFile == "" || keyFile == "" {
 		return nil, fmt.Errorf("tlsconf: a server needs both a certificate and a key")
@@ -34,7 +55,7 @@ func Server(certFile, keyFile, clientCA string) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tlsconf: loading %s and %s: %w", certFile, keyFile, err)
 	}
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+	cfg := &tls.Config{MinVersion: MinVersion, Certificates: []tls.Certificate{pair}}
 	if clientCA == "" {
 		return cfg, nil
 	}
@@ -55,7 +76,7 @@ func Server(certFile, keyFile, clientCA string) (*tls.Config, error) {
 // is about to send a card number to should stop, and an option to proceed
 // anyway is one that ends up in a deployment.
 func Client(caFile, certFile, keyFile string) (*tls.Config, error) {
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	cfg := &tls.Config{MinVersion: MinVersion}
 	if caFile != "" {
 		pool, err := poolFrom(caFile)
 		if err != nil {

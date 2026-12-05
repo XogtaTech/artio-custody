@@ -1,6 +1,6 @@
 // Command envtool is a test helper for the bulk-export envelope.
 //
-// It generates an X25519 recipient keypair and opens a sealed export with the
+// It generates an MLKEM768-X25519 recipient keypair and opens a sealed export with the
 // private key, so an end-to-end test can prove that what the export wrote is
 // exactly what the recipient — and only the recipient — can read back. It lives
 // in core because it needs only core/envelope and the standard library; it is
@@ -8,8 +8,6 @@
 package main
 
 import (
-	"crypto/ecdh"
-	"crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -28,9 +26,9 @@ func main() {
 
 func run() error {
 	var (
-		keygen  = flag.Bool("keygen", false, "generate an X25519 keypair")
-		pubOut  = flag.String("pub", "", "public key output/input (32 raw bytes)")
-		privOut = flag.String("priv", "", "private key output/input (32 raw bytes)")
+		keygen  = flag.Bool("keygen", false, "generate an MLKEM768-X25519 keypair")
+		pubOut  = flag.String("pub", "", "public key output/input (1,216 raw bytes)")
+		privOut = flag.String("priv", "", "private key output/input (32 raw bytes, the seed)")
 		open    = flag.String("open", "", "open this sealed export with -priv and print its rows as JSON")
 	)
 	flag.Parse()
@@ -49,14 +47,18 @@ func doKeygen(pubPath, privPath string) error {
 	if pubPath == "" || privPath == "" {
 		return fmt.Errorf("keygen needs -pub and -priv")
 	}
-	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	priv, err := envelope.GenerateKey()
+	if err != nil {
+		return err
+	}
+	privBytes, err := priv.Bytes()
 	if err != nil {
 		return err
 	}
 	if err := os.WriteFile(pubPath, priv.PublicKey().Bytes(), 0o600); err != nil {
 		return err
 	}
-	return os.WriteFile(privPath, priv.Bytes(), 0o600)
+	return os.WriteFile(privPath, privBytes, 0o600)
 }
 
 func doOpen(sealedPath, privPath string) error {
@@ -67,7 +69,7 @@ func doOpen(sealedPath, privPath string) error {
 	if err != nil {
 		return err
 	}
-	priv, err := ecdh.X25519().NewPrivateKey(privBytes)
+	priv, err := envelope.ParsePrivateKey(privBytes)
 	if err != nil {
 		return fmt.Errorf("bad private key: %w", err)
 	}

@@ -2,7 +2,7 @@ package vaultsvc
 
 import (
 	"context"
-	"crypto/ecdh"
+	"crypto/hpke"
 	"errors"
 	"fmt"
 	"io"
@@ -77,7 +77,7 @@ type ExportRequest struct {
 	// RecipientKey is the public key the output is sealed to. The platform
 	// holds no matching private key, which is what "not a platform key" means:
 	// once this is written, nothing in this estate can read it back.
-	RecipientKey *ecdh.PublicKey
+	RecipientKey hpke.PublicKey
 
 	// Approvals are the operators who authorised this. The requesting
 	// principal does not count as one of them — see Export.

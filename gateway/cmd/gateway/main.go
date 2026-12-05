@@ -216,12 +216,14 @@ func run() error {
 	return srv.Shutdown(shutdownCtx)
 }
 
-// buildTLS configures TLS 1.2 as a floor, with optional client certificates.
+// buildTLS configures TLS 1.3 as a floor, with optional client certificates.
 func buildTLS(clientCA string) (*tls.Config, error) {
 	cfg := &tls.Config{
-		// PCI DSS requires TLS 1.2 or better; 1.3 is preferred and is what
-		// modern clients will negotiate.
-		MinVersion: tls.VersionTLS12,
+		// PCI DSS requires TLS 1.2 or better. The floor is 1.3 because that is
+		// where Go negotiates the hybrid post-quantum key exchange
+		// (X25519MLKEM768); a card number sent over a 1.2 session could be
+		// recorded now and decrypted later.
+		MinVersion: tls.VersionTLS13,
 	}
 	if clientCA == "" {
 		return cfg, nil

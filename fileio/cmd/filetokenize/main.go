@@ -205,7 +205,9 @@ func buildClient(timeout time.Duration, certFile, keyFile, caFile string) (*http
 	if certFile == "" && keyFile == "" && caFile == "" {
 		return &http.Client{Timeout: timeout, CheckRedirect: refuseRedirect}, nil
 	}
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	// TLS 1.3, the version the Custody services require: it carries the
+	// hybrid post-quantum key exchange.
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	if certFile != "" || keyFile != "" {
 		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 		if err != nil {

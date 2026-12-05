@@ -47,7 +47,7 @@ func run() error {
 		out           = flag.String("out", "", "write the sealed export here")
 		endpoint      = flag.String("endpoint", "", "vault service base URL, e.g. http://tok-vaultsvc:8443")
 		tokenColumn   = flag.String("token-column", "token", "token column in the input")
-		recipientFile = flag.String("recipient-key", "", "recipient X25519 public key file (32 raw bytes or hex)")
+		recipientFile = flag.String("recipient-key", "", "recipient MLKEM768-X25519 public key file (1,216 raw bytes or hex)")
 		recipientName = flag.String("recipient-name", "", "recipient identity for the manifest")
 		approvals     = flag.String("approvals", "", "comma-separated approver identities")
 		ttl           = flag.Duration("ttl", 0, "artifact lifetime; 0 uses the policy default")
@@ -201,21 +201,25 @@ func readTokenColumn(path, column string, batchRows int) ([]string, error) {
 	return tokens, nil
 }
 
-// loadRecipientHex reads an X25519 public key (32 raw bytes or hex) and returns
-// its hex form for the request body.
+// recipientKeyLen is the size of an MLKEM768-X25519 public key: the ML-KEM-768
+// encapsulation key (1,184 bytes) and the X25519 key (32).
+const recipientKeyLen = 1216
+
+// loadRecipientHex reads an MLKEM768-X25519 public key (raw or hex) and returns
+// its hex form for the request body. A 32-byte classical X25519 key is refused.
 func loadRecipientHex(path string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
-	if len(raw) == 32 {
+	if len(raw) == recipientKeyLen {
 		return hex.EncodeToString(raw), nil
 	}
 	s := strings.TrimSpace(string(raw))
-	if b, derr := hex.DecodeString(s); derr == nil && len(b) == 32 {
+	if b, derr := hex.DecodeString(s); derr == nil && len(b) == recipientKeyLen {
 		return s, nil
 	}
-	return "", fmt.Errorf("recipient key must be 32 raw bytes or 64 hex chars, got %d bytes", len(raw))
+	return "", fmt.Errorf("recipient key must be an MLKEM768-X25519 public key, %d raw bytes or %d hex chars; got %d bytes", recipientKeyLen, 2*recipientKeyLen, len(raw))
 }
 
 func splitCSV(s string) []string {
@@ -239,7 +243,9 @@ func buildClient(timeout time.Duration, certFile, keyFile, caFile string) (*http
 	if certFile == "" && keyFile == "" && caFile == "" {
 		return &http.Client{Timeout: timeout, CheckRedirect: refuseRedirect}, nil
 	}
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	// TLS 1.3, the version the Custody services require: it carries the
+	// hybrid post-quantum key exchange.
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	if certFile != "" || keyFile != "" {
 		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 		if err != nil {

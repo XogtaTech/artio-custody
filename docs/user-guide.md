@@ -157,7 +157,10 @@ so a downstream job never sees a half-written file.
 Bulk detokenize does **not** produce a plaintext file. It produces an artifact
 **sealed to your public key** — only you can open it.
 
-1. Generate an X25519 keypair; give the platform your **public** key.
+1. Generate an MLKEM768-X25519 keypair (`envtool -keygen`, or any HPKE library with
+   the X-Wing KEM); give the platform your **public** key. A classical X25519 key is
+   refused: an export has to stay closed against an attacker who keeps a copy until
+   quantum computers can break X25519.
 2. Run the export against a file with a token column:
 
 ```

@@ -32,6 +32,14 @@
 // this estate that can open it. It is in the standard library as of Go 1.26, so
 // core keeps its zero-dependency property.
 //
+// # Why the KEM is hybrid
+//
+// An export is a file of live card numbers that may be copied and kept for
+// years, so it has to stay closed against an attacker who records it now and
+// holds a quantum computer later. The KEM is MLKEM768-X25519 (X-Wing): ML-KEM-768
+// and X25519 combined, so the stream stays closed unless both are broken. The
+// suite is fixed, not negotiated; a key of any other KEM is refused.
+//
 // # Why the stream is chunked
 //
 // A 10M-row export cannot be sealed as one message — it would have to be
@@ -53,7 +61,6 @@
 package envelope
 
 import (
-	"crypto/ecdh"
 	"crypto/hpke"
 	"encoding/binary"
 	"encoding/json"
@@ -64,7 +71,7 @@ import (
 )
 
 const (
-	magic         = "TOKENV01"
+	magic         = "TOKENV02"
 	headerMaxSize = 1 << 16
 
 	// DefaultChunkSize bounds how much plaintext is in memory at once. 1 MiB is
@@ -138,14 +145,41 @@ type Writer struct {
 	closed    bool
 }
 
+// KEM is the key encapsulation every envelope uses: MLKEM768-X25519.
+var KEM = hpke.MLKEM768X25519()
+
+// GenerateKey returns a new recipient key pair for KEM.
+func GenerateKey() (hpke.PrivateKey, error) { return KEM.GenerateKey() }
+
+// ParsePublicKey reads a recipient public key serialised by PublicKey.Bytes.
+func ParsePublicKey(b []byte) (hpke.PublicKey, error) {
+	pk, err := KEM.NewPublicKey(b)
+	if err != nil {
+		return nil, fmt.Errorf("envelope: recipient public key: %w", err)
+	}
+	return pk, nil
+}
+
+// ParsePrivateKey reads a recipient private key serialised by PrivateKey.Bytes.
+func ParsePrivateKey(b []byte) (hpke.PrivateKey, error) {
+	k, err := KEM.NewPrivateKey(b)
+	if err != nil {
+		return nil, fmt.Errorf("envelope: recipient private key: %w", err)
+	}
+	return k, nil
+}
+
 // NewWriter starts an envelope stream.
 //
-// pub is the recipient's X25519 public key. This process never holds the
-// matching private key, which is the property that makes the output unreadable
-// to the platform that produced it.
-func NewWriter(w io.Writer, pub *ecdh.PublicKey, m Manifest, chunkSize int) (*Writer, error) {
+// pub is the recipient's MLKEM768-X25519 public key. This process never holds
+// the matching private key, which is the property that makes the output
+// unreadable to the platform that produced it.
+func NewWriter(w io.Writer, pub hpke.PublicKey, m Manifest, chunkSize int) (*Writer, error) {
 	if pub == nil {
 		return nil, errors.New("envelope: a recipient public key is required")
+	}
+	if pub.KEM().ID() != KEM.ID() {
+		return nil, fmt.Errorf("envelope: recipient key is for KEM %#04x, want MLKEM768-X25519", pub.KEM().ID())
 	}
 	if chunkSize <= 0 {
 		chunkSize = DefaultChunkSize
@@ -160,15 +194,10 @@ func NewWriter(w io.Writer, pub *ecdh.PublicKey, m Manifest, chunkSize int) (*Wr
 		return nil, errors.New("envelope: manifest is too large")
 	}
 
-	pk, err := hpke.NewDHKEMPublicKey(pub)
-	if err != nil {
-		return nil, fmt.Errorf("envelope: recipient key: %w", err)
-	}
-
 	// The manifest is the info parameter, which binds it to every chunk. A
 	// tampered manifest — an extended expiry, a changed row count — makes the
 	// whole stream fail to open rather than opening with false metadata.
-	enc, sender, err := hpke.NewSender(pk, hpke.HKDFSHA256(), hpke.AES256GCM(), manifestBytes)
+	enc, sender, err := hpke.NewSender(pub, hpke.HKDFSHA256(), hpke.AES256GCM(), manifestBytes)
 	if err != nil {
 		return nil, fmt.Errorf("envelope: starting HPKE sender: %w", err)
 	}
@@ -297,8 +326,11 @@ func ReadManifest(r io.Reader) (Manifest, error) {
 // The recipient's side. Nothing in this platform calls it — the private key is
 // the recipient's — but it exists so the format is testable end to end, and so
 // a recipient has a reference implementation rather than a specification.
-func Open(r io.Reader, priv *ecdh.PrivateKey, fn func(row []byte) error) (Manifest, error) {
+func Open(r io.Reader, priv hpke.PrivateKey, fn func(row []byte) error) (Manifest, error) {
 	var m Manifest
+	if priv == nil || priv.KEM().ID() != KEM.ID() {
+		return m, errors.New("envelope: an MLKEM768-X25519 private key is required")
+	}
 
 	got, err := readFrame(r, len(magic))
 	if err != nil || string(got) != magic {
@@ -317,13 +349,9 @@ func Open(r io.Reader, priv *ecdh.PrivateKey, fn func(row []byte) error) (Manife
 		return m, ErrBadHeader
 	}
 
-	key, err := hpke.NewDHKEMPrivateKey(priv)
-	if err != nil {
-		return m, fmt.Errorf("envelope: recipient key: %w", err)
-	}
 	// The manifest bytes as read, not as re-encoded: any modification makes
 	// this context wrong and every chunk fails.
-	recipient, err := hpke.NewRecipient(enc, key, hpke.HKDFSHA256(), hpke.AES256GCM(), manifestBytes)
+	recipient, err := hpke.NewRecipient(enc, priv, hpke.HKDFSHA256(), hpke.AES256GCM(), manifestBytes)
 	if err != nil {
 		return m, fmt.Errorf("%w: %v", ErrCorrupt, err)
 	}

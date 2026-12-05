@@ -3,6 +3,7 @@ package envelope
 import (
 	"bytes"
 	"crypto/ecdh"
+	"crypto/hpke"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -11,9 +12,9 @@ import (
 	"time"
 )
 
-func recipientKey(t *testing.T) (*ecdh.PrivateKey, *ecdh.PublicKey) {
+func recipientKey(t *testing.T) (hpke.PrivateKey, hpke.PublicKey) {
 	t.Helper()
-	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	priv, err := GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +32,7 @@ func manifest() Manifest {
 	}
 }
 
-func writeExport(t *testing.T, pub *ecdh.PublicKey, rows []string, chunkSize int) []byte {
+func writeExport(t *testing.T, pub hpke.PublicKey, rows []string, chunkSize int) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	m := manifest()
@@ -316,7 +317,7 @@ type writerFunc func([]byte) (int, error)
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 func BenchmarkExport(b *testing.B) {
-	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	priv, err := GenerateKey()
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -340,4 +341,53 @@ func BenchmarkExport(b *testing.B) {
 		}
 	}
 	b.ReportMetric(float64(len(rows)), "rows/op")
+}
+
+// A classical X25519 key is refused on both sides: the suite is fixed to the
+// hybrid KEM, so an export can never be sealed to a key a quantum attacker
+// could open.
+func TestAClassicalKeyIsRefused(t *testing.T) {
+	x, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	classicalPriv, err := hpke.NewDHKEMPrivateKey(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewWriter(&bytes.Buffer{}, classicalPriv.PublicKey(), manifest(), 0); err == nil {
+		t.Fatal("NewWriter accepted an X25519-only recipient key")
+	}
+	_, pub := recipientKey(t)
+	sealed := writeExport(t, pub, testRows(3), 0)
+	if _, err := Open(bytes.NewReader(sealed), classicalPriv, func([]byte) error { return nil }); err == nil {
+		t.Fatal("Open accepted an X25519-only private key")
+	}
+}
+
+// A recipient key survives being written out and read back, which is how
+// envtool and the export API carry it.
+func TestRecipientKeyRoundTrip(t *testing.T) {
+	priv, pub := recipientKey(t)
+	pb, err := priv.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv2, err := ParsePrivateKey(pb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, err := ParsePublicKey(pub.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := testRows(5)
+	sealed := writeExport(t, pub2, rows, 0)
+	var got []string
+	if _, err := Open(bytes.NewReader(sealed), priv2, func(r []byte) error { got = append(got, string(r)); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(rows) {
+		t.Fatalf("opened %d rows, want %d", len(got), len(rows))
+	}
 }

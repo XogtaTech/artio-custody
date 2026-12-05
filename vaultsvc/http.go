@@ -1,7 +1,7 @@
 package vaultsvc
 
 import (
-	"crypto/ecdh"
+	"crypto/hpke"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/xogtatech/artio-custody/core/envelope"
 	"github.com/xogtatech/artio-custody/core/obs"
 	"github.com/xogtatech/artio-custody/core/obs/health"
 	"github.com/xogtatech/artio-custody/core/pan"
@@ -279,7 +280,7 @@ func (h *Handler) handleAttributes(w http.ResponseWriter, r *http.Request) {
 
 type exportRequestJSON struct {
 	Tokens        []string `json:"tokens"`
-	RecipientKey  string   `json:"recipient_key"` // hex X25519 public key
+	RecipientKey  string   `json:"recipient_key"` // hex MLKEM768-X25519 public key
 	RecipientName string   `json:"recipient_name"`
 	Approvals     []string `json:"approvals"`
 	TTLSeconds    int      `json:"ttl_seconds"`
@@ -327,7 +328,7 @@ func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, principal, err)
 		return
 	}
-	pub, err := parseX25519Hex(req.RecipientKey)
+	pub, err := parseRecipientHex(req.RecipientKey)
 	if err != nil {
 		h.respond(w, http.StatusBadRequest, map[string]any{"error": "invalid recipient key"})
 		return
@@ -380,13 +381,14 @@ func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// parseX25519Hex decodes a hex-encoded X25519 public key.
-func parseX25519Hex(s string) (*ecdh.PublicKey, error) {
+// parseRecipientHex decodes a hex-encoded MLKEM768-X25519 public key. A
+// classical X25519 key is the wrong length and is refused.
+func parseRecipientHex(s string) (hpke.PublicKey, error) {
 	b, err := hex.DecodeString(s)
 	if err != nil {
 		return nil, fmt.Errorf("recipient key is not hex")
 	}
-	return ecdh.X25519().NewPublicKey(b)
+	return envelope.ParsePublicKey(b)
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {

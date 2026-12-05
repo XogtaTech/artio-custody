@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/xogtatech/artio-custody/core/tlsconf"
 )
 
 // HashiCorp Vault as the key custodian, from section 11:
@@ -129,7 +131,7 @@ func NewVaultProvider(ctx context.Context, cfg VaultConfig) (*VaultProvider, err
 		return nil, errors.New("keys: Vault needs either a token or an AppRole role_id and secret_id")
 	}
 
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	tlsCfg := &tls.Config{MinVersion: tlsconf.OutsideMinVersion()}
 	if cfg.CACertFile != "" {
 		pem, err := os.ReadFile(cfg.CACertFile)
 		if err != nil {
