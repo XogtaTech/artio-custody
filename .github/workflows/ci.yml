@@ -1,0 +1,58 @@
+# Runs on GitHub (XogtaTech/artio-custody) on every push and pull request.
+# ci/check.sh is the gate; this workflow gives it what it needs and runs it.
+#
+# Siblings: none. Every replace in this repository points inside it
+# (e.g. vaultsvc/go.mod: replace .../artio-custody/core => ../core), and
+# go.work names only its own seven modules.
+#
+# Postgres is provided so the store tests in vaultsvc, rotatesvc and
+# tokenizesvc/batch actually run: they read TOKENIZATION_TEST_DSN and skip
+# without it. The service mirrors `make db-up`. The DR tests
+# (tokenizesvc/batch/dr_test.go) need a primary, a synchronous standby and
+# permission to kill them (`make dr-up`), which a hosted runner's service
+# containers cannot give; they skip here and are run with `make test-dr`.
+
+name: ci
+
+on:
+  push:
+    branches: [main, "**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ci/check.sh
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: dev
+          POSTGRES_DB: tokenization
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d tokenization"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TOKENIZATION_TEST_DSN: postgres://postgres:dev@127.0.0.1:5432/tokenization?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
+
+      - name: ci/check.sh
+        run: sh ci/check.sh
