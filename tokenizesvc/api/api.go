@@ -8,14 +8,14 @@ import (
 	"time"
 
 	"github.com/xogtatech/artio-custody/core/index"
-	"github.com/xogtatech/artio-custody/core/obs"
-	"github.com/xogtatech/artio-custody/core/obs/health"
-	"github.com/xogtatech/artio-custody/core/obs/metrics"
 	"github.com/xogtatech/artio-custody/core/pan"
 	"github.com/xogtatech/artio-custody/core/shard"
 	"github.com/xogtatech/artio-custody/core/token"
 	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
 	"github.com/xogtatech/artio-custody/tokenizesvc/pgstore"
+	"github.com/xogtatech/artio-ingest/artio-obs"
+	"github.com/xogtatech/artio-ingest/artio-obs/health"
+	"github.com/xogtatech/artio-ingest/artio-obs/metrics"
 )
 
 // MaxRequestBytes bounds an interactive request body.

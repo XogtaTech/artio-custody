@@ -37,9 +37,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xogtatech/artio-custody/core/obs/metrics"
 	"github.com/xogtatech/artio-custody/core/token"
 	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
+	"github.com/xogtatech/artio-ingest/artio-obs/metrics"
 )
 
 // ErrShuttingDown is returned to callers waiting when the batcher stops.

@@ -36,11 +36,11 @@ import (
 	"github.com/xogtatech/artio-custody/core/fault"
 	"github.com/xogtatech/artio-custody/core/gcmsiv"
 	"github.com/xogtatech/artio-custody/core/keys"
-	"github.com/xogtatech/artio-custody/core/obs/metrics"
 	"github.com/xogtatech/artio-custody/core/pan"
-	"github.com/xogtatech/artio-custody/core/reqid"
 	"github.com/xogtatech/artio-custody/core/token"
 	"github.com/xogtatech/artio-custody/vaultsvc/vaultstore"
+	"github.com/xogtatech/artio-ingest/artio-obs/metrics"
+	"github.com/xogtatech/artio-ingest/artio-obs/reqid"
 )
 
 // ErrTokensNotFound reports tokens the vault has no record of.

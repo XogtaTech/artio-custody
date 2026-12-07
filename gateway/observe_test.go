@@ -11,10 +11,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/xogtatech/artio-custody/core/obs/metrics"
-	"github.com/xogtatech/artio-custody/core/obs/trace"
-	"github.com/xogtatech/artio-custody/core/reqid"
 	"github.com/xogtatech/artio-custody/gateway"
+	"github.com/xogtatech/artio-ingest/artio-obs/metrics"
+	"github.com/xogtatech/artio-ingest/artio-obs/reqid"
+	"github.com/xogtatech/artio-ingest/artio-obs/trace"
 )
 
 type memExporter struct {

@@ -189,7 +189,7 @@ func TestGatewayHoldsNoKeyMaterial(t *testing.T) {
 		"github.com/xogtatech/artio-custody/core/keys",
 		"github.com/xogtatech/artio-custody/core/index",
 		"github.com/xogtatech/artio-custody/core/gcmsiv",
-		"github.com/xogtatech/artio-custody/core/hygiene",
+		"github.com/xogtatech/artio-keyring/core/hygiene",
 		"github.com/xogtatech/artio-custody/core/shard",
 	}
 	deps := string(out)

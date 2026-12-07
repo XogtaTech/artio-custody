@@ -39,10 +39,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/xogtatech/artio-custody/core/hygiene"
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/rotatesvc"
+	"github.com/xogtatech/artio-keyring/core/hygiene"
 )
 
 func main() {

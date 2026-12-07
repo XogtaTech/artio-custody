@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/xogtatech/artio-custody/core/envelope"
-	"github.com/xogtatech/artio-custody/core/obs"
-	"github.com/xogtatech/artio-custody/core/obs/health"
 	"github.com/xogtatech/artio-custody/core/pan"
 	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-ingest/artio-obs"
+	"github.com/xogtatech/artio-ingest/artio-obs/health"
 )
 
 // HTTP transport for the vault service.

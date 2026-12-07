@@ -27,9 +27,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/xogtatech/artio-custody/core/obs"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/gateway"
+	"github.com/xogtatech/artio-ingest/artio-obs"
 )
 
 func main() {

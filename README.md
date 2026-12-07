@@ -30,14 +30,12 @@ core/         shared library — no non-stdlib dependencies, test or otherwise
   pan/        PAN validation, constant-width packing, zeroization
   gcmsiv/     AES-GCM-SIV (RFC 8452) with a caller-supplied nonce
   keys/       key material off the Go heap, mlock'd, capability-split
-  hygiene/    mlockall / RLIMIT_CORE / PR_SET_DUMPABLE, build-tagged
   index/      pan_hmac = HMAC-SHA256(k_index, PAN)[:12], partition routing
   token/      8-byte CSPRNG tokens, nonce derivation
   pg/         schema generation — partition bounds emitted from index routing
   shard/      mmap sorted shards, delta, watermark, compaction
   hmacwire/   fixed-width protocol to the HMAC service, and its client
   envelope/   HPKE streaming encryption to a recipient's key, for bulk export
-  reqid/      request correlation across service boundaries
   keys/vault  HashiCorp Vault KV v2 + AppRole, over stdlib http
   cmd/schemagen
 
@@ -429,8 +427,11 @@ listener — on purpose: section 11 wants that process shipping nothing to
 a collector that might also receive a crash report.
 
 Tracing is off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set; `LOG_FORMAT=text`
-restores plain logs. `core/obs` is a copy of `artio-ingest/artio-obs`, kept
-dependency-free; the stack it reports into is `artio-ingest/deploy/observability`.
+restores plain logs. The instrumentation, request ids included, is
+`artio-ingest/artio-obs`, required by version (it has no dependencies beyond
+the standard library); the stack it reports into is
+`artio-ingest/deploy/observability`. Memory hygiene (mlockall, RLIMIT_CORE,
+PR_SET_DUMPABLE) is `artio-keyring/core/hygiene`, the one copy both products use.
 `deploy/testenv/up.sh` starts every service with an admin listener and
 publishes the gateway's on 19464.
 

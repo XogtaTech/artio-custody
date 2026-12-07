@@ -45,10 +45,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/xogtatech/artio-custody/core/obs"
-	"github.com/xogtatech/artio-custody/core/obs/metrics"
-	"github.com/xogtatech/artio-custody/core/obs/trace"
-	"github.com/xogtatech/artio-custody/core/reqid"
+	"github.com/xogtatech/artio-ingest/artio-obs"
+	"github.com/xogtatech/artio-ingest/artio-obs/metrics"
+	"github.com/xogtatech/artio-ingest/artio-obs/reqid"
+	"github.com/xogtatech/artio-ingest/artio-obs/trace"
 )
 
 // MaxRequestBytes bounds a request body.

@@ -245,7 +245,7 @@ counts"; section 13 requires the gateway to be the single entry point.
 later — saw only the gateway's credential and recorded `principal=gateway`.
 Neither audit was complete alone, and correlating them needed a timestamp join.
 
-**Code:** `core/reqid` propagates a request identifier. The gateway generates
+**Code:** `reqid` (in `artio-ingest/artio-obs`) propagates a request identifier. The gateway generates
 one per request, echoes it to the caller, and stamps it on every upstream call;
 the vault and tokenize services pick it up and record it alongside their own
 view. The two trails now join on `request_id`:

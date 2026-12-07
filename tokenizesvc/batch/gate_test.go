@@ -19,11 +19,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xogtatech/artio-custody/core/index"
-	"github.com/xogtatech/artio-custody/core/obs/metrics"
 	"github.com/xogtatech/artio-custody/core/shard"
 	"github.com/xogtatech/artio-custody/core/token"
 	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
 	"github.com/xogtatech/artio-custody/tokenizesvc/pgstore"
+	"github.com/xogtatech/artio-ingest/artio-obs/metrics"
 )
 
 // unreachableStore is a store whose every query fails.

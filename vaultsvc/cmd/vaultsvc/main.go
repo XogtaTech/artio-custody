@@ -33,12 +33,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/xogtatech/artio-custody/core/hygiene"
 	"github.com/xogtatech/artio-custody/core/keys"
-	"github.com/xogtatech/artio-custody/core/obs"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/vaultsvc"
 	"github.com/xogtatech/artio-custody/vaultsvc/vaultstore"
+	"github.com/xogtatech/artio-ingest/artio-obs"
+	"github.com/xogtatech/artio-keyring/core/hygiene"
 )
 
 func main() {

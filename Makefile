@@ -26,7 +26,7 @@ DEV_PLATFORM ?= linux/arm64
 GOIMAGE      ?= golang:1.26-alpine
 
 # --cap-add IPC_LOCK and --ulimit memlock=-1 are what let mlockall succeed;
-# without them core/hygiene correctly fails closed.
+# without them hygiene (artio-keyring/core/hygiene) correctly fails closed.
 DOCKER_GO = docker run --rm --platform $(DEV_PLATFORM) \
 	--cap-add IPC_LOCK --ulimit memlock=-1 \
 	-v "$(CURDIR)":/src -w /src $(GOIMAGE)
@@ -103,11 +103,11 @@ test-linux:
 .PHONY: test-hygiene
 test-hygiene:
 	@echo "--- with IPC_LOCK: all three protections must apply ---"
-	@$(DOCKER_GO) sh -c '$(GO) test ./core/hygiene/ ./core/keys/ -v -run "TestApply|TestLocked"'
+	@$(DOCKER_GO) sh -c '$(GO) test github.com/xogtatech/artio-keyring/core/hygiene ./core/keys/ -v -run "TestApply|TestLocked"'
 	@echo "--- without IPC_LOCK: mlockall must fail, and say how to fix it ---"
 	@docker run --rm --platform $(DEV_PLATFORM) --ulimit memlock=65536 \
 		-v "$(CURDIR)":/src -w /src $(GOIMAGE) \
-		sh -c '$(GO) test ./core/hygiene/ -v -run TestApply'
+		sh -c '$(GO) test github.com/xogtatech/artio-keyring/core/hygiene -v -run TestApply'
 
 # --- database -------------------------------------------------------------
 

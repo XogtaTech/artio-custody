@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/xogtatech/artio-custody/core/envelope"
-	"github.com/xogtatech/artio-custody/core/reqid"
 	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-ingest/artio-obs/reqid"
 )
 
 // Bulk detokenize export — section 7's "the output file is your largest

@@ -26,10 +26,10 @@ import (
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/pan"
 	"github.com/xogtatech/artio-custody/core/pg"
-	"github.com/xogtatech/artio-custody/core/reqid"
 	"github.com/xogtatech/artio-custody/core/token"
 	"github.com/xogtatech/artio-custody/vaultsvc"
 	"github.com/xogtatech/artio-custody/vaultsvc/vaultstore"
+	"github.com/xogtatech/artio-ingest/artio-obs/reqid"
 )
 
 func newPool(t *testing.T) *pgxpool.Pool {

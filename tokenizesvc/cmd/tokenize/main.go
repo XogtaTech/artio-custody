@@ -39,13 +39,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xogtatech/artio-custody/core/hmacwire"
-	"github.com/xogtatech/artio-custody/core/obs"
 	"github.com/xogtatech/artio-custody/core/shard"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/tokenizesvc/api"
 	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
 	"github.com/xogtatech/artio-custody/tokenizesvc/pgstore"
 	"github.com/xogtatech/artio-custody/tokenizesvc/vaultclient"
+	"github.com/xogtatech/artio-ingest/artio-obs"
 )
 
 func main() {
