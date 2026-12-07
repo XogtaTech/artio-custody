@@ -238,9 +238,14 @@ func (s *Server) Serve() error {
 			return nil
 		}
 		s.conns[conn] = struct{}{}
+		// Counted under the lock that Close takes to set closing, so a
+		// connection accepted here is either counted before Close waits or
+		// refused above. Added after unlocking, it could be counted after
+		// Wait had already returned, and Close would return while it was
+		// still being handled, with the key its caller destroys next.
+		s.wg.Add(1)
 		s.mu.Unlock()
 
-		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
 			defer func() { <-s.sem }()
