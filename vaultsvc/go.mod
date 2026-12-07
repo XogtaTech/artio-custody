@@ -4,7 +4,7 @@ go 1.26.11
 
 require (
 	github.com/jackc/pgx/v5 v5.10.0
-	github.com/xogtatech/artio-custody/core v0.0.0
+	github.com/xogtatech/artio-custody/core v0.0.0-20261207133112-f84ae16a4a42
 )
 
 require (
@@ -14,7 +14,3 @@ require (
 	golang.org/x/sync v0.22.0 // indirect
 	golang.org/x/text v0.41.0 // indirect
 )
-
-replace github.com/xogtatech/artio-custody/core => ../core
-
-replace github.com/xogtatech/artio-custody/fileio => ../fileio

@@ -19,8 +19,11 @@ Where the code departs from the design, it is recorded in
 ## Layout
 
 Separate Go modules per service over one shared library, tied together by
-`go.work`. Each service module carries a `replace` directive so it also builds
-standalone, for per-service CI and container builds.
+`go.work`, which builds every service against the library as it is in the
+checkout. No go.mod has a `replace` directive: each service requires `core` at
+a pseudo-version of a pushed commit, so a service also
+builds standalone from its module path, e.g.
+`go install github.com/xogtatech/artio-custody/vaultsvc/cmd/vaultsvc@<commit>`.
 
 ```
 core/         shared library — no non-stdlib dependencies, test or otherwise

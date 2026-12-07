@@ -1,9 +1,9 @@
 # Runs on GitHub (XogtaTech/artio-custody) on every push and pull request.
 # ci/check.sh is the gate; this workflow gives it what it needs and runs it.
 #
-# Siblings: none. Every replace in this repository points inside it
-# (e.g. vaultsvc/go.mod: replace .../artio-custody/core => ../core), and
-# go.work names only its own seven modules.
+# Siblings: none. No go.mod has a replace directive: the services require
+# core at a pseudo-version of a pushed commit, and go.work names only this
+# repository's seven modules, so CI builds them against core as it is here.
 #
 # Postgres is provided so the store tests in vaultsvc, rotatesvc and
 # tokenizesvc/batch actually run: they read TOKENIZATION_TEST_DSN and skip
