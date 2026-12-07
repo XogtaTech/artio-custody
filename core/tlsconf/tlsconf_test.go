@@ -142,3 +142,21 @@ func TestOutsideMinVersion(t *testing.T) {
 		t.Fatal("ARTIO_TLS_MIN=1.2 did not lower the floor")
 	}
 }
+
+func TestSkipVerifyFromEnv(t *testing.T) {
+	for _, c := range []struct {
+		val     string
+		want    bool
+		wantErr bool
+	}{
+		{"", false, false}, {"false", false, false}, {"0", false, false}, {"FALSE", false, false},
+		{"true", true, false}, {"1", true, false}, {" True ", true, false},
+		{"yes", false, true}, {"no", false, true}, {"off", false, true},
+	} {
+		t.Setenv("ARTIO_TEST_SKIP_VERIFY", c.val)
+		got, err := SkipVerifyFromEnv("ARTIO_TEST_SKIP_VERIFY")
+		if got != c.want || (err != nil) != c.wantErr {
+			t.Errorf("%q: got %v, %v; want %v, error %v", c.val, got, err, c.want, c.wantErr)
+		}
+	}
+}

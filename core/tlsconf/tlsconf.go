@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -108,4 +109,21 @@ func poolFrom(path string) (*x509.CertPool, error) {
 		return nil, fmt.Errorf("tlsconf: %s contains no usable certificates", path)
 	}
 	return pool, nil
+}
+
+// SkipVerifyFromEnv reads a boolean such as VAULT_SKIP_VERIFY the way Vault's
+// own client does: unset or empty is false, a value strconv.ParseBool accepts
+// (1, t, true, 0, f, false, any case) is that value, and anything else is an
+// error. It used to be "any non-empty value", so VAULT_SKIP_VERIFY=false turned
+// verification off, the opposite of what it says.
+func SkipVerifyFromEnv(name string) (bool, error) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%s=%q is not a boolean (use true or false)", name, v)
+	}
+	return b, nil
 }
