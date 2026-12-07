@@ -126,9 +126,12 @@ db-up:
 	docker run -d --name $(PG) \
 		-e POSTGRES_PASSWORD=dev -e POSTGRES_DB=tokenization \
 		-p $(PGPORT):5432 postgres:17-alpine >/dev/null
+	@# -h: over TCP. The image's entrypoint first runs a temporary server on the
+	@# socket alone to initialise, then restarts it; asked on the socket,
+	@# pg_isready says ready inside that window and the next command fails.
 	@printf "waiting for postgres"; \
 	for i in $$(seq 1 60); do \
-		if docker exec $(PG) pg_isready -U postgres -q 2>/dev/null; then \
+		if docker exec $(PG) pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; then \
 			echo " ready on localhost:$(PGPORT)"; exit 0; fi; \
 		printf "."; sleep 1; \
 	done; echo " timed out"; exit 1
@@ -163,9 +166,10 @@ dr-up: dr-down
 		postgres:17-alpine \
 		-c wal_level=replica -c max_wal_senders=8 -c hot_standby=on \
 		-c synchronous_commit=remote_apply >/dev/null
+	@# Over TCP, as in db-up: the socket also answers during initialisation.
 	@printf "waiting for primary"; \
 	for i in $$(seq 1 60); do \
-		docker exec $(DR_PRIMARY) pg_isready -U postgres -q 2>/dev/null && break; \
+		docker exec $(DR_PRIMARY) pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null && break; \
 		printf "."; sleep 1; done; echo " ready"
 	@# The official image's pg_hba has no replication entry.
 	@docker exec $(DR_PRIMARY) sh -c \
