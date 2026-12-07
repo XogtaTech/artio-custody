@@ -445,3 +445,20 @@ plus what the repository has beyond Go. It prints, on success, the list of
 things it does not cover — the live databases, the cloud accounts, the
 fuzzers beyond their seed corpus. A gate that quietly covers less than the
 reader assumes is how a guarantee turns back into a habit.
+
+### What CI runs
+
+Every push and pull request (`.github/workflows/ci.yml`):
+
+- `ci/check.sh` twice, against a PostgreSQL 17 service and against
+  PostgreSQL 18, with `TOKENIZATION_TEST_DSN` set, so the store tests in
+  `vaultsvc`, `rotatesvc` and `tokenizesvc/batch` run rather than skip.
+- `make dr-up` and `make test-dr`: a primary and a synchronous standby
+  (PostgreSQL 17) started with plain docker, and the section 9 ordering-rule
+  tests in `tokenizesvc/batch/dr_test.go`, which kill the standby and the
+  primary by container name.
+
+Not run in CI: the load rig (`ARTIO_CUSTODY_LOAD`), the containerised test
+environment under `deploy/testenv` (its drills, failback and rotation
+rehearsal), and HashiCorp Vault, which the services reach only through
+fakes in the tests.
