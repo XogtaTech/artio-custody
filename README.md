@@ -305,8 +305,9 @@ All seven invariants in the design's appendix are covered.
 ## A note on the replication gate
 
 `pgstore.Store` refuses to assign unless a commit would actually wait for a
-standby: `synchronous_standby_names` non-empty, `synchronous_commit` at
-`remote_write` or stronger, and a standby genuinely in sync state. Section 9
+standby: `synchronous_standby_names` non-empty, `synchronous_commit` at `on`
+or `remote_apply` (`remote_write` is refused: it waits only for the standby's
+OS buffers, which a standby crash loses), and a standby genuinely in sync state. Section 9
 calls for a hard gate in the assignment path rather than a dashboard alert,
 because Postgres enforces durability but cannot notice that the setting has been
 cleared under pressure.

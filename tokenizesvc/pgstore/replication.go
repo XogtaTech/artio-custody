@@ -18,8 +18,8 @@ import (
 // mapping never existed anywhere else.
 //
 // Postgres enforces the durability half: with synchronous_standby_names set and
-// synchronous_commit at remote_write or stronger, COMMIT blocks until the
-// standby confirms. What Postgres cannot enforce is that the setting is still
+// synchronous_commit at on or stronger, COMMIT blocks until the standby has
+// flushed the WAL. What Postgres cannot enforce is that the setting is still
 // there. The design is explicit that the runbook must say not to clear it under
 // pressure — which means something has to notice when it has been.
 //
@@ -31,8 +31,9 @@ var ErrReplicationNotEnforced = errors.New("pgstore: synchronous replication is 
 
 // ReplicationStatus describes what the primary is actually doing.
 type ReplicationStatus struct {
-	// SynchronousCommit is the server-wide setting. remote_write or stronger
-	// is required; local and off do not wait for a standby at all.
+	// SynchronousCommit is the server-wide setting. on or remote_apply is
+	// required: local and off do not wait for a standby at all, and
+	// remote_write waits only for the standby's OS buffers (see Enforcing).
 	SynchronousCommit string
 
 	// SynchronousStandbyNames is the standby set. Empty means no commit ever
@@ -52,16 +53,26 @@ type ReplicationStatus struct {
 	InRecovery bool
 }
 
-// Enforcing reports whether a commit will actually wait for a standby.
+// Enforcing reports whether a commit will actually wait for a standby to make
+// it durable.
+//
+// remote_write is not in the accepted set. It guarantees only that the
+// standby's operating system has the WAL in its buffers; a standby OS crash
+// loses it, which is exactly the orphaned token section 9 exists to prevent.
+// The 50M measurement (artio-ingest docs/measurements/50m-ebcdic) recorded
+// this as an open finding — "on is the correct floor" — and Artio Keyring's
+// gate already refuses it; this one accepted it until now. on waits for the
+// standby's fsync, which is what makes promotion safe.
 func (r ReplicationStatus) Enforcing() bool {
 	if r.InRecovery || r.SynchronousStandbyNames == "" {
 		return false
 	}
 	switch r.SynchronousCommit {
-	case "remote_apply", "remote_write", "on":
+	case "remote_apply", "on":
 		return len(r.SyncStandbys) > 0
 	default:
-		// local and off acknowledge on the primary's own flush.
+		// local and off acknowledge on the primary's own flush; remote_write on
+		// the standby's OS buffers, which a standby crash loses.
 		return false
 	}
 }
@@ -78,6 +89,9 @@ func (r ReplicationStatus) Explain() string {
 	case r.SynchronousCommit == "local" || r.SynchronousCommit == "off":
 		return fmt.Sprintf("synchronous_commit is %q, which acknowledges on the primary's "+
 			"own flush and never waits for DR", r.SynchronousCommit)
+	case r.SynchronousCommit == "remote_write":
+		return `synchronous_commit is "remote_write", which guarantees only that the ` +
+			`standby's OS buffers hold the WAL; a standby OS crash loses it. "on" is the floor`
 	case len(r.SyncStandbys) == 0 && len(r.AsyncStandbys) > 0:
 		return fmt.Sprintf("standbys %v are connected but none is in sync state; "+
 			"synchronous_standby_names is %q — check the application_name each standby reports",

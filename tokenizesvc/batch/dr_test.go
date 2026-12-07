@@ -176,8 +176,8 @@ func TestDRTopologyIsSynchronous(t *testing.T) {
 	if !status.Enforcing() {
 		t.Fatalf("replication is not being enforced: %s", status.Explain())
 	}
-	if status.SynchronousCommit != "remote_apply" && status.SynchronousCommit != "remote_write" {
-		t.Errorf("synchronous_commit = %q; section 9 wants remote_write or remote_apply",
+	if status.SynchronousCommit != "remote_apply" && status.SynchronousCommit != "on" {
+		t.Errorf("synchronous_commit = %q; section 9 wants on or remote_apply",
 			status.SynchronousCommit)
 	}
 	if len(status.SyncStandbys) == 0 {
