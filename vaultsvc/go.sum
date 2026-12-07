@@ -16,8 +16,8 @@ github.com/stretchr/testify v1.3.0/go.mod h1:M5WIy9Dh21IEIfnGCwXGc5bZfKNJtfHm1UV
 github.com/stretchr/testify v1.7.0/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
 github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
-github.com/xogtatech/artio-custody/core v0.0.0-20261207133112-f84ae16a4a42 h1:xJg0wcKLBxpvo8/cwsT//hw4zbXIQQzK+9+IRNKVmEA=
-github.com/xogtatech/artio-custody/core v0.0.0-20261207133112-f84ae16a4a42/go.mod h1:cmleOofyUGUGFpMDvGDxsvVt8fKjZr4v4J2DkN01hDw=
+github.com/xogtatech/artio-custody/core v0.0.0-20261207151444-1253aa95f693 h1:9/cPG14qznsHBwg5LnwFFGXzX4h3Kb6/WmOGKLaJYMw=
+github.com/xogtatech/artio-custody/core v0.0.0-20261207151444-1253aa95f693/go.mod h1:cmleOofyUGUGFpMDvGDxsvVt8fKjZr4v4J2DkN01hDw=
 github.com/xogtatech/artio-ingest/artio-obs v0.0.0-20261207135843-f4800a2f7082 h1:2ulD/puLVumUcoeXjquJ9diiIDOodElOY5LCFcd1p3g=
 github.com/xogtatech/artio-ingest/artio-obs v0.0.0-20261207135843-f4800a2f7082/go.mod h1:CRgPn92cqbaeE9Mit9HgENqhKgB1tTJx1gYNR3CTUDI=
 github.com/xogtatech/artio-keyring/core v0.0.0-20261207151206-87a4ec61efca h1:Nyyy850s3pMyrslw5708AhZzZLm1LnNo3qPxCQ0xh+A=

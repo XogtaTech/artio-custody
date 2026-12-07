@@ -1,4 +1,4 @@
-github.com/xogtatech/artio-custody/core v0.0.0-20261207133112-f84ae16a4a42 h1:xJg0wcKLBxpvo8/cwsT//hw4zbXIQQzK+9+IRNKVmEA=
-github.com/xogtatech/artio-custody/core v0.0.0-20261207133112-f84ae16a4a42/go.mod h1:cmleOofyUGUGFpMDvGDxsvVt8fKjZr4v4J2DkN01hDw=
+github.com/xogtatech/artio-custody/core v0.0.0-20261207151444-1253aa95f693 h1:9/cPG14qznsHBwg5LnwFFGXzX4h3Kb6/WmOGKLaJYMw=
+github.com/xogtatech/artio-custody/core v0.0.0-20261207151444-1253aa95f693/go.mod h1:cmleOofyUGUGFpMDvGDxsvVt8fKjZr4v4J2DkN01hDw=
 github.com/xogtatech/artio-ingest/artio-obs v0.0.0-20261207135843-f4800a2f7082 h1:2ulD/puLVumUcoeXjquJ9diiIDOodElOY5LCFcd1p3g=
 github.com/xogtatech/artio-ingest/artio-obs v0.0.0-20261207135843-f4800a2f7082/go.mod h1:CRgPn92cqbaeE9Mit9HgENqhKgB1tTJx1gYNR3CTUDI=
