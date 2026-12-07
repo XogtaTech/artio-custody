@@ -9,8 +9,12 @@
 # tokenizesvc/batch actually run: they read TOKENIZATION_TEST_DSN and skip
 # without it. The service mirrors `make db-up`. The DR tests
 # (tokenizesvc/batch/dr_test.go) need a primary, a synchronous standby and
-# permission to kill them (`make dr-up`), which a hosted runner's service
-# containers cannot give; they skip here and are run with `make test-dr`.
+# permission to kill them, which service containers cannot give; they skip in
+# the check job and run in the dr job, which builds that topology with plain
+# docker (`make dr-up`) and runs `make test-dr` against it.
+#
+# The check job runs twice: PostgreSQL 17, the version `make db-up`, `make
+# dr-up` and deploy/testenv start, and PostgreSQL 18, the current release.
 
 name: ci
 
@@ -28,12 +32,16 @@ concurrency:
 
 jobs:
   check:
-    name: ci/check.sh
+    name: ci/check.sh (PostgreSQL ${{ matrix.postgres }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["17", "18"]
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:${{ matrix.postgres }}-alpine
         env:
           POSTGRES_PASSWORD: dev
           POSTGRES_DB: tokenization
@@ -56,3 +64,32 @@ jobs:
 
       - name: ci/check.sh
         run: sh ci/check.sh
+
+  # Section 9's ordering rule against a primary and a real synchronous
+  # standby: no token is emitted before its mapping is on both, the standby
+  # going down stops emission, and killing the primary mid-batch strands
+  # nothing. The tests kill the containers by name, so they are run with
+  # plain docker on the runner rather than as service containers.
+  dr:
+    name: DR topology (make test-dr)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
+
+      - name: make dr-up
+        run: make dr-up
+
+      - name: make test-dr
+        run: make test-dr
+
+      - name: Container logs on failure
+        if: failure()
+        run: |
+          docker logs --tail 80 tok-pg-dr-primary || true
+          docker logs --tail 80 tok-pg-dr-standby || true
