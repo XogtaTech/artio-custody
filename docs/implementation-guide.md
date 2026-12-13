@@ -119,7 +119,7 @@ deployment substitutes real Shamir unseal, real AppRole secret-id delivery, and
 TLS-pinned Vault — see section 11 of the design for the keystore trade-offs.
 
 **Credentials as files.** The credentials that unlock key material are read
-from files where possible: `-vault-secret-id-file` (or `VAULT_SECRET_ID_FILE`)
+from files: `-vault-secret-id-file` (or `VAULT_SECRET_ID_FILE`)
 for the AppRole secret_id, `-vault-token-file` (or `VAULT_TOKEN_FILE`) for a
 static Vault token, and `-vault-credential-file` (or `VAULT_CREDENTIAL_FILE`)
 for the tokenize service's store credential. Each file must be a regular file
@@ -128,39 +128,41 @@ Docker and Kubernetes secrets with mode 0400 and systemd `LoadCredential=`
 provide exactly that; anything looser is refused at startup, as the key file
 and principals file already were. The inline forms (`VAULT_SECRET_ID`,
 `VAULT_TOKEN`, `VAULT_CREDENTIAL`, `-vault-secret-id`, `-vault-token`,
-`-vault-credential`) still work for compatibility, and each service logs one
-warning per credential at startup, naming the variable or flag (never the
-value) and recommending the `_FILE` form. An environment variable can be read
+`-vault-credential`) are refused by default: a startup error naming the
+variable or flag (never the value), the `_FILE` form to use, and the opt-in.
+An environment variable can be read
 by anything that can read the process environment, and a flag by anything that
 can list processes. Each service removes these variables from its environment
 once it has read them, but cannot scrub `/proc/<pid>/environ`. Giving one
 credential both ways is refused.
 
-**Strict mode.** `-require-secret-files` on hmacsvc, vaultsvc, tokenize,
-rotate, filetokenize and fileexport — or `ARTIO_REQUIRE_SECRET_FILES=1` in
-their environment, the same switch Artio Keyring reads — refuses the inline
-forms entirely: a credential supplied inline is a startup error naming the
-variable or flag and asking for its `_FILE` form, and one supplied both ways
-is an error too. Lenient is the default only so existing deployments keep
-starting; production should run strict:
+**Opting in to inline secrets.** Where a file truly cannot be provided,
+`-allow-env-secrets` on hmacsvc, vaultsvc, tokenize, rotate, filetokenize and
+fileexport — or `ARTIO_ALLOW_ENV_SECRETS=1` in their environment, the switch
+every Artio component reads — accepts the inline forms, and each service logs
+one warning per credential at startup naming the variable or flag and
+recommending its `_FILE` form. A credential supplied both ways is an error in
+either mode. `-require-secret-files` and `ARTIO_REQUIRE_SECRET_FILES=1`, which
+turned strict mode on before it was the default, are still accepted as aliases
+of it; set together with the opt-in, they win:
 
 ```
 VAULT_SECRET_ID_FILE=/run/credentials/hmacsvc/secret-id \
-  hmacsvc -require-secret-files -vault-addr https://vault:8200 -vault-role-id … -key-version 1
+  hmacsvc -vault-addr https://vault:8200 -vault-role-id … -key-version 1
 ```
 
 **DSNs.** A Postgres DSN with a password in it is treated as a credential:
 give it as a file — `TOKENIZE_DSN_FILE`, `VAULT_DSN_FILE`, `ROTATE_DSN_FILE`,
 or `-dsn-file` on tokenize, vaultsvc and rotate — holding the whole DSN, mode
 0400, owned by the service user. Inline (`TOKENIZE_DSN`, `VAULT_DSN`,
-`ROTATE_DSN`, `-dsn`) it is warned about, and refused under strict mode. A DSN
+`ROTATE_DSN`, `-dsn`) it is refused, unless opted in, when it is warned about. A DSN
 without a password (`passfile=` in the DSN, `PGPASSFILE`, or certificate
 authentication) is plain configuration and may stay inline in either mode
 (deviations §24):
 
 ```
 VAULT_DSN_FILE=/etc/xogta/custody/vault-dsn VAULT_SECRET_ID_FILE=/etc/xogta/custody/vaultsvc-secret-id \
-  vaultsvc -require-secret-files -vault-addr https://vault:8200 -vault-role-id … -principals …
+  vaultsvc -vault-addr https://vault:8200 -vault-role-id … -principals …
 ```
 
 **On the crypto nodes**, memory hygiene is applied before any key exists in the
@@ -211,11 +213,11 @@ including Postgres with synchronous replication to a standby.
   or `-dev-allow-plaintext` (dev).
 - **tokenizesvc**: `-dsn-file` (or `-dsn`), `-hmac-socket`, `-shard-dir`, `-partitions`,
   `-vault-endpoint`, `VAULT_CREDENTIAL_FILE` (or `VAULT_CREDENTIAL`),
-  `-dev-allow-unreplicated` (initial load only), `-require-secret-files`.
+  `-dev-allow-unreplicated` (initial load only), `-allow-env-secrets` (only where a file cannot be used).
 - **vaultsvc**: `-dsn-file` (or `-dsn`), `-vault-addr`, `-vault-role-id`, `-vault-secret-id-file`,
-  `-principals`, `-dek-versions`, `-current-dek`, `-require-secret-files`.
+  `-principals`, `-dek-versions`, `-current-dek`, `-allow-env-secrets` (only where a file cannot be used).
 - **hmacsvc**: `-socket`, `-vault-addr`, `-vault-role-id`, `-vault-secret-id-file`,
-  `-key-version`, `-require-secret-files`.
+  `-key-version`, `-allow-env-secrets` (only where a file cannot be used).
 
 ---
 
@@ -233,7 +235,7 @@ docker run --rm --network tok-app -v /feeds:/data \
   xogtatech/artio-custody-filetokenize \
   -in /data/cards.parquet -out /data/cards.tokenized.parquet \
   -endpoint http://tok-tokenize:8081 -pan-column pan -token-column token \
-  -require-secret-files -credential-file /run/secrets/credential \
+  -credential-file /run/secrets/credential \
   -client-cert ... -client-key ... -ca-cert ...   # mTLS in prod
 ```
 
@@ -251,7 +253,7 @@ docker run --rm --network tok-app -v /feeds:/data \
   xogtatech/artio-custody-fileexport \
   -in /data/tokens.parquet -out /data/pans.sealed -endpoint http://tok-vaultsvc:8443 \
   -token-column token -recipient-key /data/recipient.pub -recipient-name analytics \
-  -approvals alice,bob -require-secret-files -credential-file /run/secrets/credential
+  -approvals alice,bob -credential-file /run/secrets/credential
 ```
 
 The client reads the token column and calls `POST /v1/export` on the vault

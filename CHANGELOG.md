@@ -2,6 +2,41 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## Unreleased
+
+### Upgrade notes
+- **Breaking default: credentials supplied inline are refused.** hmacsvc,
+  vaultsvc, tokenize, rotate, filetokenize and fileexport now refuse a
+  credential given as a plain environment variable or command-line flag
+  (`VAULT_SECRET_ID`, `VAULT_TOKEN`, `VAULT_CREDENTIAL`,
+  `TOKENIZE_BATCH_CREDENTIAL`, `VAULT_EXPORT_CREDENTIAL`, their flags, and
+  `TOKENIZE_DSN` / `VAULT_DSN` / `ROTATE_DSN` / `-dsn` when the DSN carries a
+  password). The startup error names the variable or flag and its `_FILE` /
+  `-file` form. Move each to an owner-only file (mode 0400). One-line opt-out
+  where a file truly cannot be used: `-allow-env-secrets` or
+  `ARTIO_ALLOW_ENV_SECRETS=1` (inline is then accepted with one warning per
+  credential, as before).
+- `-require-secret-files` and `ARTIO_REQUIRE_SECRET_FILES` still parse, as
+  no-op aliases of the new default; set together with the opt-in, they win.
+  `ARTIO_REQUIRE_SECRET_FILES=0` does not opt out. An unrecognisable value of
+  either variable is a startup error.
+- Out of reach: variables a library reads by itself, such as libpq's
+  `PGPASSWORD`, are never seen by the services and so are not refused; do not
+  set them.
+
+### Added
+- `-allow-env-secrets` / `ARTIO_ALLOW_ENV_SECRETS` on every service and file
+  command that reads a credential.
+- core/keys: `SecretFilesRequired(require, allow)`, `AllowEnvSecretsEnv`,
+  `AllowEnvSecretsFlag`, `AllowEnvSecretsUsage`; fileio mirrors them.
+
+### Changed
+- core/keys `RequireSecretFiles` and fileio `RequireSecretFiles` are
+  deprecated wrappers of `SecretFilesRequired(flag, false)`, so they now return
+  strict unless `ARTIO_ALLOW_ENV_SECRETS` opts in.
+- deploy/testenv: the services no longer pass `-require-secret-files` (it is the
+  default); the file-path rehearsal passes the export credential as a file.
+
 ## v1.1.0
 
 ### Added

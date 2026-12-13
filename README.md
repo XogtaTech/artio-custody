@@ -57,7 +57,7 @@ section 10 requires. It is a short-lived operator tool, not a service: run it
 on the crypto node and do not leave it running.
 
 ```sh
-export ROTATE_DSN=...
+export ROTATE_DSN_FILE=/run/credentials/rotate/dsn   # owner-only, mode 0400
 W=$(rotate watermark -partitions 64)                       # A1
 # A2: hmacsvc -dual-write-versions 2
 #     tokenize -dual-write-table pan_index_v2 -dual-write-key-version 2
@@ -207,12 +207,12 @@ go run ./core/cmd/shardinit -dir ./var/shards -partitions 64
 go run ./hmacsvc/cmd/hmacsvc -socket ./var/hmac.sock -key-file ./var/keys.txt \
     -dev-allow-unprotected-memory
 
-VAULT_DSN=... go run ./vaultsvc/cmd/vaultsvc -addr 127.0.0.1:8443 \
+VAULT_DSN_FILE=./var/vault-dsn go run ./vaultsvc/cmd/vaultsvc -addr 127.0.0.1:8443 \
     -key-file ./var/keys.txt -principals ./var/vault-principals.json \
     -dev-allow-unprotected-memory -dev-allow-plaintext
 
 TOKENIZE_DSN_FILE=./var/tokenize-dsn VAULT_CREDENTIAL_FILE=./var/vault-credential go run ./tokenizesvc/cmd/tokenize \
-    -require-secret-files -addr 127.0.0.1:8081 -hmac-socket ./var/hmac.sock -shard-dir ./var/shards \
+    -addr 127.0.0.1:8081 -hmac-socket ./var/hmac.sock -shard-dir ./var/shards \
     -dev-allow-unreplicated -dev-allow-plaintext
 
 go run ./gateway/cmd/gateway -addr 127.0.0.1:8080 \
@@ -221,15 +221,19 @@ go run ./gateway/cmd/gateway -addr 127.0.0.1:8080 \
 ```
 
 - **Secrets.** Key material comes from HashiCorp Vault or a 0600 key file.
-  Pass credentials as files; the services refuse such a file if it is group-
-  or world-readable. The inline forms (the plain variable, or the flag without
-  `-file`) still work, but anything that can read the process environment or
-  list processes can read them, and each logs one startup warning naming it.
-  `-require-secret-files` (or `ARTIO_REQUIRE_SECRET_FILES=1`, the same name
-  Artio Keyring uses) refuses them: an inline credential, or one given both
-  ways, is a startup error. Use it for anything real.
+  Credentials come from files: the services refuse such a file if it is
+  group- or world-readable, and by default they refuse the inline forms (the
+  plain variable, or the flag without `-file`), because anything that can read
+  the process environment or list processes can read those. The refusal names
+  the variable or flag and the file form to use instead. Where a file truly
+  cannot be provided, `-allow-env-secrets` (or `ARTIO_ALLOW_ENV_SECRETS=1`, the
+  name every Artio component honours) accepts the inline forms, and each logs
+  one startup warning naming it. `-require-secret-files` and
+  `ARTIO_REQUIRE_SECRET_FILES=1` are still accepted, as aliases of the
+  default; set together with the opt-in, they win. A credential given both
+  ways is always a startup error.
 
-  | Credential | File form (preferred) | Inline form (warned; refused under strict) | Read by |
+  | Credential | File form | Inline form (refused unless `-allow-env-secrets`, then warned) | Read by |
   |---|---|---|---|
   | AppRole secret_id | `VAULT_SECRET_ID_FILE`, `-vault-secret-id-file` | `VAULT_SECRET_ID`, `-vault-secret-id` | hmacsvc, vaultsvc, rotate |
   | Static Vault token | `VAULT_TOKEN_FILE`, `-vault-token-file` | `VAULT_TOKEN`, `-vault-token` | hmacsvc, vaultsvc, rotate |
@@ -237,10 +241,12 @@ go run ./gateway/cmd/gateway -addr 127.0.0.1:8080 \
   | Batch tokenize bearer | `TOKENIZE_BATCH_CREDENTIAL_FILE`, `-credential-file` | `TOKENIZE_BATCH_CREDENTIAL`, `-credential` | filetokenize |
   | Export bearer | `VAULT_EXPORT_CREDENTIAL_FILE`, `-credential-file` | `VAULT_EXPORT_CREDENTIAL`, `-credential` | fileexport |
   | Postgres DSN with a password | `TOKENIZE_DSN_FILE` / `VAULT_DSN_FILE` / `ROTATE_DSN_FILE`, `-dsn-file` | `TOKENIZE_DSN` / `VAULT_DSN` / `ROTATE_DSN`, `-dsn` | tokenize / vaultsvc / rotate |
-  | Strict mode (a switch, not a secret) | | `ARTIO_REQUIRE_SECRET_FILES=1`, `-require-secret-files` | all of the above |
+  | Opt in to inline secrets (a switch, not a secret) | | `ARTIO_ALLOW_ENV_SECRETS=1`, `-allow-env-secrets` | all of the above |
 
   A DSN without a password (`passfile=` / `PGPASSFILE`, or certificate auth)
-  is configuration and may stay inline in either mode. See
+  is configuration and may stay inline in either mode. Variables a library
+  reads by itself, such as libpq's `PGPASSWORD`, are out of the services'
+  reach: nothing here refuses them, so do not set them. See
   [`docs/implementation-guide.md`](docs/implementation-guide.md) and
   [deviations §24](docs/deviations.md).
 - **`-dev-*` flags** stand in for production controls that cannot be met on a

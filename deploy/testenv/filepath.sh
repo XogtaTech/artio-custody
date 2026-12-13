@@ -15,6 +15,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . .testenv/approle.env
+# shellcheck source=deploy/testenv/secrets.sh
+. ./deploy/testenv/secrets.sh
 
 G="http://127.0.0.1:${GATEWAY_PORT}"
 TOKENIZE_URL="http://tok-tokenize:8081"
@@ -37,12 +39,16 @@ for l in sys.stdin:
     if str(r["id"])=="7": print(r["token"])'; }
 
 # The parser client, run as a one-shot container on the APP NETWORK ONLY. No
-# data or secrets network, no shard or hmac volume — only the file it reads.
+# data or secrets network, no shard or hmac volume — only the file it reads,
+# and, when PARSER_CRED_VOLUME names one, its own credential volume read-only
+# at /run/secrets (an inline credential is refused by default).
 run_parser() { # image name -- <args...>
   local image="$1"; shift
+  local cred=()
+  if [ -n "${PARSER_CRED_VOLUME:-}" ]; then cred=(-v "$PARSER_CRED_VOLUME":/run/secrets:ro); fi
   docker rm -f tok-filejob >/dev/null 2>&1
   docker run --rm --name tok-filejob --network tok-app \
-    -v "$WORK":/data "$image" "$@" >"$WORK/.job.out" 2>&1
+    -v "$WORK":/data ${cred[@]+"${cred[@]}"} "$image" "$@" >"$WORK/.job.out" 2>&1
   echo $?
 }
 
@@ -106,10 +112,11 @@ say "2. Bulk export end to end, through the separated parser"
 
 envtool -keygen -pub "$WORK/rcpt.pub" -priv "$WORK/rcpt.priv" || fail "keygen"
 
-rc=$(run_parser xogtatech/artio-custody-fileexport \
+printf '%s' "$EXPORT_CRED" | put_secret tok-cred-export credential
+rc=$(PARSER_CRED_VOLUME=tok-cred-export run_parser xogtatech/artio-custody-fileexport \
   -in /data/out.parquet -out /data/sealed.bin -endpoint "$VAULT_URL" \
   -token-column token -recipient-key /data/rcpt.pub -recipient-name analytics \
-  -approvals alice,bob -credential vault-export-credential-00000001)
+  -approvals alice,bob -credential-file /run/secrets/credential)
 if [ "$rc" = "0" ]; then
   pass "export sealed the rows: $(tr -d '\r' <"$WORK/.job.out" | grep -o 'rows=[0-9]*' | head -1)"
 else
