@@ -5,6 +5,8 @@ cd "$(dirname "$0")/../.."
 
 docker rm -f tok-vault tok-pg tok-pg-standby tok-hmac tok-vaultsvc tok-tokenize tok-gateway tok-b-hmac tok-b-vaultsvc tok-b-tokenize tok-b-gateway >/dev/null 2>&1
 for n in tok-edge tok-app tok-data tok-secrets; do docker network rm "$n" >/dev/null 2>&1; done
-for v in tok-standby tok-run tok-shards tok-conf tok-b-run tok-b-shards; do docker volume rm "$v" >/dev/null 2>&1; done
+for v in tok-standby tok-run tok-shards tok-conf tok-b-run tok-b-shards \
+         tok-cred-hmac tok-cred-vaultsvc tok-cred-tokenize tok-cred-rotate \
+         tok-b-cred-vaultsvc tok-b-cred-tokenize; do docker volume rm "$v" >/dev/null 2>&1; done
 rm -rf .testenv
 echo "test environment removed"

@@ -28,6 +28,9 @@
 # script cannot rehearse. Everything downstream of "Vault is unsealed and
 # serving" is real; the unseal is not.
 #
+# Credentials are files: each service mounts its own credential volume and runs
+# with -require-secret-files (deploy/testenv/secrets.sh lists them).
+#
 # There is also no TLS between services. The gateway's TLS is exercised
 # elsewhere; here the interesting properties are the segmentation and the Vault
 # policy enforcement, and a CA in every container would obscure both.
@@ -111,6 +114,8 @@ printf 'ROOT_TOKEN=%s\nGATEWAY_PORT=%s\nVAULT_PORT=%s\nPARTITIONS=%s\nPG_PASS=%s
   "$ROOT_TOKEN" "$GATEWAY_PORT" "$VAULT_PORT" "$PARTITIONS" "$PG_PASS" >> "$STATE/approle.env"
 # shellcheck disable=SC1090
 . "$STATE/approle.env"
+# shellcheck source=deploy/testenv/secrets.sh
+. ./deploy/testenv/secrets.sh
 ok "AppRoles issued, one identity per service"
 
 # ---------------------------------------------------------------- postgres --
@@ -232,7 +237,9 @@ docker run --rm -v tok-conf:/conf -v "$PWD/$STATE":/src:ro alpine sh -c \
   'cp /src/*.json /conf/ && chown -R 65532:65532 /conf && chmod 600 /conf/*' >/dev/null
 docker run --rm -v tok-run:/run/tok -v tok-shards:/shards alpine sh -c \
   'chown -R 65532:65532 /run/tok /shards' >/dev/null
-ok "shards, config and socket volumes prepared"
+# One credential volume per service, 0400 files; the gateway mounts none.
+site_secrets
+ok "shards, config, socket and per-service credential volumes prepared"
 
 # ------------------------------------------------------------------ images --
 say "images"
@@ -258,11 +265,11 @@ say "services"
 
 docker run -d --name tok-hmac --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 \
-  -v tok-run:/run/tok \
+  -v tok-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \
   xogtatech/artio-custody-hmacsvc \
   -socket /run/tok/hmac.sock \
   -vault-addr http://tok-vault:8200 \
-  -vault-role-id "$HMAC_RID" -vault-secret-id "$HMAC_SID" \
+  -vault-role-id "$HMAC_RID" "${HMAC_SECRETS[@]}" \
   -key-version 1 >/dev/null
 ok "tok-hmac       [secrets]"
 
@@ -271,12 +278,11 @@ ok "tok-hmac       [secrets]"
 # second `network connect` lands, and dies on a DNS failure.
 docker create --name tok-vaultsvc --network tok-app \
   --cap-add IPC_LOCK --ulimit memlock=-1 \
-  -v tok-conf:/etc/tok:ro \
+  -v tok-conf:/etc/tok:ro -v tok-cred-vaultsvc:/run/secrets:ro \
   xogtatech/artio-custody-vaultsvc \
   -addr 0.0.0.0:8443 -admin-addr 0.0.0.0:9464 -dev-allow-plaintext \
-  -dsn "postgres://postgres:$PG_PASS@tok-pg:5432/tokenization" \
   -vault-addr http://tok-vault:8200 \
-  -vault-role-id "$VAULT_RID" -vault-secret-id "$VAULT_SID" \
+  -vault-role-id "$VAULT_RID" "${VAULTSVC_SECRETS[@]}" \
   -principals /etc/tok/vault-principals.json >/dev/null
 docker network connect tok-data tok-vaultsvc
 docker network connect tok-secrets tok-vaultsvc
@@ -292,10 +298,10 @@ done
 
 docker create --name tok-tokenize --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
-  -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
+  -v tok-cred-tokenize:/run/secrets:ro \
   xogtatech/artio-custody-tokenize \
   -addr 0.0.0.0:8081 -admin-addr 0.0.0.0:9464 -dev-allow-plaintext \
-  -dsn "postgres://postgres:$PG_PASS@tok-pg:5432/tokenization" \
+  "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock \
   -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" \

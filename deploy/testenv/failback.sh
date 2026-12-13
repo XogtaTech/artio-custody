@@ -23,6 +23,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . .testenv/approle.env
+# shellcheck source=deploy/testenv/secrets.sh
+. ./deploy/testenv/secrets.sh
 
 GB_PORT=$((GATEWAY_PORT + 1))
 GB="http://127.0.0.1:${GB_PORT}"
@@ -141,24 +143,24 @@ done
 [ "$r" = "f" ] && ok "site A promoted back to primary" || bad "site A promotion failed"
 
 # Bring site A's platform back up against it.
-DSN_A="postgres://postgres:${PG_PASS}@tok-pg:5432/tokenization"
 docker rm -f tok-hmac tok-vaultsvc tok-tokenize tok-gateway >/dev/null 2>&1
+site_secrets   # site A's DSN files name tok-pg
 docker run -d --name tok-hmac --network tok-secrets \
-  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok \
+  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \
   xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock -vault-addr http://tok-vault:8200 \
-  -vault-role-id "$HMAC_RID" -vault-secret-id "$HMAC_SID" >/dev/null
+  -vault-role-id "$HMAC_RID" "${HMAC_SECRETS[@]}" >/dev/null
 docker create --name tok-vaultsvc --network tok-app \
-  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-conf:/etc/tok:ro \
-  xogtatech/artio-custody-vaultsvc -addr 0.0.0.0:8443 -dsn "$DSN_A" \
+  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-conf:/etc/tok:ro -v tok-cred-vaultsvc:/run/secrets:ro \
+  xogtatech/artio-custody-vaultsvc -addr 0.0.0.0:8443 \
   -vault-addr http://tok-vault:8200 \
-  -vault-role-id "$VAULT_RID" -vault-secret-id "$VAULT_SID" \
+  -vault-role-id "$VAULT_RID" "${VAULTSVC_SECRETS[@]}" \
   -principals /etc/tok/vault-principals.json >/dev/null
 docker network connect tok-data tok-vaultsvc; docker network connect tok-secrets tok-vaultsvc
 docker start tok-vaultsvc >/dev/null
 docker create --name tok-tokenize --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
-  -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
-  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -dsn "$DSN_A" \
+  -v tok-cred-tokenize:/run/secrets:ro \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" -vault-endpoint http://tok-vaultsvc:8443 \
   -dev-allow-unreplicated >/dev/null

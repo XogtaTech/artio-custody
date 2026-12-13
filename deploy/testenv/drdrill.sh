@@ -27,6 +27,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . .testenv/approle.env
+# shellcheck source=deploy/testenv/secrets.sh
+. ./deploy/testenv/secrets.sh
 
 GA="http://127.0.0.1:${GATEWAY_PORT}"
 GB_PORT=$((GATEWAY_PORT + 1))
@@ -57,7 +59,6 @@ for c in reversed(body):
 print(body+str((10-s%10)%10))" "$1"
 }
 SEED=$(date +%s | tail -c 6)
-DSN_B="postgres://postgres:${PG_PASS}@tok-pg-standby:5432/tokenization"
 
 # ===========================================================================
 say "stand up site B — a warm DR site against the read-only standby"
@@ -72,17 +73,18 @@ docker run --rm -v tok-b-run:/r -v tok-b-shards:/s alpine \
 docker run --rm -v "$PWD":/src -w /src -v tok-b-shards:/shards golang:1.26-alpine \
   go run ./core/cmd/shardinit -dir /shards -partitions "$PARTITIONS" >/dev/null
 docker run --rm -v tok-b-shards:/s alpine chown -R 65532:65532 /s >/dev/null
+site_secrets; site_b_secrets   # site B's DSN files name the standby
 
 docker run -d --name tok-b-hmac --network tok-secrets \
-  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-b-run:/run/tok \
+  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-b-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \
   xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock -vault-addr http://tok-vault:8200 \
-  -vault-role-id "$HMAC_RID" -vault-secret-id "$HMAC_SID" >/dev/null
+  -vault-role-id "$HMAC_RID" "${HMAC_SECRETS[@]}" >/dev/null
 
 docker create --name tok-b-vaultsvc --network tok-app \
-  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-conf:/etc/tok:ro \
-  xogtatech/artio-custody-vaultsvc -addr 0.0.0.0:8443 -dsn "$DSN_B" \
+  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-conf:/etc/tok:ro -v tok-b-cred-vaultsvc:/run/secrets:ro \
+  xogtatech/artio-custody-vaultsvc -addr 0.0.0.0:8443 \
   -vault-addr http://tok-vault:8200 \
-  -vault-role-id "$VAULT_RID" -vault-secret-id "$VAULT_SID" \
+  -vault-role-id "$VAULT_RID" "${VAULTSVC_SECRETS[@]}" \
   -principals /etc/tok/vault-principals.json >/dev/null
 docker network connect tok-data tok-b-vaultsvc
 docker network connect tok-secrets tok-b-vaultsvc
@@ -162,8 +164,8 @@ say "does the warm site take over without a restart?"
 docker rm -f tok-b-tokenize >/dev/null 2>&1
 docker create --name tok-b-tokenize --network tok-app \
   -v tok-b-run:/run/tok -v tok-b-shards:/var/lib/tokenization/shards \
-  -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
-  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -dsn "$DSN_B" \
+  -v tok-b-cred-tokenize:/run/secrets:ro \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" -vault-endpoint http://tok-b-vaultsvc:8443 \
   -dev-allow-unreplicated >/dev/null

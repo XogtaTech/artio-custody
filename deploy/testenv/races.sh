@@ -15,6 +15,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . .testenv/approle.env
+# shellcheck source=deploy/testenv/secrets.sh
+. ./deploy/testenv/secrets.sh
+site_secrets   # idempotent: the same files up.sh wrote
 
 G="http://127.0.0.1:${GATEWAY_PORT}"
 CHECKOUT='checkout-app-credential-0000000001'
@@ -140,14 +143,14 @@ W=$($PG -c "SELECT coalesce(max(token_id),0) FROM pan_index")
 rot() {
   local name="rot-race-$RANDOM"
   docker create --name "$name" --network tok-data --cap-add IPC_LOCK --ulimit memlock=-1 \
-    -v tok-shards:/shards -e ROTATE_DSN="postgres://postgres:${PG_PASS}@tok-pg:5432/tokenization" \
+    -v tok-shards:/shards -v tok-cred-rotate:/run/secrets:ro "${ROTATE_SECRETS[@]}" \
     xogtatech/artio-custody-rotate "$@" >/dev/null
   docker network connect tok-secrets "$name"
   docker start -a "$name" 2>&1
   docker rm -f "$name" >/dev/null 2>&1
 }
 VA=(-vault-addr http://tok-vault:8200 -vault-role-id "$ROTATE_RID"
-    -vault-secret-id "$ROTATE_SID" -partitions "$PARTITIONS" -shard-dir /shards)
+    -partitions "$PARTITIONS" -shard-dir /shards)
 
 rot build "${VA[@]}" -k2-version 2 -watermark "$W" >/tmp/race-build.log 2>&1
 grep -q 'A5 complete' /tmp/race-build.log && ok "v2 generation built under load" \

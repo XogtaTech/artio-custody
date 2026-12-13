@@ -12,18 +12,20 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 . .testenv/approle.env
+# shellcheck source=deploy/testenv/secrets.sh
+. ./deploy/testenv/secrets.sh
+site_secrets   # idempotent: the same files up.sh wrote
 
 say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()   { printf '   %s\n' "$*"; }
 G="http://127.0.0.1:${GATEWAY_PORT}"
-DSN="postgres://postgres:${PG_PASS}@tok-pg:5432/tokenization"
 
 rotate() {
   docker run --rm --network tok-data \
     --cap-add IPC_LOCK --ulimit memlock=-1 \
-    -v tok-shards:/shards \
+    -v tok-shards:/shards -v tok-cred-rotate:/run/secrets:ro \
     --network-alias rotate-tmp \
-    -e ROTATE_DSN="$DSN" \
+    "${ROTATE_SECRETS[@]}" \
     xogtatech/artio-custody-rotate "$@"
 }
 # The rotate container needs both the data network (Postgres) and the secrets
@@ -32,8 +34,8 @@ rotate_net() {
   local name="rot-$$-$RANDOM"
   docker create --name "$name" --network tok-data \
     --cap-add IPC_LOCK --ulimit memlock=-1 \
-    -v tok-shards:/shards \
-    -e ROTATE_DSN="$DSN" \
+    -v tok-shards:/shards -v tok-cred-rotate:/run/secrets:ro \
+    "${ROTATE_SECRETS[@]}" \
     xogtatech/artio-custody-rotate "$@" >/dev/null
   docker network connect tok-secrets "$name"
   docker start -a "$name"
@@ -42,7 +44,7 @@ rotate_net() {
   return $code
 }
 VAULT_ARGS=(-vault-addr http://tok-vault:8200
-            -vault-role-id "$ROTATE_RID" -vault-secret-id "$ROTATE_SID"
+            -vault-role-id "$ROTATE_RID"
             -partitions "$PARTITIONS" -shard-dir /shards)
 
 say "seed: tokenize cards through the live stack under k1"
@@ -81,15 +83,15 @@ ok "k_index now has 2 versions; the live service is still pinned to v1"
 say "A2: enable dual-write"
 docker rm -f tok-hmac tok-tokenize >/dev/null
 docker run -d --name tok-hmac --network tok-secrets \
-  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok \
+  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \
   xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock \
   -vault-addr http://tok-vault:8200 \
-  -vault-role-id "$HMAC_RID" -vault-secret-id "$HMAC_SID" \
+  -vault-role-id "$HMAC_RID" "${HMAC_SECRETS[@]}" \
   -key-version 1 -dual-write-versions 2 >/dev/null
 docker create --name tok-tokenize --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
-  -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
-  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -dsn "$DSN" \
+  -v tok-cred-tokenize:/run/secrets:ro \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" -vault-endpoint http://tok-vaultsvc:8443 \
   -dual-write-table pan_index_v2 -dual-write-key-version 2 >/dev/null
@@ -140,15 +142,15 @@ rotate_net smoke "${VAULT_ARGS[@]}" -k2-version 2 -sample 50 2>&1 \
 say "restart the live stack under k2 alone — as after C5 destroys k1"
 docker rm -f tok-hmac tok-tokenize >/dev/null
 docker run -d --name tok-hmac --network tok-secrets \
-  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok \
+  --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \
   xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock \
   -vault-addr http://tok-vault:8200 \
-  -vault-role-id "$HMAC_RID" -vault-secret-id "$HMAC_SID" \
+  -vault-role-id "$HMAC_RID" "${HMAC_SECRETS[@]}" \
   -key-version 2 >/dev/null
 docker create --name tok-tokenize --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
-  -e VAULT_CREDENTIAL=tokenize-service-store-credential-01 \
-  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -dsn "$DSN" \
+  -v tok-cred-tokenize:/run/secrets:ro \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" -vault-endpoint http://tok-vaultsvc:8443 >/dev/null
 docker network connect tok-data tok-tokenize
