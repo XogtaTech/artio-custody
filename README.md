@@ -14,7 +14,7 @@ departure is recorded in [`docs/deviations.md`](docs/deviations.md).
 | PAN validation, packing, zeroisation (`core/pan`) | done, tested |
 | AES-GCM-SIV (`core/gcmsiv`) | done — the vendored Wycheproof suite passes |
 | Key custody and capability split (`core/keys`) | done, tested |
-| Memory hygiene (mlockall, `RLIMIT_CORE`, `PR_SET_DUMPABLE`) | done — exercised only on Linux; see Limits |
+| Memory hygiene (mlockall, `RLIMIT_CORE`, `PR_SET_DUMPABLE`) | done — exercised only on Linux; see [What it does not do](#what-it-does-not-do) |
 | `pan_hmac` and partition routing (`core/index`) | done, tested |
 | Token generation (`core/token`) | done, tested |
 | Database schema | generated from `core/pg`; CI applies it against PostgreSQL 17 and 18 |
@@ -81,6 +81,45 @@ The seven invariants in the design's appendix, and the tests that check them:
 | No output emitted before its mapping is confirmed on DR | `TestEmittedTokensExistOnDR`, `TestNoTokensEmittedWhileStandbyIsDown`, `TestPrimaryDeathNeverStrandsAnEmittedToken` (`make dr-up && make test-dr`) |
 | Token-not-found alerts fire | `vaultsvc.TestTokenNotFoundIsAnError`, `TestFetchNotFoundIsNot200`, `TestNotFoundReportIsBounded` |
 | Rotation preserves every mapping | `rotatesvc.TestRotationPreservesEveryMapping`, `TestUniqueViolationHaltsTheBuild` |
+
+## What it does not do
+
+Every departure from the design is in [`docs/deviations.md`](docs/deviations.md);
+the main exclusions are these.
+
+- **Card numbers only.** It tokenizes PANs of 12 to 19 digits and nothing
+  else; other sensitive columns belong to Artio Keyring (per-person
+  encryption) or the protection modes in Artio Ingest.
+- **Tokens are not format-preserving.** A token is 64 random bits, written as
+  16 hex characters, and carries nothing about the card (no BIN, no last four,
+  no Luhn digit), so a column typed as a card number must change type. Where a
+  card-shaped value is required, use format-preserving encryption (Artio
+  Ingest's `fpe` mode) instead.
+- **Files are flat Parquet or Avro only.** Nested groups, repeated fields and
+  non-string key columns are refused, and a cell is capped at 1 MiB: every
+  type accepted is more decoder to attack
+  ([deviations §21](docs/deviations.md)). Other formats are read by the
+  caller and sent through the API.
+- **No HSM or cloud KMS.** Keys come from HashiCorp Vault (KV v2, AppRole), or
+  a key file for development only. Vault's own replication, DR promotion and
+  unseal ceremony are the Vault team's and are not tested here
+  ([deviations §13, §17](docs/deviations.md)).
+- **Not built:** verified deletion of export artifacts; a command or route for
+  DEK rotation (the library exists); the file landing zone (authenticated
+  drop, scheduling), which is deployment work.
+- **Memory hygiene** does not exist on macOS; it is exercised only by
+  `make test-linux`, `make test-hygiene` and the containers. Key material still
+  reaches the Go heap in three places the hygiene does not cover
+  ([deviations §5](docs/deviations.md)).
+- **The test environment** runs Vault in dev mode (in memory, auto-unsealed,
+  known root token) and has no TLS between services.
+- **Not run in CI:** the containerised environment under `deploy/testenv` (its
+  checks, drills, failback and rotation rehearsal), the load rig
+  (`ARTIO_CUSTODY_LOAD`), and HashiCorp Vault itself, which the tests reach
+  only through fakes. CI runs `ci/check.sh` against PostgreSQL 17 and 18, and
+  `make dr-up && make test-dr`.
+- **Audits** are internal only: [`docs/security-audit.md`](docs/security-audit.md)
+  and [`docs/pentest.md`](docs/pentest.md). Neither is a third-party test.
 
 ## Layout
 
@@ -183,24 +222,6 @@ go run ./gateway/cmd/gateway -addr 127.0.0.1:8080 \
   and `/ready`. Tracing starts when `OTEL_EXPORTER_OTLP_ENDPOINT` is set;
   `LOG_FORMAT=text` gives plain logs. hmacsvc has no listener and logs text on
   purpose.
-
-## Limits
-
-- **Not run in CI:** the containerised environment under `deploy/testenv` (its
-  checks, drills, failback and rotation rehearsal), the load rig
-  (`ARTIO_CUSTODY_LOAD`), and HashiCorp Vault itself, which the tests reach
-  only through fakes. CI runs `ci/check.sh` against PostgreSQL 17 and 18, and
-  `make dr-up && make test-dr`.
-- **Memory hygiene** does not exist on macOS; it is exercised only by
-  `make test-linux`, `make test-hygiene` and the containers.
-- **The test environment** runs Vault in dev mode (in memory, auto-unsealed,
-  known root token) and has no TLS between services. The unseal ceremony is not
-  rehearsed ([deviations §13](docs/deviations.md)).
-- **Not built:** verified deletion of export artifacts; a command or route for
-  DEK rotation; the file landing zone (authenticated drop, scheduling), which is
-  deployment work.
-- **Audits** are internal only: [`docs/security-audit.md`](docs/security-audit.md)
-  and [`docs/pentest.md`](docs/pentest.md). Neither is a third-party test.
 
 ## Conventions
 
