@@ -3,10 +3,7 @@ package keys
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"os"
-	"strings"
 )
 
 // Choosing a key provider is the same decision in every process that holds a
@@ -29,7 +26,9 @@ type ProviderConfig struct {
 	SecretIDFile string
 
 	// Token is a static Vault token, for development and break-glass.
-	Token string
+	// TokenFile is preferred, for the same reason as SecretIDFile.
+	Token     string
+	TokenFile string
 
 	VaultCACertFile      string
 	VaultInsecureSkipTLS bool
@@ -68,24 +67,28 @@ func NewProvider(ctx context.Context, cfg ProviderConfig) (Provider, error) {
 			"ignored_key_file", cfg.KeyFile)
 	}
 
-	secretID := cfg.SecretID
-	if cfg.SecretIDFile != "" {
-		raw, err := os.ReadFile(cfg.SecretIDFile)
-		if err != nil {
-			return nil, fmt.Errorf("keys: reading AppRole secret_id: %w", err)
-		}
-		defer clear(raw)
-		secretID = strings.TrimSpace(string(raw))
-	} else if cfg.SecretID != "" {
-		log.Warn("AppRole secret_id was supplied on the command line, where it is " +
-			"visible in the process table; prefer -vault-secret-id-file")
+	// Both credentials are read from owner-only files when given as files;
+	// inline values still work and are warned about.
+	secretID, warn, err := ResolveSecret("AppRole secret_id", cfg.SecretID, cfg.SecretIDFile)
+	if err != nil {
+		return nil, err
+	}
+	if warn != "" {
+		log.Warn(warn)
+	}
+	token, warn, err := ResolveSecret("Vault token", cfg.Token, cfg.TokenFile)
+	if err != nil {
+		return nil, err
+	}
+	if warn != "" {
+		log.Warn(warn)
 	}
 
 	p, err := NewVaultProvider(ctx, VaultConfig{
 		Address:            cfg.VaultAddress,
 		Mount:              cfg.VaultMount,
 		Prefix:             cfg.VaultPrefix,
-		Token:              cfg.Token,
+		Token:              token,
 		RoleID:             cfg.RoleID,
 		SecretID:           secretID,
 		CACertFile:         cfg.VaultCACertFile,
@@ -102,12 +105,12 @@ func NewProvider(ctx context.Context, cfg ProviderConfig) (Provider, error) {
 	}
 	log.Info("key provider: HashiCorp Vault",
 		"address", cfg.VaultAddress,
-		"auth", authMethod(cfg))
+		"auth", authMethod(token))
 	return p, nil
 }
 
-func authMethod(cfg ProviderConfig) string {
-	if cfg.Token != "" {
+func authMethod(token string) string {
+	if token != "" {
 		return "static token"
 	}
 	return "approle"

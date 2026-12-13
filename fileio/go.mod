@@ -1,6 +1,6 @@
 module github.com/xogtatech/artio-custody/fileio
 
-go 1.26.11
+go 1.26
 
 require (
 	github.com/hamba/avro/v2 v2.31.0
