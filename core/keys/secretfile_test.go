@@ -130,26 +130,112 @@ func TestResolveSecretStrict(t *testing.T) {
 	}
 }
 
-func TestRequireSecretFiles(t *testing.T) {
+// Strict is the default: only the opt-in turns it off, the old strict switch
+// still parses and wins when both are set, and a value that is not a boolean
+// is an error.
+func TestSecretFilesRequired(t *testing.T) {
 	for _, c := range []struct {
-		env        string
-		flag, want bool
-		err        bool
+		requireEnv, allowEnv   string
+		requireFlag, allowFlag bool
+		want, err              bool
 	}{
-		{"", false, false, false},
-		{"", true, true, false},
-		{"1", false, true, false},
-		{"true", false, true, false},
-		{"on", false, true, false},
-		{"0", false, false, false},
-		{"0", true, true, false},
-		{"maybe", false, false, true},
+		{"", "", false, false, true, false},      // the default refuses
+		{"", "", false, true, false, false},      // -allow-env-secrets
+		{"", "1", false, false, false, false},    // ARTIO_ALLOW_ENV_SECRETS=1
+		{"", "yes", false, false, false, false},  //
+		{"", "0", false, false, true, false},     // opt-in off is the default
+		{"", "", true, false, true, false},       // -require-secret-files: a no-op alias
+		{"1", "", false, false, true, false},     // ARTIO_REQUIRE_SECRET_FILES=1: likewise
+		{"0", "", false, false, true, false},     // =0 does not opt out
+		{"", "", true, true, true, false},        // both flags: the stricter wins
+		{"1", "1", false, false, true, false},    // both variables: likewise
+		{"on", "", false, true, true, false},     // mixed: likewise
+		{"", "maybe", false, false, false, true}, // unrecognisable opt-in
+		{"maybe", "", false, true, false, true},  // unrecognisable alias
 	} {
-		t.Setenv(RequireSecretFilesEnv, c.env)
-		got, err := RequireSecretFiles(c.flag)
+		t.Setenv(RequireSecretFilesEnv, c.requireEnv)
+		t.Setenv(AllowEnvSecretsEnv, c.allowEnv)
+		got, err := SecretFilesRequired(c.requireFlag, c.allowFlag)
 		if got != c.want || (err != nil) != c.err {
-			t.Errorf("RequireSecretFiles(%q, %v) = %v, %v", c.env, c.flag, got, err)
+			t.Errorf("require=%q/%v allow=%q/%v: got %v, %v; want %v, err %v",
+				c.requireEnv, c.requireFlag, c.allowEnv, c.allowFlag, got, err, c.want, c.err)
 		}
+		if err != nil && !strings.Contains(err.Error(), "is not a boolean") {
+			t.Errorf("error should say the value is not a boolean: %v", err)
+		}
+	}
+	// The deprecated form is the same resolution without the opt-in flag.
+	t.Setenv(RequireSecretFilesEnv, "")
+	t.Setenv(AllowEnvSecretsEnv, "")
+	if got, err := RequireSecretFiles(false); !got || err != nil {
+		t.Errorf("RequireSecretFiles(false) = %v, %v; strict is the default", got, err)
+	}
+	t.Setenv(AllowEnvSecretsEnv, "1")
+	if got, err := RequireSecretFiles(false); got || err != nil {
+		t.Errorf("RequireSecretFiles(false) with the opt-in = %v, %v", got, err)
+	}
+}
+
+// The refusal says exactly what to do: which variable, which _FILE, and the
+// opt-in for an operator who cannot provide a file.
+func TestResolveSecretDefaultRefusalNamesFileAndOptIn(t *testing.T) {
+	inlineWarned.Clear()
+	t.Setenv(RequireSecretFilesEnv, "")
+	t.Setenv(AllowEnvSecretsEnv, "")
+	strict, err := SecretFilesRequired(false, false)
+	if err != nil || !strict {
+		t.Fatalf("default: %v, %v", strict, err)
+	}
+	t.Setenv(testSource.Env, "tok-value")
+	_, _, err = ResolveSecret(testSource, "tok-value", "", strict)
+	if !errors.Is(err, ErrSecretInline) {
+		t.Fatalf("err = %v, want ErrSecretInline", err)
+	}
+	for _, want := range []string{"ARTIO_TEST_TOKEN is set in the environment", "ARTIO_TEST_TOKEN_FILE",
+		"-allow-env-secrets", "ARTIO_ALLOW_ENV_SECRETS=1"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal lacks %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "tok-value") {
+		t.Error("the refusal echoed the credential")
+	}
+	// A flag is named as a flag.
+	_, _, err = ResolveSecret(testSource, "from-flag", "", strict)
+	if err == nil || !strings.Contains(err.Error(), "-test-token is set on the command line") ||
+		!strings.Contains(err.Error(), "-test-token-file") {
+		t.Errorf("flag refusal: %v", err)
+	}
+}
+
+// Opted in, the inline value is used, with one warning naming the opt-in.
+func TestResolveSecretOptInWarns(t *testing.T) {
+	inlineWarned.Clear()
+	t.Setenv(RequireSecretFilesEnv, "")
+	t.Setenv(AllowEnvSecretsEnv, "1")
+	strict, err := SecretFilesRequired(false, false)
+	if err != nil || strict {
+		t.Fatalf("opted in: %v, %v", strict, err)
+	}
+	t.Setenv(testSource.Env, "tok-value")
+	v, warn, err := ResolveSecret(testSource, "tok-value", "", strict)
+	if err != nil || v != "tok-value" {
+		t.Fatalf("%q %v", v, err)
+	}
+	if !strings.Contains(warn, "ARTIO_TEST_TOKEN_FILE") || !strings.Contains(warn, "-allow-env-secrets") {
+		t.Errorf("warning should name the _FILE and the opt-in: %s", warn)
+	}
+}
+
+// The file form is read in the default mode, without a warning.
+func TestResolveSecretFileWinsByDefault(t *testing.T) {
+	inlineWarned.Clear()
+	t.Setenv(RequireSecretFilesEnv, "")
+	t.Setenv(AllowEnvSecretsEnv, "")
+	strict, _ := SecretFilesRequired(false, false)
+	file := secretAt(t, "from-file\n", 0o400)
+	if v, warn, err := ResolveSecret(testSource, "", file, strict); err != nil || v != "from-file" || warn != "" {
+		t.Fatalf("file by default: %q %q %v", v, warn, err)
 	}
 }
 

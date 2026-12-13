@@ -39,7 +39,10 @@ type ProviderConfig struct {
 	AllowInsecureKeyFilePerms bool
 
 	// RequireSecretFiles refuses SecretID and Token given inline: each must
-	// come from its file. See ResolveSecret.
+	// come from its file. See ResolveSecret. The services set it from
+	// SecretFilesRequired, which makes it true unless -allow-env-secrets or
+	// ARTIO_ALLOW_ENV_SECRETS opts in; a caller building this by hand should
+	// do the same rather than rely on the zero value.
 	RequireSecretFiles bool
 
 	Logger *slog.Logger
@@ -72,7 +75,7 @@ func NewProvider(ctx context.Context, cfg ProviderConfig) (Provider, error) {
 	}
 
 	// Both credentials are read from owner-only files when given as files;
-	// inline values still work and are warned about, unless strict.
+	// inline values are refused unless allowed, and then warned about.
 	secretID, warn, err := ResolveSecret(VaultSecretIDSource, cfg.SecretID, cfg.SecretIDFile, cfg.RequireSecretFiles)
 	if err != nil {
 		return nil, err
