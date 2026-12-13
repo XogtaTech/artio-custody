@@ -9,3 +9,10 @@ granted to organizations with fewer than 50 employees and less than
 US$50,000,000 in annual revenue; others need a commercial license (see the
 Additional Use Grant in LICENSE). All intellectual property rights in this
 software are owned by Xogta Technologies Limited.
+
+This product includes software derived from Tink
+(https://github.com/tink-crypto/tink-go), Copyright 2020 Google LLC, licensed
+under the Apache License, Version 2.0, and test vectors from Project
+Wycheproof, licensed under the Apache License, Version 2.0. Both are in
+core/gcmsiv; that directory's NOTICE and PATCHES.md list what was taken and
+how it was modified.

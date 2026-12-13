@@ -22,6 +22,11 @@ Summary of modifications to aesgcmsiv.go:
   - Internal helpers whose preconditions are now caller invariants no longer
     return errors.
   - ValidateAESKeySize was inlined from internal/aead/aead.go.
+  - Tag and keystream share one AES instance per Seal and Open, and the
+    POLYVAL state is kept on the stack rather than behind an interface
+    (performance only; the output is unchanged).
 
 The RFC 8452 primitives — derive_keys, POLYVAL, the tag computation and the
 non-standard CTR counter — are unmodified.
+
+The full list, with the reason for each change, is in PATCHES.md.

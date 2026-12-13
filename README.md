@@ -121,6 +121,19 @@ the main exclusions are these.
 - **Audits** are internal only: [`docs/security-audit.md`](docs/security-audit.md)
   and [`docs/pentest.md`](docs/pentest.md). Neither is a third-party test.
 
+## Forked dependencies
+
+No Go module is forked or replaced. One package is third-party source,
+vendored and modified:
+
+| Dependency | Upstream base | Why it is forked | Exit condition |
+|---|---|---|---|
+| [`core/gcmsiv`](core/gcmsiv/PATCHES.md) | tink-crypto/tink-go v2.7.0, `internal/aead` AES-GCM-SIV and POLYVAL (Apache-2.0) | The vault encrypts each PAN with the token as the GCM-SIV nonce, never stored. No importable Go implementation takes a caller's nonce: the standard library has no GCM-SIV, Tink's public wrapper draws its own nonce and prepends it, and the code underneath is `internal/`. The copy makes the nonce a parameter, matches `cipher.AEAD`, zeroes failed plaintext and derived keys, and cuts allocations; the RFC 8452 primitives are untouched and the Wycheproof suite passes | AES-GCM-SIV with a caller-supplied nonce in the standard library or `x/crypto`. Not proposed upstream; Tink keeps nonce generation internal by design |
+
+[PATCHES.md](core/gcmsiv/PATCHES.md) lists every change and how to re-sync;
+[`docs/deviations.md` §4](docs/deviations.md) is the design record. The diff
+is against an AEAD and has not had an independent crypto review.
+
 ## Layout
 
 Seven Go modules in one `go.work`: `core`, `hmacsvc`, `tokenizesvc`,
