@@ -6,9 +6,9 @@ toolchain go1.26.12
 
 require (
 	github.com/jackc/pgx/v5 v5.12.0
-	github.com/xogtatech/artio-custody/core v0.0.0-20261213192024-fcab5cb264d7
-	github.com/xogtatech/artio-ingest/artio-obs v0.0.0-20261213044142-e2e0e5d8bddc
-	github.com/xogtatech/artio-keyring/core v0.0.0-20261213043350-7208f56eeedd
+	github.com/xogtatech/artio-custody/core v1.1.0
+	github.com/xogtatech/artio-ingest/artio-obs v1.1.1
+	github.com/xogtatech/artio-keyring/core v1.1.0
 )
 
 require (

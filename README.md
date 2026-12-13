@@ -138,8 +138,8 @@ is against an AEAD and has not had an independent crypto review.
 
 Seven Go modules in one `go.work`: `core`, `hmacsvc`, `tokenizesvc`,
 `vaultsvc`, `rotatesvc`, `gateway` and `fileio`. No `go.mod` has a `replace`
-directive; each service requires `core` at a pseudo-version of a pushed
-commit, so it also builds standalone, e.g.
+directive; each service requires `core` at a tagged release (`core/vX.Y.Z`),
+so it also builds standalone, e.g.
 `go install github.com/xogtatech/artio-custody/vaultsvc/cmd/vaultsvc@<commit>`.
 
 ```

@@ -1,4 +1,4 @@
-github.com/xogtatech/artio-custody/core v0.0.0-20261213190630-db4ae66931ad h1:/7sgq9CsGCsM2YbKJ2p+cFAf1k9+QgIHih9HmoubpRQ=
-github.com/xogtatech/artio-custody/core v0.0.0-20261213190630-db4ae66931ad/go.mod h1:ObuY+7RXYp7MPF1iWxufOuchrI9SFlFg/6JQ2vfqtv8=
-github.com/xogtatech/artio-keyring/core v0.0.0-20261213043350-7208f56eeedd h1:3+R+YOed9bFBcFEO4cDnIfVy7ZS0Y430q/Ce8q5xs1E=
-github.com/xogtatech/artio-keyring/core v0.0.0-20261213043350-7208f56eeedd/go.mod h1:2cy+ysdCCqJP1iMjmbMWAsIGx+7tbruQCGyCHj7BZVg=
+github.com/xogtatech/artio-custody/core v1.1.0 h1:/qONgZF7nnXJ+c5Qg09+UltBf92N/XtZEaVF7NhyTfU=
+github.com/xogtatech/artio-custody/core v1.1.0/go.mod h1:ObuY+7RXYp7MPF1iWxufOuchrI9SFlFg/6JQ2vfqtv8=
+github.com/xogtatech/artio-keyring/core v1.1.0 h1:AOkvk9Nrf6LQhzsBTWiCZe7BG1MIUFGxsQHGPXhvz/w=
+github.com/xogtatech/artio-keyring/core v1.1.0/go.mod h1:2cy+ysdCCqJP1iMjmbMWAsIGx+7tbruQCGyCHj7BZVg=
