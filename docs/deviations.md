@@ -209,11 +209,10 @@ Dual approval is enforced above a configurable row count, requiring two distinct
 approvers neither of whom is the requester. `MaxRows` is a hard ceiling that
 approvals cannot lift.
 
-**Still not done:** `Export` is a library call with no HTTP route. A bulk export
-needs a recipient key, approvals and a destination to stream to, none of which
-fit a JSON request/response — the natural shape is an operator tool or a job
-submission, and which of those it should be is a deployment question rather than
-a code one. `/v1/fetch` keeps its row ceiling and remains the point-lookup path.
+**Since resolved (§21):** `Export` is now served as `POST /v1/export` on the
+vault service, called by the separated `fileexport` client, which supplies the
+recipient key, the approvals and the destination file. The gateway does not
+expose it. `/v1/fetch` keeps its row ceiling and remains the point-lookup path.
 
 **Also not done:** verified deletion. The TTL is authenticated metadata, and once
 bytes leave this process the destination owns them. What the format provides is

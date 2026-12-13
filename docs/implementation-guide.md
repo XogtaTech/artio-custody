@@ -118,6 +118,23 @@ Provisioning and policy for the test environment is in `deploy/testenv/up.sh`
 deployment substitutes real Shamir unseal, real AppRole secret-id delivery, and
 TLS-pinned Vault — see section 11 of the design for the keystore trade-offs.
 
+**Credentials as files.** The credentials that unlock key material are read
+from files where possible: `-vault-secret-id-file` (or `VAULT_SECRET_ID_FILE`)
+for the AppRole secret_id, `-vault-token-file` (or `VAULT_TOKEN_FILE`) for a
+static Vault token, and `-vault-credential-file` (or `VAULT_CREDENTIAL_FILE`)
+for the tokenize service's store credential. Each file must be a regular file
+that group and other cannot access (0400 or 0600, owned by the service user).
+Docker and Kubernetes secrets with mode 0400 and systemd `LoadCredential=`
+provide exactly that; anything looser is refused at startup, as the key file
+and principals file already were. The inline forms (`VAULT_SECRET_ID`,
+`VAULT_TOKEN`, `VAULT_CREDENTIAL`, `-vault-secret-id`, `-vault-token`,
+`-vault-credential`) still work for compatibility, and the services warn when
+they are used. An environment variable can be read by anything that can read
+the process environment, and a flag by anything that can list processes. Each
+service removes these variables from its environment once it has read them,
+but cannot scrub `/proc/<pid>/environ`. Giving one credential both ways is
+refused.
+
 **On the crypto nodes**, memory hygiene is applied before any key exists in the
 process: `mlockall(MCL_CURRENT|MCL_FUTURE)`, `RLIMIT_CORE=0`,
 `PR_SET_DUMPABLE=0`, and key buffers are off-heap and zeroized on exit. Residual:
@@ -165,11 +182,11 @@ including Postgres with synchronous replication to a standby.
   `-upstream-credentials`, `-tokenize-floor 100ms`, `-tls-cert`/`-tls-key` (prod)
   or `-dev-allow-plaintext` (dev).
 - **tokenizesvc**: `-dsn`, `-hmac-socket`, `-shard-dir`, `-partitions`,
-  `-vault-endpoint`, `VAULT_CREDENTIAL` (env), `-dev-allow-unreplicated` (initial
-  load only).
+  `-vault-endpoint`, `VAULT_CREDENTIAL_FILE` (or `VAULT_CREDENTIAL`),
+  `-dev-allow-unreplicated` (initial load only).
 - **vaultsvc**: `-dsn`, `-vault-addr`, `-vault-role-id`, `-vault-secret-id-file`,
   `-principals`, `-dek-versions`, `-current-dek`.
-- **hmacsvc**: `-socket`, `-vault-addr`, `-vault-role-id`, `-vault-secret-id`,
+- **hmacsvc**: `-socket`, `-vault-addr`, `-vault-role-id`, `-vault-secret-id-file`,
   `-key-version`.
 
 ---
@@ -229,16 +246,20 @@ runbooks. `runall.sh` runs the whole sequence.
   logs). Run after every `up.sh`.
 
 ### DEK rotation (online, section 10)
-- `rotate.sh` — provision `DEK_v2` in Vault, run vaultsvc with
-  `-dek-versions 1,2 -current-dek 2`, stream the vault table re-encrypting v1→v2.
-  Tokens and the index do not move; downstream sees nothing. The runbook verifies
-  every mapping is preserved.
+- `vaultsvc.Vault.Rotate` re-encrypts the vault table from one DEK version to
+  another, online and resumable, with vaultsvc run as `-dek-versions 1,2
+  -current-dek 2` (`TestDEKRotation`, `TestRotationIsResumable`). It is a
+  library call: no command, route or testenv script drives it yet. Tokens and
+  the index do not move.
 
 ### `k_index` recompute (section 10.1)
-- The expensive rotation. Build a second generation (`pan_index_v2`) with
-  dual-write enabled on the tokenize service (`-dual-write-table`,
-  `-dual-write-key-version`), backfill, verify semantic equivalence per batch
-  (row count, `sum(token_id)`, min/max), then cut over.
+- The expensive rotation, run with the `rotate` tool (`rotatesvc/cmd/rotate`):
+  `watermark` (A1); dual-write enabled with `hmacsvc -dual-write-versions` and
+  tokenize `-dual-write-table`/`-dual-write-key-version` (A2); `build` (A3–A5);
+  `verify` (B3: whole-generation count, `sum(token_id)`, min/max and distinct
+  tokens, plus a sampled round trip); `swap` (B4); `smoke` (B5); `rollback`;
+  `drop-v1` (C4). Destroying `k1` (C5) is done in Vault.
+- `rotate.sh` rehearses A1–B5 against the test environment.
 
 ### DR — failover to the standby site
 - `drdrill.sh` — stand up a warm second site (B) against the read-only standby,
@@ -300,14 +321,14 @@ Full audit: `docs/security-audit.md`. Internal pentest: `docs/pentest.md`.
 
 | Suite | What it proves |
 |---|---|
-| `go test ./... -race` | unit + integration, ~230 tests, all modules |
+| `go test ./... -race` | unit + integration, about 270 tests, all modules |
 | `verify.sh` | deployment invariants (22 checks) |
 | `matrix.sh` | 54 permutation cells |
 | `races.sh` | concurrency, multi-process |
 | `failures.sh` | each dependency removed in turn |
 | `filepath.sh` | file tokenize + export end to end, parser isolation, malformed-file attacks |
 | `pentest.sh` | 64 adversarial checks against the live gateway |
-| `rotate.sh` | the DEK rotation runbook |
+| `rotate.sh` | the `k_index` rotation rehearsal (A1–B5) |
 | `drdrill.sh` / `failback.sh` | failover and failback |
 | `make build-ucs` / `make cgo-audit` | production build is fault-free and CGO-free |
 

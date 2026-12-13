@@ -1,11 +1,11 @@
 module github.com/xogtatech/artio-custody/rotatesvc
 
-go 1.26.11
+go 1.26
 
 require (
 	github.com/jackc/pgx/v5 v5.10.0
-	github.com/xogtatech/artio-custody/core v0.0.0-20261207151444-1253aa95f693
-	github.com/xogtatech/artio-keyring/core v0.0.0-20261207151206-87a4ec61efca
+	github.com/xogtatech/artio-custody/core v0.0.0-20261213043643-8245bc681b11
+	github.com/xogtatech/artio-keyring/core v0.0.0-20261213043350-7208f56eeedd
 )
 
 require (

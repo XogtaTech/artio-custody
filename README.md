@@ -1,466 +1,228 @@
 # Artio Custody — PCI Tokenization
 
-Implementation of [`tokenization-design.md`](tokenization-design.md). Read the
-design first — this file says what exists in code, not what the system is.
-
-Where the code departs from the design, it is recorded in
-[`docs/deviations.md`](docs/deviations.md) rather than absorbed silently.
-
-## Guides
-
-- [`docs/implementation-guide.md`](docs/implementation-guide.md) — deploying and
-  operating the platform: components, segmentation, keys, runbooks, testing.
-- [`docs/user-guide.md`](docs/user-guide.md) — for application teams: the API,
-  the file paths, error handling, and staying out of PCI scope.
-- [`docs/security-audit.md`](docs/security-audit.md) — internal security audit.
-- [`docs/pentest.md`](docs/pentest.md) — internal penetration test.
-- [`docs/deviations.md`](docs/deviations.md) — every deviation and finding.
-
-## Layout
-
-Separate Go modules per service over one shared library, tied together by
-`go.work`, which builds every service against the library as it is in the
-checkout. No go.mod has a `replace` directive: each service requires `core` at
-a pseudo-version of a pushed commit, so a service also
-builds standalone from its module path, e.g.
-`go install github.com/xogtatech/artio-custody/vaultsvc/cmd/vaultsvc@<commit>`.
-
-```
-core/         shared library — no non-stdlib dependencies, test or otherwise
-  pan/        PAN validation, constant-width packing, zeroization
-  gcmsiv/     AES-GCM-SIV (RFC 8452) with a caller-supplied nonce
-  keys/       key material off the Go heap, mlock'd, capability-split
-  index/      pan_hmac = HMAC-SHA256(k_index, PAN)[:12], partition routing
-  token/      8-byte CSPRNG tokens, nonce derivation
-  pg/         schema generation — partition bounds emitted from index routing
-  shard/      mmap sorted shards, delta, watermark, compaction
-  hmacwire/   fixed-width protocol to the HMAC service, and its client
-  envelope/   HPKE streaming encryption to a recipient's key, for bulk export
-  keys/vault  HashiCorp Vault KV v2 + AppRole, over stdlib http
-  cmd/schemagen
-
-hmacsvc/      holds k_index, unix socket only
-  cmd/hmacsvc
-tokenizesvc/  ETL and file batch path (depends on pgx)
-  pgstore/    assignment, watermark, delta source, replication gate
-  batch/      the section 5 pipeline
-  vaultclient/ the narrow store call — store only, no fetch method exists
-vaultsvc/     holds the DEK (depends on pgx)
-  vaultstore/ the vault table; PRIMARY KEY (token) is the global backstop
-  cmd/vaultsvc
-rotatesvc/    the k_index recompute. THE ONE COMPONENT THAT HOLDS BOTH KEYS —
-              deliberately, because HMAC(k2, PAN) needs the PAN and the PAN
-              only exists as ciphertext. Short-lived operator tool, not a
-              service. See section 10.
-  cmd/rotate
-  api/        section 6's /lookup and /tokenize, with micro-batching
-  cmd/tokenize
-gateway/      the single entry point — TLS, authn, authz, rate limits,
-              fixed-floor timing padding, audit. Holds no key material.
-  cmd/gateway
-fileio/       parquet/avro parser — pure Go, its own module, imports no key.
-              The separated file parser (deviations §22): holds nothing.
-  cmd/filetokenize  parser client -> tokenize /v1/batch/tokenize
-  cmd/fileexport    parser client -> vaultsvc /v1/export (sealed)
-  cmd/feedgen       test-feed generator
-
-deploy/postgres/   schema.sql (generated)
-docs/              implementation-guide, user-guide, security-audit,
-                   pentest, deviations
-```
-
-All five modules now carry code. `make` targets expand only to directories that
-contain Go files.
+Artio Custody replaces primary account numbers (PANs) with stable 64-bit
+tokens and keeps the PANs in a vault, so that systems holding only tokens stay
+out of PCI DSS scope. It is the implementation of
+[`tokenization-design.md`](tokenization-design.md): read the design first. This
+file records what exists in code; where the code departs from the design, the
+departure is recorded in [`docs/deviations.md`](docs/deviations.md).
 
 ## Status
 
 | Area | State |
 |---|---|
-| PAN handling, packing, validation | done, tested |
-| AES-GCM-SIV | done — full Wycheproof suite passes |
-| Key custody and capability split | done, tested |
-| Memory hygiene | done — verified on linux/arm64 in a container |
-| pan_hmac and partition routing | done, tested |
-| Token generation | done, tested |
-| Database schema | done — applies and verified against Postgres 17 |
-| Shard store, delta, watermark, compaction | done, tested |
-| HMAC service | done — verified end to end on macOS and linux/arm64 |
-| File tokenization path | done — 13 integration tests against live Postgres |
-| Vault service | done — store/fetch/attributes under separate capabilities, DEK rotation, 28 tests |
-| DEK rotation | done — online, resumable, mixed versions readable |
-| Gateway | done — timing floor verified end to end, 25 tests |
-| Bulk detokenize export | done — HPKE to the recipient's key, dual approval, TTL |
-| Rotation dual-write | done — Phase A now runs against a live system |
-| Cross-service audit correlation | done — one request id joins both trails |
-| HashiCorp Vault key provider | done — KV v2, AppRole, stdlib-only |
-| Containerised test environment | done — 22 checks, full rotation rehearsal |
-| `k_index` rotation | done — full A1→C4 runbook, 12 tests, walked live on the CLI |
-| API path (`/lookup`, `/tokenize`) | done — micro-batched, split endpoints |
-| `k_index` rotation tooling | not started |
+| PAN validation, packing, zeroisation (`core/pan`) | done, tested |
+| AES-GCM-SIV (`core/gcmsiv`) | done — the vendored Wycheproof suite passes |
+| Key custody and capability split (`core/keys`) | done, tested |
+| Memory hygiene (mlockall, `RLIMIT_CORE`, `PR_SET_DUMPABLE`) | done — exercised only on Linux; see Limits |
+| `pan_hmac` and partition routing (`core/index`) | done, tested |
+| Token generation (`core/token`) | done, tested |
+| Database schema | generated from `core/pg`; CI applies it against PostgreSQL 17 and 18 |
+| Shard store, delta, watermark, compaction (`core/shard`) | done, tested |
+| HMAC service (`hmacsvc`) | done — holds `k_index`, Unix socket only |
+| Tokenize service (`tokenizesvc`) | done — `/lookup` and `/tokenize` (micro-batched, split endpoints) and `/v1/batch/tokenize` |
+| File paths, parquet and avro (`fileio`) | done — a separate parser process that holds no key ([deviations §21–22](docs/deviations.md)) |
+| Vault service (`vaultsvc`) | done — store, fetch, attributes and export under separate capabilities; 36 tests |
+| Bulk detokenize export | done — `POST /v1/export` on vaultsvc, used by `fileexport`; HPKE-sealed to the recipient's key, dual approval, TTL. Verified deletion is not done ([deviations §9](docs/deviations.md)) |
+| DEK rotation | library only — `vaultsvc.Vault.Rotate`, online and resumable, tested; no command or route invokes it yet |
+| `k_index` rotation | done — `rotatesvc/cmd/rotate` covers the section 10.1 runbook; dual-write in hmacsvc and tokenize; 12 tests. Detail below |
+| Gateway (`gateway`) | done — TLS, authn, authz, rate limits, fixed-floor timing padding, audit; 26 tests |
+| Cross-service audit correlation | done — one request id joins the gateway and service trails |
+| HashiCorp Vault key provider | done — KV v2, AppRole, stdlib HTTP only |
+| TLS between services | supported — TLS 1.3 via `core/tlsconf` (`-tls-cert`, `-tls-key`, `-client-ca`); the test environment runs plaintext |
+| Observability | done — JSON logs with request ids, Prometheus metrics, `/live` and `/ready`, optional OTLP tracing |
+| Containerised test environment (`deploy/testenv`) | done — `verify.sh` runs 22 checks; DR drill, failback, rotation rehearsal |
 
-## Getting started
+### `k_index` rotation
 
-```sh
-make all          # fmt, vet, test with -race
-make bench        # crypto throughput
-make build-ucs    # linux/amd64, CGO disabled — section 15's thin slice
-make cgo-audit    # fails if anything pulls in CGO
-```
+What exists in code:
 
-Memory hygiene does not exist on macOS. The syscalls are only exercised in a
-container:
+- **CLI** — `rotate` subcommands `watermark` (A1), `build` (A3–A5, online),
+  `verify` (B3, the gate), `swap` (B4), `smoke` (B5), `rollback`, `drop-v1`
+  (C4) and `verify-checksums`. `swap` re-runs the gate before acting and fixes
+  the v2 identity sequence inside the swap transaction. Step C5, destroying
+  `k1`, is a Vault operation and has no subcommand.
+- **Dual-write (A2)** — `hmacsvc -dual-write-versions` and
+  `tokenize -dual-write-table -dual-write-key-version`; a half configuration is
+  refused at startup ([deviations §12](docs/deviations.md)).
+- **Tests** — 12 in `rotatesvc/rotate_test.go` and 4 dual-write tests in
+  `tokenizesvc/batch/dualwrite_test.go`. They need live Postgres and skip
+  without `TOKENIZATION_TEST_DSN`; CI sets it, so they run there. `drop-v1`
+  has no automated test.
+- **Rehearsal** — `deploy/testenv/rotate.sh` walks A1 to B5 against the
+  containerised stack. It is not run in CI.
 
-```sh
-make test-linux     # full suite on linux/arm64
-make test-hygiene   # with and without CAP_IPC_LOCK — must fail closed without
-```
-
-Database:
-
-```sh
-make db-up            # single primary on :55533
-make db-schema        # generate and apply the schema
-make db-verify        # SQL-level invariant checks
-make test-integration # the batch pipeline against live Postgres
-make db-down
-```
-
-Ports are configurable: `make db-up PGPORT=55999`.
-
-### DR topology
-
-Section 9's ordering rule only means something against a real synchronous
-standby, so there is a second topology for it — built with plain `docker`, no
-Compose required:
+`rotatesvc` is the one component that holds both `k_index` and the DEK, as
+section 10 requires. It is a short-lived operator tool, not a service: run it
+on the crypto node and do not leave it running.
 
 ```sh
-make dr-up        # primary + standby, synchronous, on :55543 and :55544
-make dr-schema
-make test-dr      # the ordering-rule tests, including killing the primary
-make dr-status
-make dr-down
+export ROTATE_DSN=...
+W=$(rotate watermark -partitions 64)                       # A1
+# A2: hmacsvc -dual-write-versions 2
+#     tokenize -dual-write-table pan_index_v2 -dual-write-key-version 2
+rotate build   -watermark $W -k2-version 2 -shard-dir ...  # A3-A5, online
+rotate verify  -k2-version 2 -sample 1000                  # B3
+rotate swap    -k2-version 2 -shard-dir ...                # B4
+rotate smoke   -k2-version 2                               # B5
+rotate drop-v1 -k2-version 2                               # C4, after the soak
 ```
 
-`make test-dr` passes the container names to the tests, which is how they are
-able to `docker kill` the primary mid-batch and `docker stop` the standby. Those
-two tests skip without them, so a plain `go test` never tries to kill anything.
+### Invariant coverage
 
-## Notes for anyone picking this up
-
-**`core` has zero dependencies.** Not "few" — zero, including test
-dependencies. The Wycheproof vectors are vendored into `core/gcmsiv/testdata`
-rather than imported, and the Linux syscalls go through the standard `syscall`
-package rather than `golang.org/x/sys`. Keep it that way if you can; it is the
-cheapest supply-chain control this codebase has.
-
-**The schema is generated, not written.** Partition bounds come from
-`index.PartitionLowerBound`, the same function the tokenize service uses to
-route a `pan_hmac` to a shard. Edit `core/pg/schema.go` and regenerate; do not
-edit `deploy/postgres/schema.sql`. If the two ever disagree, every worker writes
-across partition boundaries and the sort that creates locality stops working.
-
-**`UNIQUE (pan_hmac)` must stay exactly one column.** Adding anything to it
-makes `ON CONFLICT (pan_hmac)` fail to match any constraint at runtime, which
-breaks the concurrent assignment path in section 5. There is a test for this
-because it has already happened once.
-
-**Parallelism is configuration, never a constant.** Section 15 requires that
-14 → 128 threads be a config change rather than a refactor.
-
-**The vault service refuses dangerous configurations at startup**, not at
-request time. A principal holding both `vault:store` and `vault:fetch` defeats
-section 4's split, and one holding fetch without CDE attestation is a scope leak
-under section 13. `NewStaticAuthorizer` rejects both.
-
-## Bulk detokenize export
-
-`/v1/fetch` is a point-lookup endpoint with a per-principal row ceiling. Bulk
-export is a separate path — `vaultsvc.Export` — because section 7 is direct that
-this artifact is where a breach realistically happens: everything upstream holds
-zero raw PAN, and then a job writes a file of live card numbers.
-
-It seals the stream with HPKE (RFC 9180) to the **recipient's** public key. The
-platform holds no matching private key, so once written it cannot read what it
-produced. One KEM encapsulation covers the stream and each chunk is sealed as it
-is produced, so nothing is buffered and nothing touches disk.
-
-- Chunk indices are additional data and the stream ends with a sealed trailer, so
-  a truncated or reordered artifact **fails to open** rather than yielding a
-  partial file of card numbers.
-- The manifest is cleartext but authenticated — a TTL reaper can read the expiry
-  without any private key, and editing that expiry destroys the artifact.
-- Two distinct approvers are required above a configurable row count, neither of
-  them the requester. `MaxRows` is a hard ceiling approvals cannot lift.
-
-Deliberately still a library call rather than an HTTP route: an export needs a
-recipient key, approvals and a destination to stream to, none of which fit a
-JSON request. Whether it becomes an operator tool or a job submission is a
-deployment decision.
-
-## The containerised test environment
-
-Unit tests cannot check that Vault refuses the wrong key, or that the network
-topology denies the wrong path. Those are properties of a deployment. So there
-is one:
-
-```sh
-./deploy/testenv/up.sh        real Vault + Postgres primary/standby + 4 services
-./deploy/testenv/verify.sh    22 checks
-./deploy/testenv/rotate.sh    a full section 10.1 rotation rehearsal
-./deploy/testenv/down.sh
-```
-
-Each service runs in its own scratch container (5.7–14.6 MB, non-root, no shell
-— section 11's "no shell or package manager at runtime", literally) on four
-networks. **Membership is the segmentation:**
-
-| Container | Networks | Cannot reach |
-|---|---|---|
-| `tok-hmac` | secrets | anything but Vault; no listener at all |
-| `tok-vaultsvc` | app, data, secrets | — |
-| `tok-tokenize` | app, data | Vault — it holds no keys and needs none |
-| `tok-gateway` | edge, app | Postgres and Vault, by topology |
-
-**Vault enforces the capability split, not the code.** Each service gets its own
-AppRole bound to a policy granting exactly one key path. `verify.sh` proves it
-both ways round: hmacsvc reads `k_index` and is refused the DEK; vaultsvc reads
-the DEK and is refused `k_index`; only the rotation tool holds both, which is
-the documented section 10 exception.
-
-**A Vault KV version is a key generation.** `k_index` v1 and v2 are two versions
-of one KV path, so "fetch the current key" and "fetch the generation I am
-migrating from" are the same read with a different query parameter — and Vault's
-audit log records which one each service asked for.
-
-### What it does not model
-
-Vault runs in dev mode: in-memory, auto-unseal, known root token. That
-deliberately sidesteps section 14's open decision — Shamir custodians versus
-Transit auto-unseal — because the unseal ceremony is a human process a script
-cannot rehearse. Everything downstream of "Vault is unsealed" is real; the
-unseal is not. There is also no TLS between services.
-
-### The DR drill
-
-```sh
-./deploy/testenv/up.sh && ./deploy/testenv/drdrill.sh
-```
-
-Two complete sites. Site B runs warm against the read-only standby — serving
-detokenization but refusing to assign — then site A is stopped entirely, every
-process and not just Postgres, and site B takes over.
-
-Vault's own DR is out of scope: that is the Vault team's, and their contract is
-that a DR-site service's endpoint resolves to the right keys. What this tests is
-ours — that our processes at the DR site fetch their own keys, serve reads
-throughout, and can **tokenize a NEW PAN and detokenize a token issued on the
-lost site**.
-
-Two things it surfaces, both in `docs/deviations.md` §17: the DR tokenize tier
-needs a restart at promotion to rebuild its delta, and the promoted node has no
-standby so the replication gate blocks writes until one exists.
-
-### Everything, end to end
-
-```sh
-./deploy/testenv/runall.sh
-```
-
-Runs the Go suites, fault injection, then each container suite with a rebuild
-between the destructive ones, finishing with failover to site B and failback to
-site A. `failback.sh` uses `pg_rewind`, which needs `wal_log_hints` to have been
-on before the failover — see `docs/deviations.md` §18, which is a cluster-build
-decision rather than a DR-procedure one.
-
-### The rotation rehearsal
-
-`rotate.sh` runs section 10.1 end to end against the live stack. The
-verification gate is the interesting line:
-
-```
-v1 pan_index:    count=150 sum=11325 distinct_tokens=150
-v2 pan_index_v2: count=150 sum=11325 distinct_tokens=150
-```
-
-100 of those rows were rebuilt by the crypto pass from the vault. The other 50
-were assigned *while the pass was running* and exist in v2 only because
-dual-write caught them — which is exactly what step A2 is for. After the swap
-the stack restarts under k2 alone and all 100 seeded cards resolve to their
-original tokens.
-
-## Invariant coverage
-
-All seven invariants in the design's appendix are covered.
+The seven invariants in the design's appendix, and the tests that check them:
 
 | Invariant | Where |
 |---|---|
-| Same PAN always yields the same token | `TestSamePANSameToken`, `TestCompactionPreservesResolution` — across restarts and compactions. Rotations are not covered; rotation is not built |
+| Same PAN always yields the same token | `TestSamePANSameToken`, `TestCompactionPreservesResolution` (restarts and compactions). Across rotation: `rotatesvc.TestRotationPreservesEveryMapping` checks every PAN resolves to its v1 token through the v2 table and the v2 shards; `tokenizesvc/batch.TestDualWriteKeepsGenerationsInLockstep` checks that cards assigned under dual-write reach the same token through v2. The path through the running services after a swap is exercised only by `rotate.sh` |
 | No token is ever assigned to two PANs | `TestNoTokenAssignedTwice` — the vault's `PRIMARY KEY (token)` |
-| No PAN ever receives two tokens | `TestIntraBatchDeduplication` (dedupe) and `TestConcurrentBatchesConverge` (`ON CONFLICT`) |
-| Delta reconstructs exactly after an unclean restart | `shard.TestDeltaSurvivesUncleanRestart` and `TestDeltaReconstructsFromPostgres`; `TestWatermarkOnlyMovesForward` |
-| No output emitted before its mapping is confirmed on DR | `TestEmittedTokensExistOnDR`, `TestNoTokensEmittedWhileStandbyIsDown`, and `TestPrimaryDeathNeverStrandsAnEmittedToken` — the last one `docker kill`s the primary mid-run and verifies every emitted token is on DR. `make dr-up && make test-dr` |
+| No PAN ever receives two tokens | `TestIntraBatchDeduplication`, `TestConcurrentBatchesConverge` |
+| Delta reconstructs exactly after an unclean restart | `shard.TestDeltaSurvivesUncleanRestart`, `TestDeltaReconstructsFromPostgres`, `TestWatermarkOnlyMovesForward` |
+| No output emitted before its mapping is confirmed on DR | `TestEmittedTokensExistOnDR`, `TestNoTokensEmittedWhileStandbyIsDown`, `TestPrimaryDeathNeverStrandsAnEmittedToken` (`make dr-up && make test-dr`) |
 | Token-not-found alerts fire | `vaultsvc.TestTokenNotFoundIsAnError`, `TestFetchNotFoundIsNot200`, `TestNotFoundReportIsBounded` |
-| Rotation preserves every mapping | `rotatesvc.TestRotationPreservesEveryMapping` and `TestUniqueViolationHaltsTheBuild`. Also walked end to end on the CLI: 300 cards through the live stack, full A1→B5 runbook, then the services restarted under k2 alone — 300/300 tokens identical |
+| Rotation preserves every mapping | `rotatesvc.TestRotationPreservesEveryMapping`, `TestUniqueViolationHaltsTheBuild` |
 
-## A note on the replication gate
+## Layout
 
-`pgstore.Store` refuses to assign unless a commit would actually wait for a
-standby: `synchronous_standby_names` non-empty, `synchronous_commit` at `on`
-or `remote_apply` (`remote_write` is refused: it waits only for the standby's
-OS buffers, which a standby crash loses), and a standby genuinely in sync state. Section 9
-calls for a hard gate in the assignment path rather than a dashboard alert,
-because Postgres enforces durability but cannot notice that the setting has been
-cleared under pressure.
+Seven Go modules in one `go.work`: `core`, `hmacsvc`, `tokenizesvc`,
+`vaultsvc`, `rotatesvc`, `gateway` and `fileio`. No `go.mod` has a `replace`
+directive; each service requires `core` at a pseudo-version of a pushed
+commit, so it also builds standalone, e.g.
+`go install github.com/xogtatech/artio-custody/vaultsvc/cmd/vaultsvc@<commit>`.
 
-The single-primary development database has no standby, so the harness calls
-`AllowUnreplicated()`. That method is deliberately not a `Config` field — the
-risk should be visible at the call site that accepts it, not buried in a struct
-literal.
+```
+core/         shared library, no dependencies outside the standard library
+  pan/ gcmsiv/ keys/ index/ token/ pg/ shard/ hmacwire/ envelope/ tlsconf/ fault/
+  cmd/schemagen  cmd/shardinit  cmd/envtool
+hmacsvc/      holds k_index; Unix socket only                 cmd/hmacsvc
+tokenizesvc/  holds the lookup structure, no keys              cmd/tokenize
+  api/ batch/ pgstore/ vaultclient/
+vaultsvc/     holds the DEK                                    cmd/vaultsvc
+  vaultstore/
+rotatesvc/    holds both keys, transiently (section 10)        cmd/rotate
+gateway/      the single entry point; holds no key material    cmd/gateway
+fileio/       parquet/avro parser; imports no key
+  cmd/filetokenize  cmd/fileexport  cmd/feedgen
+deploy/       Dockerfile, postgres/schema.sql (generated), testenv/
+```
 
-## Running the whole thing locally
+## Build and test
 
-Four processes plus Postgres. The order matters — each depends on the one above.
+```sh
+make all              # fmt, vet, test -race (every module except fileio)
+ci/check.sh           # gofmt, vet, build, test -race over all seven modules
+make bench            # crypto throughput
+make build-ucs        # linux/amd64 with CGO disabled
+make cgo-audit        # fails if anything pulls in CGO
+make test-linux       # full suite on linux/arm64 in a container
+make test-hygiene     # memory hygiene with and without CAP_IPC_LOCK
+```
+
+Against live Postgres:
+
+```sh
+make db-up            # single primary on :55533 (override with PGPORT=...)
+make db-schema        # generate and apply the schema
+make db-verify        # SQL-level invariant checks
+make test-integration # store, batch and rotation tests
+make test-faults      # fault injection (build tag faultinject)
+make db-down
+
+make dr-up            # primary + synchronous standby on :55543 and :55544
+make dr-schema
+make test-dr          # section 9 ordering rule, including killing the primary
+make dr-down
+```
+
+The containerised environment — real Vault, Postgres primary and standby, each
+service in its own container on segmented networks:
+
+```sh
+./deploy/testenv/up.sh
+./deploy/testenv/verify.sh    # 22 checks
+./deploy/testenv/runall.sh    # every suite, drills, failover and failback
+./deploy/testenv/down.sh
+```
+
+## Run locally
+
+Four processes plus Postgres, started in this order:
 
 ```sh
 make db-up && make db-schema
 go run ./core/cmd/shardinit -dir ./var/shards -partitions 64
 
-# 1. holds k_index, unix socket only
 go run ./hmacsvc/cmd/hmacsvc -socket ./var/hmac.sock -key-file ./var/keys.txt \
     -dev-allow-unprotected-memory
 
-# 2. holds the DEK
 VAULT_DSN=... go run ./vaultsvc/cmd/vaultsvc -addr 127.0.0.1:8443 \
     -key-file ./var/keys.txt -principals ./var/vault-principals.json \
-    -dev-allow-unprotected-memory
+    -dev-allow-unprotected-memory -dev-allow-plaintext
 
-# 3. holds the lookup structure, no keys
-TOKENIZE_DSN=... VAULT_CREDENTIAL=... go run ./tokenizesvc/cmd/tokenize \
+TOKENIZE_DSN=... VAULT_CREDENTIAL_FILE=./var/vault-credential go run ./tokenizesvc/cmd/tokenize \
     -addr 127.0.0.1:8081 -hmac-socket ./var/hmac.sock -shard-dir ./var/shards \
-    -dev-allow-unreplicated
+    -dev-allow-unreplicated -dev-allow-plaintext
 
-# 4. the entry point, no keys
 go run ./gateway/cmd/gateway -addr 127.0.0.1:8080 \
     -principals ./var/gw-principals.json -upstream-credentials ./var/gw-upstream.json \
     -tokenize-floor 100ms -dev-allow-plaintext
 ```
 
-Every `-dev-*` flag exists because the corresponding production control cannot
-be satisfied locally, and each one refuses to be the default. `hmacsvc` and
-`vaultsvc` will not start on macOS without `-dev-allow-unprotected-memory`; the
-gateway will not start without TLS unless told to; the tokenize service will not
-assign without a confirmed synchronous standby unless told to.
+- **Secrets.** Key material comes from HashiCorp Vault or a 0600 key file.
+  Pass Vault credentials as files (`-vault-secret-id-file`, `VAULT_TOKEN_FILE`,
+  `VAULT_CREDENTIAL_FILE`); the services refuse such a file if it is group- or
+  world-readable. Environment variables still work, but anything that can read
+  the process environment can read them. See
+  [`docs/implementation-guide.md`](docs/implementation-guide.md).
+- **`-dev-*` flags** stand in for production controls that cannot be met on a
+  laptop, and none is the default. Without them, hmacsvc and vaultsvc refuse to
+  start where memory cannot be locked, vaultsvc, tokenize and the gateway
+  refuse to serve without TLS, and tokenize refuses to assign without a
+  confirmed synchronous standby.
+- **Observability.** `-admin-addr` (or `ADMIN_ADDR`) serves `/metrics`, `/live`
+  and `/ready`. Tracing starts when `OTEL_EXPORTER_OTLP_ENDPOINT` is set;
+  `LOG_FORMAT=text` gives plain logs. hmacsvc has no listener and logs text on
+  purpose.
 
-### The timing floor, measured
+## Limits
 
-The control from residual risk 3, on the running system:
+- **Not run in CI:** the containerised environment under `deploy/testenv` (its
+  checks, drills, failback and rotation rehearsal), the load rig
+  (`ARTIO_CUSTODY_LOAD`), and HashiCorp Vault itself, which the tests reach
+  only through fakes. CI runs `ci/check.sh` against PostgreSQL 17 and 18, and
+  `make dr-up && make test-dr`.
+- **Memory hygiene** does not exist on macOS; it is exercised only by
+  `make test-linux`, `make test-hygiene` and the containers.
+- **The test environment** runs Vault in dev mode (in memory, auto-unsealed,
+  known root token) and has no TLS between services. The unseal ceremony is not
+  rehearsed ([deviations §13](docs/deviations.md)).
+- **Not built:** verified deletion of export artifacts; a command or route for
+  DEK rotation; the file landing zone (authenticated drop, scheduling), which is
+  deployment work.
+- **Audits** are internal only: [`docs/security-audit.md`](docs/security-audit.md)
+  and [`docs/pentest.md`](docs/pentest.md). Neither is a third-party test.
 
-```
-/tokenize  known card       0.1017 s
-/tokenize  new card         0.1020 s
-/tokenize  new card         0.1023 s
-/lookup    known card       0.0013 s   (deliberately not padded)
-```
+## Conventions
 
-A known and a new PAN differ by half a millisecond against a 100 ms floor. The
-unpadded `/lookup` at 1.3 ms shows the ~78x gap the padding exists to hide —
-which is why section 6 splits the endpoints rather than padding both.
+- `core` has no dependencies outside the standard library, test dependencies
+  included. Keep it that way.
+- The schema is generated by `core/pg` from the same routing function the
+  services use. Edit `core/pg/schema.go` and regenerate (`make schema`); do not
+  edit `deploy/postgres/schema.sql`.
+- `UNIQUE (pan_hmac)` stays exactly one column, or `ON CONFLICT (pan_hmac)`
+  stops matching.
+- Parallelism is configuration, never a constant.
 
-## Rotating k_index
+## Links
 
-Section 10.1's runbook, one subcommand per step. Phase A runs online with the
-system live; only Phase B needs the window.
-
-```sh
-export ROTATE_DSN=...
-W=$(rotate watermark -partitions 64)                       # A1
-# A2: dual-write, so Phase A runs against a live system
-#   hmacsvc  -dual-write-versions 2
-#   tokenize -dual-write-table pan_index_v2 -dual-write-key-version 2
-rotate build   -watermark $W -k2-version 2 -shard-dir ...  # A3-A5, online
-rotate verify  -k2-version 2 -sample 1000                  # B3, the gate
-rotate swap    -k2-version 2 -shard-dir ...                # B4
-rotate smoke   -k2-version 2                               # B5
-# soak, then:
-rotate drop-v1 -k2-version 2                               # C4
-```
-
-`swap` re-runs the verification gate immediately before acting, promotes the
-shard pointer first (an atomic swap of which files are mmap'd, no database
-lock), and rolls the pointer back automatically if the rename cannot get its
-lock. `rollback` reverses a completed swap for a failed smoke test.
-
-**This is the one component that holds both `k_index` and the DEK.** Section 10
-is explicit that the recompute needs them simultaneously — "exactly the
-combination the capability split in section 4 exists to prevent". It is a
-separate module and a separate short-lived binary so that the exception is
-visible in the dependency graph rather than hidden in a service. Run it on the
-crypto node, and do not leave it running.
-
-Two details that only show up in production and are handled here:
-
-- **The identity sequence.** The v2 table is loaded with explicit `token_id`s,
-  so its sequence is still at 1. Left alone, the first assignment after the swap
-  collides with an existing row and keeps colliding. The fixup is inside the
-  swap transaction.
-- **The rename lock.** `ACCESS EXCLUSIVE` queues ahead of new readers, so one
-  long-running query stacks everything behind it. The swap retries with a short
-  `lock_timeout` rather than waiting, and aborts after five minutes.
-
-## Observability
-
-Every HTTP service — gateway, vaultsvc, tokenize — logs JSON to stderr with
-a `request_id` on every line (and `trace_id` when tracing is on), records
-request metrics by route, starts a span per request and carries the trace
-to its upstreams alongside the request id the audit already carries.
-`-admin-addr` (or `ADMIN_ADDR`) opens a second listener serving `/metrics`
-for Prometheus and `/live` and `/ready` for an orchestrator; `/ready`
-names the component that is not ready (`database`, `dek`, `vault`,
-`tokenize`), and the gateway's says only that an upstream is unavailable,
-not why. The API listeners gain `/live` so the gateway can probe them
-without a credential.
-
-Beyond the request metrics, the services count what section 7 sizes
-everything by: `gateway_rows_total`, `tokenize_pans_total`,
-`vault_access_total` by capability and outcome, `vault_rows_total`, and
-`tokenize_microbatch_pending`. hmacsvc is left as it was — text logs, no
-listener — on purpose: section 11 wants that process shipping nothing to
-a collector that might also receive a crash report.
-
-Tracing is off until `OTEL_EXPORTER_OTLP_ENDPOINT` is set; `LOG_FORMAT=text`
-restores plain logs. The instrumentation, request ids included, is
-`artio-ingest/artio-obs`, required by version (it has no dependencies beyond
-the standard library); the stack it reports into is
-`artio-ingest/deploy/observability`. Memory hygiene (mlockall, RLIMIT_CORE,
-PR_SET_DUMPABLE) is `artio-keyring/core/hygiene`, the one copy both products use.
-`deploy/testenv/up.sh` starts every service with an admin listener and
-publishes the gateway's on 19464.
-
-## Checks
-
-```bash
-ci/check.sh
-```
-
-gofmt, vet, build and `go test -race` over every module in the repository,
-plus what the repository has beyond Go. It prints, on success, the list of
-things it does not cover — the live databases, the cloud accounts, the
-fuzzers beyond their seed corpus. A gate that quietly covers less than the
-reader assumes is how a guarantee turns back into a habit.
-
-### What CI runs
-
-Every push and pull request (`.github/workflows/ci.yml`):
-
-- `ci/check.sh` twice, against a PostgreSQL 17 service and against
-  PostgreSQL 18, with `TOKENIZATION_TEST_DSN` set, so the store tests in
-  `vaultsvc`, `rotatesvc` and `tokenizesvc/batch` run rather than skip.
-- `make dr-up` and `make test-dr`: a primary and a synchronous standby
-  (PostgreSQL 17) started with plain docker, and the section 9 ordering-rule
-  tests in `tokenizesvc/batch/dr_test.go`, which kill the standby and the
-  primary by container name.
-
-Not run in CI: the load rig (`ARTIO_CUSTODY_LOAD`), the containerised test
-environment under `deploy/testenv` (its drills, failback and rotation
-rehearsal), and HashiCorp Vault, which the services reach only through
-fakes in the tests.
+- [`tokenization-design.md`](tokenization-design.md) — the design
+- [`docs/implementation-guide.md`](docs/implementation-guide.md) — deploying and
+  operating the platform
+- [`docs/user-guide.md`](docs/user-guide.md) — for application teams: the API,
+  the file paths, error handling
+- [`docs/deviations.md`](docs/deviations.md) — every departure from the design
+- [`docs/security-audit.md`](docs/security-audit.md),
+  [`docs/pentest.md`](docs/pentest.md) — internal audit and penetration test
+- [`SECURITY.md`](SECURITY.md) — reporting a vulnerability
+- [`docs/history/`](docs/history/) — earlier README material: measurements,
+  rehearsal output, the DR drill narrative

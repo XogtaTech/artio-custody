@@ -120,6 +120,8 @@ func run() error {
 			"file holding the AppRole secret_id")
 		vaultToken = fs.String("vault-token", os.Getenv("VAULT_TOKEN"),
 			"static Vault token; development and break-glass only")
+		vaultTokenFile = fs.String("vault-token-file", os.Getenv("VAULT_TOKEN_FILE"),
+			"file holding a static Vault token, owner-only; preferred to -vault-token")
 		vaultCACert = fs.String("vault-ca-cert", os.Getenv("VAULT_CACERT"),
 			"CA bundle pinning Vault's certificate")
 		vaultInsecure = fs.Bool("vault-insecure", skipVerifyDefault(),
@@ -192,6 +194,7 @@ func run() error {
 		SecretID:                  *vaultSecretID,
 		SecretIDFile:              *vaultSecretIDFile,
 		Token:                     *vaultToken,
+		TokenFile:                 *vaultTokenFile,
 		VaultCACertFile:           *vaultCACert,
 		VaultInsecureSkipTLS:      *vaultInsecure,
 		KeyFile:                   *keyFile,
@@ -201,6 +204,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Read; nothing this process starts needs to inherit them.
+	keys.UnsetSecretEnv("VAULT_TOKEN", "VAULT_SECRET_ID")
 
 	dekRing, err := keys.NewRing(keys.PurposeDEK, report.Supported)
 	if err != nil {

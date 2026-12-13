@@ -374,7 +374,8 @@ func (g *Gateway) handleDetokenize(w http.ResponseWriter, r *http.Request) {
 	// The response to this is a list of live card numbers, and section 7 is
 	// direct that this artifact is where a breach realistically happens. The
 	// row ceiling above is what keeps this to the point-lookup case; bulk
-	// export is a separate path that does not exist yet, deliberately.
+	// export is a separate path — vaultsvc's /v1/export, HPKE-sealed to the
+	// recipient — which this gateway deliberately does not route.
 	status := g.forward(w, r, g.cfg.VaultUpstream+"/v1/fetch", g.cfg.VaultCredential, body)
 	g.finish(r, start, principal, CapDetokenize, status, rows, "")
 }

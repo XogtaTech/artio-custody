@@ -39,6 +39,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xogtatech/artio-custody/core/hmacwire"
+	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/shard"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/tokenizesvc/api"
@@ -78,6 +79,8 @@ func run() error {
 			"vault service base URL")
 		vaultCredential = flag.String("vault-credential", os.Getenv("VAULT_CREDENTIAL"),
 			"credential for the vault service; provisioned with store only")
+		vaultCredentialFile = flag.String("vault-credential-file", os.Getenv("VAULT_CREDENTIAL_FILE"),
+			"file holding the vault service credential, owner-only; preferred to VAULT_CREDENTIAL")
 
 		microBatchWindow = flag.Duration("micro-batch-window", 10*time.Millisecond,
 			"how long a new PAN waits to be batched (design section 6)")
@@ -132,8 +135,17 @@ func run() error {
 	if *dsn == "" {
 		return errors.New("no database configured: set TOKENIZE_DSN or pass -dsn")
 	}
-	if *vaultCredential == "" {
-		return errors.New("no vault credential configured: set VAULT_CREDENTIAL")
+	credential, warn, err := keys.ResolveSecret("vault credential", *vaultCredential, *vaultCredentialFile)
+	if err != nil {
+		return err
+	}
+	if warn != "" {
+		log.Warn(warn)
+	}
+	keys.UnsetSecretEnv("VAULT_CREDENTIAL")
+	if credential == "" {
+		return errors.New("no vault credential configured: set VAULT_CREDENTIAL_FILE " +
+			"(or VAULT_CREDENTIAL)")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -212,7 +224,7 @@ func run() error {
 	}
 	vault, err := vaultclient.New(vaultclient.Config{
 		Endpoint:   *vaultEndpoint,
-		Credential: *vaultCredential,
+		Credential: credential,
 		TLS:        vaultTLS,
 	})
 	if err != nil {
