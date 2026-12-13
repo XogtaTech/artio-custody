@@ -128,12 +128,30 @@ Docker and Kubernetes secrets with mode 0400 and systemd `LoadCredential=`
 provide exactly that; anything looser is refused at startup, as the key file
 and principals file already were. The inline forms (`VAULT_SECRET_ID`,
 `VAULT_TOKEN`, `VAULT_CREDENTIAL`, `-vault-secret-id`, `-vault-token`,
-`-vault-credential`) still work for compatibility, and the services warn when
-they are used. An environment variable can be read by anything that can read
-the process environment, and a flag by anything that can list processes. Each
-service removes these variables from its environment once it has read them,
-but cannot scrub `/proc/<pid>/environ`. Giving one credential both ways is
-refused.
+`-vault-credential`) still work for compatibility, and each service logs one
+warning per credential at startup, naming the variable or flag (never the
+value) and recommending the `_FILE` form. An environment variable can be read
+by anything that can read the process environment, and a flag by anything that
+can list processes. Each service removes these variables from its environment
+once it has read them, but cannot scrub `/proc/<pid>/environ`. Giving one
+credential both ways is refused.
+
+**Strict mode.** `-require-secret-files` on hmacsvc, vaultsvc, tokenize,
+rotate, filetokenize and fileexport — or `ARTIO_REQUIRE_SECRET_FILES=1` in
+their environment, the same switch Artio Keyring reads — refuses the inline
+forms entirely: a credential supplied inline is a startup error naming the
+variable or flag and asking for its `_FILE` form, and one supplied both ways
+is an error too. Lenient is the default only so existing deployments keep
+starting; production should run strict:
+
+```
+VAULT_SECRET_ID_FILE=/run/credentials/hmacsvc/secret-id \
+  hmacsvc -require-secret-files -vault-addr https://vault:8200 -vault-role-id … -key-version 1
+```
+
+The DSNs are configuration and are not checked by strict mode; keep their
+password in a passfile (`passfile=` in the DSN, or `PGPASSFILE`) or use
+certificate authentication (deviations §24).
 
 **On the crypto nodes**, memory hygiene is applied before any key exists in the
 process: `mlockall(MCL_CURRENT|MCL_FUTURE)`, `RLIMIT_CORE=0`,
@@ -183,11 +201,11 @@ including Postgres with synchronous replication to a standby.
   or `-dev-allow-plaintext` (dev).
 - **tokenizesvc**: `-dsn`, `-hmac-socket`, `-shard-dir`, `-partitions`,
   `-vault-endpoint`, `VAULT_CREDENTIAL_FILE` (or `VAULT_CREDENTIAL`),
-  `-dev-allow-unreplicated` (initial load only).
+  `-dev-allow-unreplicated` (initial load only), `-require-secret-files`.
 - **vaultsvc**: `-dsn`, `-vault-addr`, `-vault-role-id`, `-vault-secret-id-file`,
-  `-principals`, `-dek-versions`, `-current-dek`.
+  `-principals`, `-dek-versions`, `-current-dek`, `-require-secret-files`.
 - **hmacsvc**: `-socket`, `-vault-addr`, `-vault-role-id`, `-vault-secret-id-file`,
-  `-key-version`.
+  `-key-version`, `-require-secret-files`.
 
 ---
 
@@ -200,10 +218,12 @@ key/value batches with an engine over the network, and holds nothing itself.
 ### Ingest
 
 ```
-docker run --rm --network tok-app -v /feeds:/data xogtatech/artio-custody-filetokenize \
+docker run --rm --network tok-app -v /feeds:/data \
+  -v /run/secrets/batch-credential:/run/secrets/credential:ro \
+  xogtatech/artio-custody-filetokenize \
   -in /data/cards.parquet -out /data/cards.tokenized.parquet \
   -endpoint http://tok-tokenize:8081 -pan-column pan -token-column token \
-  -credential "$TOKENIZE_BATCH_CREDENTIAL" \
+  -require-secret-files -credential-file /run/secrets/credential \
   -client-cert ... -client-key ... -ca-cert ...   # mTLS in prod
 ```
 
@@ -216,10 +236,12 @@ column. Output is written to a `.partial` file renamed on success.
 ### Export
 
 ```
-docker run --rm --network tok-app -v /feeds:/data xogtatech/artio-custody-fileexport \
+docker run --rm --network tok-app -v /feeds:/data \
+  -v /run/secrets/export-credential:/run/secrets/credential:ro \
+  xogtatech/artio-custody-fileexport \
   -in /data/tokens.parquet -out /data/pans.sealed -endpoint http://tok-vaultsvc:8443 \
   -token-column token -recipient-key /data/recipient.pub -recipient-name analytics \
-  -approvals alice,bob -credential "$VAULT_EXPORT_CREDENTIAL"
+  -approvals alice,bob -require-secret-files -credential-file /run/secrets/credential
 ```
 
 The client reads the token column and calls `POST /v1/export` on the vault

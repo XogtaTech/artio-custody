@@ -212,7 +212,7 @@ VAULT_DSN=... go run ./vaultsvc/cmd/vaultsvc -addr 127.0.0.1:8443 \
     -dev-allow-unprotected-memory -dev-allow-plaintext
 
 TOKENIZE_DSN=... VAULT_CREDENTIAL_FILE=./var/vault-credential go run ./tokenizesvc/cmd/tokenize \
-    -addr 127.0.0.1:8081 -hmac-socket ./var/hmac.sock -shard-dir ./var/shards \
+    -require-secret-files -addr 127.0.0.1:8081 -hmac-socket ./var/hmac.sock -shard-dir ./var/shards \
     -dev-allow-unreplicated -dev-allow-plaintext
 
 go run ./gateway/cmd/gateway -addr 127.0.0.1:8080 \
@@ -221,11 +221,27 @@ go run ./gateway/cmd/gateway -addr 127.0.0.1:8080 \
 ```
 
 - **Secrets.** Key material comes from HashiCorp Vault or a 0600 key file.
-  Pass Vault credentials as files (`-vault-secret-id-file`, `VAULT_TOKEN_FILE`,
-  `VAULT_CREDENTIAL_FILE`); the services refuse such a file if it is group- or
-  world-readable. Environment variables still work, but anything that can read
-  the process environment can read them. See
-  [`docs/implementation-guide.md`](docs/implementation-guide.md).
+  Pass credentials as files; the services refuse such a file if it is group-
+  or world-readable. The inline forms (the plain variable, or the flag without
+  `-file`) still work, but anything that can read the process environment or
+  list processes can read them, and each logs one startup warning naming it.
+  `-require-secret-files` (or `ARTIO_REQUIRE_SECRET_FILES=1`, the same name
+  Artio Keyring uses) refuses them: an inline credential, or one given both
+  ways, is a startup error. Use it for anything real.
+
+  | Credential | File form (preferred) | Inline form (warned; refused under strict) | Read by |
+  |---|---|---|---|
+  | AppRole secret_id | `VAULT_SECRET_ID_FILE`, `-vault-secret-id-file` | `VAULT_SECRET_ID`, `-vault-secret-id` | hmacsvc, vaultsvc, rotate |
+  | Static Vault token | `VAULT_TOKEN_FILE`, `-vault-token-file` | `VAULT_TOKEN`, `-vault-token` | hmacsvc, vaultsvc, rotate |
+  | Vault-service store credential | `VAULT_CREDENTIAL_FILE`, `-vault-credential-file` | `VAULT_CREDENTIAL`, `-vault-credential` | tokenize |
+  | Batch tokenize bearer | `TOKENIZE_BATCH_CREDENTIAL_FILE`, `-credential-file` | `TOKENIZE_BATCH_CREDENTIAL`, `-credential` | filetokenize |
+  | Export bearer | `VAULT_EXPORT_CREDENTIAL_FILE`, `-credential-file` | `VAULT_EXPORT_CREDENTIAL`, `-credential` | fileexport |
+  | Strict mode (a switch, not a secret) | | `ARTIO_REQUIRE_SECRET_FILES=1`, `-require-secret-files` | all of the above |
+
+  The DSNs are not checked by strict mode; keep the password out of them
+  (`passfile=` / `PGPASSFILE`, or certificate auth). See
+  [`docs/implementation-guide.md`](docs/implementation-guide.md) and
+  [deviations §24](docs/deviations.md).
 - **`-dev-*` flags** stand in for production controls that cannot be met on a
   laptop, and none is the default. Without them, hmacsvc and vaultsvc refuse to
   start where memory cannot be locked, vaultsvc, tokenize and the gateway

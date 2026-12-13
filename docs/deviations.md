@@ -759,3 +759,39 @@ call (zeroed on return), rather than one partition's at a time; and a vault
 failure now fails the whole request instead of only the partitions not yet
 written — which, since nothing is emitted either way, only changes how much a
 retry has to redo.
+
+---
+
+## 24. A credential in the environment is warned about, and can be refused
+
+**Design:** section 11 delivers credentials to the services (the AppRole
+secret_id, a Vault token, the tokenize service's store credential) and says
+nothing of how they reach the process.
+
+**Code:** each is read from an owner-only file — `VAULT_SECRET_ID_FILE` /
+`-vault-secret-id-file`, `VAULT_TOKEN_FILE` / `-vault-token-file`,
+`VAULT_CREDENTIAL_FILE` / `-vault-credential-file`, and for the file commands
+`TOKENIZE_BATCH_CREDENTIAL_FILE` / `VAULT_EXPORT_CREDENTIAL_FILE` /
+`-credential-file`. A file group or other can read is refused. The inline forms
+(the plain variable, or the flag without `-file`) are still accepted by
+default, for compatibility, and each logs one warning at startup naming the
+variable or flag — never the value — and recommending the `_FILE` form. The
+variable is removed from the environment once read.
+
+That leaves an exposure a reviewer flagged: `/proc/<pid>/environ` keeps the
+kernel's copy for the life of the process, and `docker inspect`, a crash
+reporter or an inherited child can see it before it is removed. So every
+service and command that reads one of these credentials (hmacsvc, vaultsvc,
+tokenize, rotate, filetokenize, fileexport) accepts `-require-secret-files`,
+and `ARTIO_REQUIRE_SECRET_FILES=1` does the same from the environment (Artio
+Keyring honours the same name). Under it an inline credential is a startup
+error naming where it came from and asking for the `_FILE` form, and a
+credential given both inline and as a file is an error (as it already was).
+
+**Cost:** none at run time. The default stays lenient so existing deployments
+keep starting; a deployment holding real keys should set strict mode.
+
+**Not covered:** the Postgres DSNs (`TOKENIZE_DSN`, `VAULT_DSN`, `ROTATE_DSN`,
+`-dsn`) are configuration, not read as secrets, and strict mode does not check
+them. Keep the password out of the DSN: put it in a `.pgpass`-format file named
+by `passfile=` in the DSN or `PGPASSFILE`, or use certificate authentication.

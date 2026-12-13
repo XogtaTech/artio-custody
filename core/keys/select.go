@@ -38,6 +38,10 @@ type ProviderConfig struct {
 	KeyFile                   string
 	AllowInsecureKeyFilePerms bool
 
+	// RequireSecretFiles refuses SecretID and Token given inline: each must
+	// come from its file. See ResolveSecret.
+	RequireSecretFiles bool
+
 	Logger *slog.Logger
 }
 
@@ -68,15 +72,15 @@ func NewProvider(ctx context.Context, cfg ProviderConfig) (Provider, error) {
 	}
 
 	// Both credentials are read from owner-only files when given as files;
-	// inline values still work and are warned about.
-	secretID, warn, err := ResolveSecret("AppRole secret_id", cfg.SecretID, cfg.SecretIDFile)
+	// inline values still work and are warned about, unless strict.
+	secretID, warn, err := ResolveSecret(VaultSecretIDSource, cfg.SecretID, cfg.SecretIDFile, cfg.RequireSecretFiles)
 	if err != nil {
 		return nil, err
 	}
 	if warn != "" {
 		log.Warn(warn)
 	}
-	token, warn, err := ResolveSecret("Vault token", cfg.Token, cfg.TokenFile)
+	token, warn, err := ResolveSecret(VaultTokenSource, cfg.Token, cfg.TokenFile, cfg.RequireSecretFiles)
 	if err != nil {
 		return nil, err
 	}

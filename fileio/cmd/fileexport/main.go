@@ -43,22 +43,37 @@ func main() {
 
 func run() error {
 	var (
-		in            = flag.String("in", "", "input parquet/avro file with a token column")
-		out           = flag.String("out", "", "write the sealed export here")
-		endpoint      = flag.String("endpoint", "", "vault service base URL, e.g. http://tok-vaultsvc:8443")
-		tokenColumn   = flag.String("token-column", "token", "token column in the input")
-		recipientFile = flag.String("recipient-key", "", "recipient MLKEM768-X25519 public key file (1,216 raw bytes or hex)")
-		recipientName = flag.String("recipient-name", "", "recipient identity for the manifest")
-		approvals     = flag.String("approvals", "", "comma-separated approver identities")
-		ttl           = flag.Duration("ttl", 0, "artifact lifetime; 0 uses the policy default")
-		credential    = flag.String("credential", os.Getenv("VAULT_EXPORT_CREDENTIAL"), "bearer credential for the endpoint")
-		batchRows     = flag.Int("batch", fileio.DefaultBatchRows, "rows per read batch")
-		timeout       = flag.Duration("timeout", 30*time.Minute, "overall timeout")
-		clientCert    = flag.String("client-cert", "", "client certificate for mTLS")
-		clientKey     = flag.String("client-key", "", "client key for mTLS")
-		caCert        = flag.String("ca-cert", "", "CA bundle pinning the vault service certificate")
+		in             = flag.String("in", "", "input parquet/avro file with a token column")
+		out            = flag.String("out", "", "write the sealed export here")
+		endpoint       = flag.String("endpoint", "", "vault service base URL, e.g. http://tok-vaultsvc:8443")
+		tokenColumn    = flag.String("token-column", "token", "token column in the input")
+		recipientFile  = flag.String("recipient-key", "", "recipient MLKEM768-X25519 public key file (1,216 raw bytes or hex)")
+		recipientName  = flag.String("recipient-name", "", "recipient identity for the manifest")
+		approvals      = flag.String("approvals", "", "comma-separated approver identities")
+		ttl            = flag.Duration("ttl", 0, "artifact lifetime; 0 uses the policy default")
+		credential     = flag.String("credential", os.Getenv("VAULT_EXPORT_CREDENTIAL"), "bearer credential for the endpoint; prefer -credential-file")
+		credentialFile = flag.String("credential-file", os.Getenv("VAULT_EXPORT_CREDENTIAL_FILE"), "owner-only file holding the bearer credential")
+		requireFiles   = flag.Bool(fileio.RequireSecretFilesFlag, false, "refuse the credential inline (environment or -credential); require -credential-file (or "+fileio.RequireSecretFilesEnv+"=1)")
+		batchRows      = flag.Int("batch", fileio.DefaultBatchRows, "rows per read batch")
+		timeout        = flag.Duration("timeout", 30*time.Minute, "overall timeout")
+		clientCert     = flag.String("client-cert", "", "client certificate for mTLS")
+		clientKey      = flag.String("client-key", "", "client key for mTLS")
+		caCert         = flag.String("ca-cert", "", "CA bundle pinning the vault service certificate")
 	)
 	flag.Parse()
+
+	strict, err := fileio.RequireSecretFiles(*requireFiles)
+	if err != nil {
+		return err
+	}
+	cred, warn, err := fileio.ResolveCredential("VAULT_EXPORT_CREDENTIAL", *credential, *credentialFile, strict)
+	if err != nil {
+		return err
+	}
+	if warn != "" {
+		fmt.Fprintln(os.Stderr, "warning:", warn)
+	}
+	credential = &cred
 
 	if *in == "" || *out == "" || *endpoint == "" || *recipientFile == "" {
 		return errors.New("-in, -out, -endpoint and -recipient-key are required")

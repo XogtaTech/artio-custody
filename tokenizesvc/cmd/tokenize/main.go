@@ -81,6 +81,7 @@ func run() error {
 			"credential for the vault service; provisioned with store only")
 		vaultCredentialFile = flag.String("vault-credential-file", os.Getenv("VAULT_CREDENTIAL_FILE"),
 			"file holding the vault service credential, owner-only; preferred to VAULT_CREDENTIAL")
+		requireSecretFiles = flag.Bool(keys.RequireSecretFilesFlag, false, keys.RequireSecretFilesUsage)
 
 		microBatchWindow = flag.Duration("micro-batch-window", 10*time.Millisecond,
 			"how long a new PAN waits to be batched (design section 6)")
@@ -135,12 +136,16 @@ func run() error {
 	if *dsn == "" {
 		return errors.New("no database configured: set TOKENIZE_DSN or pass -dsn")
 	}
-	credential, warn, err := keys.ResolveSecret("vault credential", *vaultCredential, *vaultCredentialFile)
+	strict, err := keys.RequireSecretFiles(*requireSecretFiles)
+	if err != nil {
+		return err
+	}
+	credential, warn, err := keys.ResolveSecret(keys.VaultCredentialSource, *vaultCredential, *vaultCredentialFile, strict)
 	if err != nil {
 		return err
 	}
 	if warn != "" {
-		log.Warn(warn)
+		log.Warn(warn, "env", keys.VaultCredentialSource.Env)
 	}
 	keys.UnsetSecretEnv("VAULT_CREDENTIAL")
 	if credential == "" {

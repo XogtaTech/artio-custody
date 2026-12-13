@@ -74,6 +74,8 @@ func run() error {
 			"static Vault token; development and break-glass only")
 		vaultTokenFile = flag.String("vault-token-file", os.Getenv("VAULT_TOKEN_FILE"),
 			"file holding a static Vault token, owner-only; preferred to -vault-token")
+		requireSecretFiles = flag.Bool(keys.RequireSecretFilesFlag, false,
+			keys.RequireSecretFilesUsage)
 		vaultCACert = flag.String("vault-ca-cert", os.Getenv("VAULT_CACERT"),
 			"CA bundle pinning Vault's certificate")
 		vaultInsecure = flag.Bool("vault-insecure", skipVerifyDefault(),
@@ -100,6 +102,10 @@ func run() error {
 
 	// 2. Fetch the key. The ring is restricted to k_index, so this process has
 	//    no code path by which it could obtain a DEK even if asked.
+	strict, err := keys.RequireSecretFiles(*requireSecretFiles)
+	if err != nil {
+		return err
+	}
 	provider, err := keys.NewProvider(context.Background(), keys.ProviderConfig{
 		VaultAddress:              *vaultAddr,
 		VaultMount:                *vaultMount,
@@ -113,6 +119,7 @@ func run() error {
 		VaultInsecureSkipTLS:      *vaultInsecure,
 		KeyFile:                   *keyFile,
 		AllowInsecureKeyFilePerms: *devInsecureKeyPerms,
+		RequireSecretFiles:        strict,
 		Logger:                    log,
 	})
 	if err != nil {

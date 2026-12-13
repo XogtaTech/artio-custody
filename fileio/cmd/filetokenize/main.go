@@ -43,21 +43,36 @@ func main() {
 
 func run() error {
 	var (
-		in          = flag.String("in", "", "input parquet/avro file")
-		out         = flag.String("out", "", "output file; format must match -in")
-		endpoint    = flag.String("endpoint", "", "tokenize service base URL, e.g. http://tok-tokenize:8081")
-		panColumn   = flag.String("pan-column", "pan", "PAN column in the input")
-		tokenColumn = flag.String("token-column", "token", "token column in the output")
-		batchRows   = flag.Int("batch", fileio.DefaultBatchRows, "rows per request to the engine")
-		batchIDBase = flag.Int64("batch-id-base", 0, "batch_id of the first batch")
-		credential  = flag.String("credential", os.Getenv("TOKENIZE_BATCH_CREDENTIAL"), "bearer credential for the endpoint")
-		timeout     = flag.Duration("timeout", 5*time.Minute, "per-request timeout")
+		in             = flag.String("in", "", "input parquet/avro file")
+		out            = flag.String("out", "", "output file; format must match -in")
+		endpoint       = flag.String("endpoint", "", "tokenize service base URL, e.g. http://tok-tokenize:8081")
+		panColumn      = flag.String("pan-column", "pan", "PAN column in the input")
+		tokenColumn    = flag.String("token-column", "token", "token column in the output")
+		batchRows      = flag.Int("batch", fileio.DefaultBatchRows, "rows per request to the engine")
+		batchIDBase    = flag.Int64("batch-id-base", 0, "batch_id of the first batch")
+		credential     = flag.String("credential", os.Getenv("TOKENIZE_BATCH_CREDENTIAL"), "bearer credential for the endpoint; prefer -credential-file")
+		credentialFile = flag.String("credential-file", os.Getenv("TOKENIZE_BATCH_CREDENTIAL_FILE"), "owner-only file holding the bearer credential")
+		requireFiles   = flag.Bool(fileio.RequireSecretFilesFlag, false, "refuse the credential inline (environment or -credential); require -credential-file (or "+fileio.RequireSecretFilesEnv+"=1)")
+		timeout        = flag.Duration("timeout", 5*time.Minute, "per-request timeout")
 		// mTLS on the PAN hop. Plaintext (http://) is dev only.
 		clientCert = flag.String("client-cert", "", "client certificate for mTLS")
 		clientKey  = flag.String("client-key", "", "client key for mTLS")
 		caCert     = flag.String("ca-cert", "", "CA bundle pinning the engine's certificate")
 	)
 	flag.Parse()
+
+	strict, err := fileio.RequireSecretFiles(*requireFiles)
+	if err != nil {
+		return err
+	}
+	cred, warn, err := fileio.ResolveCredential("TOKENIZE_BATCH_CREDENTIAL", *credential, *credentialFile, strict)
+	if err != nil {
+		return err
+	}
+	if warn != "" {
+		fmt.Fprintln(os.Stderr, "warning:", warn)
+	}
+	credential = &cred
 
 	if *in == "" || *out == "" || *endpoint == "" {
 		return errors.New("-in, -out and -endpoint are required")

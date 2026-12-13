@@ -24,6 +24,10 @@ Out of scope:
   PostgreSQL themselves;
 - the deliberate shortcuts of the development and test environment — Vault in
   dev mode, the `-dev-*` flags, plaintext between test containers;
+- a credential read from an environment variable or a flag by a service run
+  without `-require-secret-files` (or `ARTIO_REQUIRE_SECRET_FILES=1`): that form
+  is accepted only for compatibility, warned about at startup, and documented
+  as exposed ([deviations §24](docs/deviations.md));
 - findings that require root on a host holding key material. The design accepts
   this as residual risk 1 (section 12 of
   [`tokenization-design.md`](tokenization-design.md)).

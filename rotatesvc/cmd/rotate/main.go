@@ -122,6 +122,8 @@ func run() error {
 			"static Vault token; development and break-glass only")
 		vaultTokenFile = fs.String("vault-token-file", os.Getenv("VAULT_TOKEN_FILE"),
 			"file holding a static Vault token, owner-only; preferred to -vault-token")
+		requireSecretFiles = fs.Bool(keys.RequireSecretFilesFlag, false,
+			keys.RequireSecretFilesUsage)
 		vaultCACert = fs.String("vault-ca-cert", os.Getenv("VAULT_CACERT"),
 			"CA bundle pinning Vault's certificate")
 		vaultInsecure = fs.Bool("vault-insecure", skipVerifyDefault(),
@@ -186,6 +188,10 @@ func run() error {
 			"k_index and the DEK, which is the combination the design exists to prevent")
 	}
 
+	strict, err := keys.RequireSecretFiles(*requireSecretFiles)
+	if err != nil {
+		return err
+	}
 	provider, err := keys.NewProvider(ctx, keys.ProviderConfig{
 		VaultAddress:              *vaultAddr,
 		VaultMount:                *vaultMount,
@@ -199,6 +205,7 @@ func run() error {
 		VaultInsecureSkipTLS:      *vaultInsecure,
 		KeyFile:                   *keyFile,
 		AllowInsecureKeyFilePerms: *devInsecureKeyPerms,
+		RequireSecretFiles:        strict,
 		Logger:                    log,
 	})
 	if err != nil {

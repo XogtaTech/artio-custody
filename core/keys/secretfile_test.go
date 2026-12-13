@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -57,25 +58,107 @@ func TestReadSecretFileRefusesDirectory(t *testing.T) {
 	}
 }
 
+var testSource = SecretSource{"test token", "ARTIO_TEST_TOKEN", "test-token"}
+
 func TestResolveSecret(t *testing.T) {
+	inlineWarned.Clear()
 	file := secretAt(t, "from-file\n", 0o600)
 
-	v, warn, err := ResolveSecret("token", "", file)
+	v, warn, err := ResolveSecret(testSource, "", file, false)
 	if err != nil || v != "from-file" || warn != "" {
 		t.Fatalf("file: %q %q %v", v, warn, err)
 	}
-	v, warn, err = ResolveSecret("token", "inline", "")
+	v, warn, err = ResolveSecret(testSource, "inline", "", false)
 	if err != nil || v != "inline" || warn == "" {
 		t.Fatalf("inline: %q %q %v; want the value and a warning", v, warn, err)
 	}
-	if _, _, err := ResolveSecret("token", "inline", file); !errors.Is(err, ErrSecretTwice) {
+	if _, _, err := ResolveSecret(testSource, "inline", file, false); !errors.Is(err, ErrSecretTwice) {
 		t.Fatalf("both: err = %v, want ErrSecretTwice", err)
 	}
-	if v, warn, err := ResolveSecret("token", "", ""); v != "" || warn != "" || err != nil {
+	if v, warn, err := ResolveSecret(testSource, "", "", false); v != "" || warn != "" || err != nil {
 		t.Fatalf("neither: %q %q %v", v, warn, err)
 	}
-	if _, _, err := ResolveSecret("token", "", secretAt(t, "x", 0o644)); !errors.Is(err, ErrSecretFilePermissions) {
+	if _, _, err := ResolveSecret(testSource, "", secretAt(t, "x", 0o644), false); !errors.Is(err, ErrSecretFilePermissions) {
 		t.Fatalf("readable file: err = %v", err)
+	}
+}
+
+func TestResolveSecretWarnsOnceAndNamesTheVariable(t *testing.T) {
+	inlineWarned.Clear()
+	t.Setenv(testSource.Env, "tok-value")
+	_, warn, err := ResolveSecret(testSource, "tok-value", "", false)
+	if err != nil || warn == "" {
+		t.Fatalf("first read: %q, %v; want a warning", warn, err)
+	}
+	if !strings.Contains(warn, "ARTIO_TEST_TOKEN (test token) was read from the environment") ||
+		!strings.Contains(warn, "ARTIO_TEST_TOKEN_FILE") {
+		t.Errorf("warning should name the variable and recommend its _FILE: %s", warn)
+	}
+	if strings.Contains(warn, "tok-value") {
+		t.Error("the warning echoed the credential")
+	}
+	if v, warn, err := ResolveSecret(testSource, "tok-value", "", false); err != nil || v != "tok-value" || warn != "" {
+		t.Fatalf("second read: %q %q %v; want the value and no second warning", v, warn, err)
+	}
+}
+
+func TestResolveSecretNamesTheFlagWhenNotFromTheEnvironment(t *testing.T) {
+	inlineWarned.Clear()
+	_, warn, _ := ResolveSecret(testSource, "from-flag", "", false)
+	if !strings.Contains(warn, "-test-token") || !strings.Contains(warn, "command line") {
+		t.Errorf("warning should name the flag: %s", warn)
+	}
+}
+
+func TestResolveSecretStrict(t *testing.T) {
+	inlineWarned.Clear()
+	t.Setenv(testSource.Env, "tok-value")
+	_, _, err := ResolveSecret(testSource, "tok-value", "", true)
+	if !errors.Is(err, ErrSecretInline) {
+		t.Fatalf("env under strict: err = %v, want ErrSecretInline", err)
+	}
+	if !strings.Contains(err.Error(), "ARTIO_TEST_TOKEN is set") ||
+		!strings.Contains(err.Error(), "ARTIO_TEST_TOKEN_FILE") || strings.Contains(err.Error(), "tok-value") {
+		t.Errorf("refusal should name the variable, ask for its _FILE, not echo it: %v", err)
+	}
+	file := secretAt(t, "from-file", 0o400)
+	if _, _, err := ResolveSecret(testSource, "tok-value", file, true); !errors.Is(err, ErrSecretTwice) {
+		t.Fatalf("both under strict: err = %v, want ErrSecretTwice", err)
+	}
+	if v, warn, err := ResolveSecret(testSource, "", file, true); err != nil || v != "from-file" || warn != "" {
+		t.Fatalf("file under strict: %q %q %v", v, warn, err)
+	}
+}
+
+func TestRequireSecretFiles(t *testing.T) {
+	for _, c := range []struct {
+		env        string
+		flag, want bool
+		err        bool
+	}{
+		{"", false, false, false},
+		{"", true, true, false},
+		{"1", false, true, false},
+		{"true", false, true, false},
+		{"on", false, true, false},
+		{"0", false, false, false},
+		{"0", true, true, false},
+		{"maybe", false, false, true},
+	} {
+		t.Setenv(RequireSecretFilesEnv, c.env)
+		got, err := RequireSecretFiles(c.flag)
+		if got != c.want || (err != nil) != c.err {
+			t.Errorf("RequireSecretFiles(%q, %v) = %v, %v", c.env, c.flag, got, err)
+		}
+	}
+}
+
+func TestProviderStrictRefusesInlineToken(t *testing.T) {
+	_, err := NewProvider(t.Context(), ProviderConfig{
+		VaultAddress: "http://127.0.0.1:1", Token: "tok", RequireSecretFiles: true,
+	})
+	if !errors.Is(err, ErrSecretInline) {
+		t.Fatalf("err = %v, want ErrSecretInline", err)
 	}
 }
 

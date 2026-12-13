@@ -1,11 +1,13 @@
 module github.com/xogtatech/artio-custody/vaultsvc
 
-go 1.26.11
+go 1.26.0
+
+toolchain go1.26.12
 
 require (
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/xogtatech/artio-custody/core v0.0.0-20261213043643-8245bc681b11
-	github.com/xogtatech/artio-ingest/artio-obs v0.0.0-20261207135843-f4800a2f7082
+	github.com/xogtatech/artio-ingest/artio-obs v0.0.0-20261213044142-e2e0e5d8bddc
 	github.com/xogtatech/artio-keyring/core v0.0.0-20261213043350-7208f56eeedd
 )
 
