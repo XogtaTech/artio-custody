@@ -211,7 +211,7 @@ VAULT_DSN=... go run ./vaultsvc/cmd/vaultsvc -addr 127.0.0.1:8443 \
     -key-file ./var/keys.txt -principals ./var/vault-principals.json \
     -dev-allow-unprotected-memory -dev-allow-plaintext
 
-TOKENIZE_DSN=... VAULT_CREDENTIAL_FILE=./var/vault-credential go run ./tokenizesvc/cmd/tokenize \
+TOKENIZE_DSN_FILE=./var/tokenize-dsn VAULT_CREDENTIAL_FILE=./var/vault-credential go run ./tokenizesvc/cmd/tokenize \
     -require-secret-files -addr 127.0.0.1:8081 -hmac-socket ./var/hmac.sock -shard-dir ./var/shards \
     -dev-allow-unreplicated -dev-allow-plaintext
 
@@ -236,10 +236,11 @@ go run ./gateway/cmd/gateway -addr 127.0.0.1:8080 \
   | Vault-service store credential | `VAULT_CREDENTIAL_FILE`, `-vault-credential-file` | `VAULT_CREDENTIAL`, `-vault-credential` | tokenize |
   | Batch tokenize bearer | `TOKENIZE_BATCH_CREDENTIAL_FILE`, `-credential-file` | `TOKENIZE_BATCH_CREDENTIAL`, `-credential` | filetokenize |
   | Export bearer | `VAULT_EXPORT_CREDENTIAL_FILE`, `-credential-file` | `VAULT_EXPORT_CREDENTIAL`, `-credential` | fileexport |
+  | Postgres DSN with a password | `TOKENIZE_DSN_FILE` / `VAULT_DSN_FILE` / `ROTATE_DSN_FILE`, `-dsn-file` | `TOKENIZE_DSN` / `VAULT_DSN` / `ROTATE_DSN`, `-dsn` | tokenize / vaultsvc / rotate |
   | Strict mode (a switch, not a secret) | | `ARTIO_REQUIRE_SECRET_FILES=1`, `-require-secret-files` | all of the above |
 
-  The DSNs are not checked by strict mode; keep the password out of them
-  (`passfile=` / `PGPASSFILE`, or certificate auth). See
+  A DSN without a password (`passfile=` / `PGPASSFILE`, or certificate auth)
+  is configuration and may stay inline in either mode. See
   [`docs/implementation-guide.md`](docs/implementation-guide.md) and
   [deviations §24](docs/deviations.md).
 - **`-dev-*` flags** stand in for production controls that cannot be met on a

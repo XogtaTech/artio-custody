@@ -791,7 +791,18 @@ credential given both inline and as a file is an error (as it already was).
 **Cost:** none at run time. The default stays lenient so existing deployments
 keep starting; a deployment holding real keys should set strict mode.
 
-**Not covered:** the Postgres DSNs (`TOKENIZE_DSN`, `VAULT_DSN`, `ROTATE_DSN`,
-`-dsn`) are configuration, not read as secrets, and strict mode does not check
-them. Keep the password out of the DSN: put it in a `.pgpass`-format file named
-by `passfile=` in the DSN or `PGPASSFILE`, or use certificate authentication.
+**DSNs.** A Postgres DSN that carries a password is a credential too, so it
+is read the same way: `TOKENIZE_DSN_FILE` / `VAULT_DSN_FILE` /
+`ROTATE_DSN_FILE`, or `-dsn-file`, name an owner-only file holding the whole
+DSN (tokenize, vaultsvc and rotate respectively). An inline DSN (`TOKENIZE_DSN`,
+`VAULT_DSN`, `ROTATE_DSN`, `-dsn`) with a password in it — in the userinfo, a
+`password=` query parameter, or a `password` keyword — is warned about once,
+and refused under strict mode, exactly as an inline credential is; a URL that
+does not parse is treated as carrying one. An inline DSN with no password (the
+password in a `.pgpass`-format file named by `passfile=` or `PGPASSFILE`, or
+certificate authentication) is configuration and is accepted in either mode
+without a warning. Both forms set is an error. The variable is removed once
+read.
+
+**Not covered:** `PGPASSWORD` and other libpq variables are read by the driver,
+not by the services, and strict mode does not see them; do not set them.

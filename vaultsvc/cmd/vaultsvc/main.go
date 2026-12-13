@@ -53,7 +53,9 @@ func run() error {
 		addr = flag.String("addr", "127.0.0.1:8443",
 			"listen address; the gateway and the tokenize service are the only permitted sources")
 		dsn = flag.String("dsn", os.Getenv("VAULT_DSN"),
-			"Postgres DSN; prefer the environment over the command line")
+			"Postgres DSN; one with a password belongs in -dsn-file")
+		dsnFile = flag.String("dsn-file", os.Getenv("VAULT_DSN_FILE"),
+			"file holding the Postgres DSN, owner-only; preferred to VAULT_DSN when the DSN carries a password")
 		keyFile = flag.String("key-file", "",
 			"development key file; prefer Vault")
 		dekVersions = flag.String("dek-versions", "",
@@ -213,10 +215,18 @@ func run() error {
 		"current", keyset.Current(),
 		"locked", newest.Locked())
 
-	if *dsn == "" {
-		return errors.New("no database configured: set VAULT_DSN or pass -dsn")
+	dbDSN, warn, err := keys.ResolveDSN(keys.VaultDSNSource, *dsn, *dsnFile, strict)
+	if err != nil {
+		return err
 	}
-	pool, err := pgxpool.New(ctx, *dsn)
+	if warn != "" {
+		log.Warn(warn, "env", keys.VaultDSNSource.Env)
+	}
+	keys.UnsetSecretEnv("VAULT_DSN")
+	if dbDSN == "" {
+		return errors.New("no database configured: set VAULT_DSN_FILE (or VAULT_DSN, or pass -dsn-file)")
+	}
+	pool, err := pgxpool.New(ctx, dbDSN)
 	if err != nil {
 		return fmt.Errorf("connecting to Postgres: %w", err)
 	}

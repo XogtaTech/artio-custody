@@ -59,7 +59,8 @@ func main() {
 func run() error {
 	var (
 		addr       = flag.String("addr", "127.0.0.1:8081", "listen address")
-		dsn        = flag.String("dsn", os.Getenv("TOKENIZE_DSN"), "Postgres DSN")
+		dsn        = flag.String("dsn", os.Getenv("TOKENIZE_DSN"), "Postgres DSN; one with a password belongs in -dsn-file")
+		dsnFile    = flag.String("dsn-file", os.Getenv("TOKENIZE_DSN_FILE"), "file holding the Postgres DSN, owner-only; preferred to TOKENIZE_DSN when the DSN carries a password")
 		hmacSocket = flag.String("hmac-socket", "/run/tokenization/hmac.sock",
 			"unix socket of the HMAC service")
 		hmacConns = flag.Int("hmac-conns", min(runtime.GOMAXPROCS(0), 16),
@@ -133,19 +134,27 @@ func run() error {
 		rt.Shutdown(ctx)
 	}()
 
-	if *dsn == "" {
-		return errors.New("no database configured: set TOKENIZE_DSN or pass -dsn")
-	}
 	strict, err := keys.RequireSecretFiles(*requireSecretFiles)
 	if err != nil {
 		return err
 	}
-	credential, warn, err := keys.ResolveSecret(keys.VaultCredentialSource, *vaultCredential, *vaultCredentialFile, strict)
+	dbDSN, warn, err := keys.ResolveDSN(keys.TokenizeDSNSource, *dsn, *dsnFile, strict)
 	if err != nil {
 		return err
 	}
 	if warn != "" {
-		log.Warn(warn, "env", keys.VaultCredentialSource.Env)
+		log.Warn(warn, "env", keys.TokenizeDSNSource.Env)
+	}
+	keys.UnsetSecretEnv("TOKENIZE_DSN")
+	if dbDSN == "" {
+		return errors.New("no database configured: set TOKENIZE_DSN_FILE (or TOKENIZE_DSN, or pass -dsn-file)")
+	}
+	credential, credWarn, err := keys.ResolveSecret(keys.VaultCredentialSource, *vaultCredential, *vaultCredentialFile, strict)
+	if err != nil {
+		return err
+	}
+	if credWarn != "" {
+		log.Warn(credWarn, "env", keys.VaultCredentialSource.Env)
 	}
 	keys.UnsetSecretEnv("VAULT_CREDENTIAL")
 	if credential == "" {
@@ -157,7 +166,7 @@ func run() error {
 	defer cancel()
 
 	// 1. Postgres.
-	pool, err := pgxpool.New(ctx, *dsn)
+	pool, err := pgxpool.New(ctx, dbDSN)
 	if err != nil {
 		return fmt.Errorf("connecting to Postgres: %w", err)
 	}

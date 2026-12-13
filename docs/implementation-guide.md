@@ -149,9 +149,19 @@ VAULT_SECRET_ID_FILE=/run/credentials/hmacsvc/secret-id \
   hmacsvc -require-secret-files -vault-addr https://vault:8200 -vault-role-id … -key-version 1
 ```
 
-The DSNs are configuration and are not checked by strict mode; keep their
-password in a passfile (`passfile=` in the DSN, or `PGPASSFILE`) or use
-certificate authentication (deviations §24).
+**DSNs.** A Postgres DSN with a password in it is treated as a credential:
+give it as a file — `TOKENIZE_DSN_FILE`, `VAULT_DSN_FILE`, `ROTATE_DSN_FILE`,
+or `-dsn-file` on tokenize, vaultsvc and rotate — holding the whole DSN, mode
+0400, owned by the service user. Inline (`TOKENIZE_DSN`, `VAULT_DSN`,
+`ROTATE_DSN`, `-dsn`) it is warned about, and refused under strict mode. A DSN
+without a password (`passfile=` in the DSN, `PGPASSFILE`, or certificate
+authentication) is plain configuration and may stay inline in either mode
+(deviations §24):
+
+```
+VAULT_DSN_FILE=/etc/xogta/custody/vault-dsn VAULT_SECRET_ID_FILE=/etc/xogta/custody/vaultsvc-secret-id \
+  vaultsvc -require-secret-files -vault-addr https://vault:8200 -vault-role-id … -principals …
+```
 
 **On the crypto nodes**, memory hygiene is applied before any key exists in the
 process: `mlockall(MCL_CURRENT|MCL_FUTURE)`, `RLIMIT_CORE=0`,
@@ -199,10 +209,10 @@ including Postgres with synchronous replication to a standby.
 - **gateway**: `-tokenize-upstream`, `-vault-upstream`, `-principals`,
   `-upstream-credentials`, `-tokenize-floor 100ms`, `-tls-cert`/`-tls-key` (prod)
   or `-dev-allow-plaintext` (dev).
-- **tokenizesvc**: `-dsn`, `-hmac-socket`, `-shard-dir`, `-partitions`,
+- **tokenizesvc**: `-dsn-file` (or `-dsn`), `-hmac-socket`, `-shard-dir`, `-partitions`,
   `-vault-endpoint`, `VAULT_CREDENTIAL_FILE` (or `VAULT_CREDENTIAL`),
   `-dev-allow-unreplicated` (initial load only), `-require-secret-files`.
-- **vaultsvc**: `-dsn`, `-vault-addr`, `-vault-role-id`, `-vault-secret-id-file`,
+- **vaultsvc**: `-dsn-file` (or `-dsn`), `-vault-addr`, `-vault-role-id`, `-vault-secret-id-file`,
   `-principals`, `-dek-versions`, `-current-dek`, `-require-secret-files`.
 - **hmacsvc**: `-socket`, `-vault-addr`, `-vault-role-id`, `-vault-secret-id-file`,
   `-key-version`, `-require-secret-files`.

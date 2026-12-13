@@ -81,7 +81,8 @@ func run() error {
 
 	fs := flag.NewFlagSet("rotate "+phase, flag.ExitOnError)
 	var (
-		dsn        = fs.String("dsn", os.Getenv("ROTATE_DSN"), "Postgres DSN")
+		dsn        = fs.String("dsn", os.Getenv("ROTATE_DSN"), "Postgres DSN; one with a password belongs in -dsn-file")
+		dsnFile    = fs.String("dsn-file", os.Getenv("ROTATE_DSN_FILE"), "file holding the Postgres DSN, owner-only; preferred to ROTATE_DSN when the DSN carries a password")
 		keyFile    = fs.String("key-file", "", "development key file holding the DEK and k2; prefer Vault")
 		v1Table    = fs.String("v1-table", "pan_index", "the live generation")
 		v2Table    = fs.String("v2-table", "pan_index_v2", "the generation being built")
@@ -135,12 +136,24 @@ func run() error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
 
-	if *dsn == "" {
-		return errors.New("no database configured: set ROTATE_DSN or pass -dsn")
+	strict, err := keys.RequireSecretFiles(*requireSecretFiles)
+	if err != nil {
+		return err
+	}
+	dbDSN, warn, err := keys.ResolveDSN(keys.RotateDSNSource, *dsn, *dsnFile, strict)
+	if err != nil {
+		return err
+	}
+	if warn != "" {
+		log.Warn(warn, "env", keys.RotateDSNSource.Env)
+	}
+	keys.UnsetSecretEnv("ROTATE_DSN")
+	if dbDSN == "" {
+		return errors.New("no database configured: set ROTATE_DSN_FILE (or ROTATE_DSN, or pass -dsn-file)")
 	}
 
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, *dsn)
+	pool, err := pgxpool.New(ctx, dbDSN)
 	if err != nil {
 		return fmt.Errorf("connecting to Postgres: %w", err)
 	}
@@ -188,10 +201,6 @@ func run() error {
 			"k_index and the DEK, which is the combination the design exists to prevent")
 	}
 
-	strict, err := keys.RequireSecretFiles(*requireSecretFiles)
-	if err != nil {
-		return err
-	}
 	provider, err := keys.NewProvider(ctx, keys.ProviderConfig{
 		VaultAddress:              *vaultAddr,
 		VaultMount:                *vaultMount,
