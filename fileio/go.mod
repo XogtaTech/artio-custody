@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/hamba/avro/v2 v2.31.0
 	github.com/parquet-go/parquet-go v0.30.1
-	github.com/xogtatech/avroguard v0.0.0-20261213140806-25fa400ff47c
+	github.com/xogtatech/avroguard v0.1.0
 )
 
 require (
