@@ -50,9 +50,10 @@ func run() error {
 		tokenColumn    = flag.String("token-column", "token", "token column in the output")
 		batchRows      = flag.Int("batch", fileio.DefaultBatchRows, "rows per request to the engine")
 		batchIDBase    = flag.Int64("batch-id-base", 0, "batch_id of the first batch")
-		credential     = flag.String("credential", os.Getenv("TOKENIZE_BATCH_CREDENTIAL"), "bearer credential for the endpoint; prefer -credential-file")
+		credential     = flag.String("credential", os.Getenv("TOKENIZE_BATCH_CREDENTIAL"), "bearer credential for the endpoint, inline; refused unless -allow-env-secrets, use -credential-file")
 		credentialFile = flag.String("credential-file", os.Getenv("TOKENIZE_BATCH_CREDENTIAL_FILE"), "owner-only file holding the bearer credential")
-		requireFiles   = flag.Bool(fileio.RequireSecretFilesFlag, false, "refuse the credential inline (environment or -credential); require -credential-file (or "+fileio.RequireSecretFilesEnv+"=1)")
+		requireFiles   = flag.Bool(fileio.RequireSecretFilesFlag, false, fileio.RequireSecretFilesUsage)
+		allowEnv       = flag.Bool(fileio.AllowEnvSecretsFlag, false, fileio.AllowEnvSecretsUsage)
 		timeout        = flag.Duration("timeout", 5*time.Minute, "per-request timeout")
 		// mTLS on the PAN hop. Plaintext (http://) is dev only.
 		clientCert = flag.String("client-cert", "", "client certificate for mTLS")
@@ -61,7 +62,7 @@ func run() error {
 	)
 	flag.Parse()
 
-	strict, err := fileio.RequireSecretFiles(*requireFiles)
+	strict, err := fileio.SecretFilesRequired(*requireFiles, *allowEnv)
 	if err != nil {
 		return err
 	}

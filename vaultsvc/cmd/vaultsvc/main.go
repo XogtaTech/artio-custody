@@ -53,7 +53,7 @@ func run() error {
 		addr = flag.String("addr", "127.0.0.1:8443",
 			"listen address; the gateway and the tokenize service are the only permitted sources")
 		dsn = flag.String("dsn", os.Getenv("VAULT_DSN"),
-			"Postgres DSN; one with a password belongs in -dsn-file")
+			"Postgres DSN; one with a password is refused inline unless -allow-env-secrets: use -dsn-file")
 		dsnFile = flag.String("dsn-file", os.Getenv("VAULT_DSN_FILE"),
 			"file holding the Postgres DSN, owner-only; preferred to VAULT_DSN when the DSN carries a password")
 		keyFile = flag.String("key-file", "",
@@ -77,15 +77,17 @@ func run() error {
 		vaultRoleID = flag.String("vault-role-id", os.Getenv("VAULT_ROLE_ID"),
 			"AppRole role_id")
 		vaultSecretID = flag.String("vault-secret-id", os.Getenv("VAULT_SECRET_ID"),
-			"AppRole secret_id; prefer -vault-secret-id-file, a command line is public")
+			"AppRole secret_id, inline; refused unless -allow-env-secrets: use -vault-secret-id-file")
 		vaultSecretIDFile = flag.String("vault-secret-id-file", os.Getenv("VAULT_SECRET_ID_FILE"),
 			"file holding the AppRole secret_id")
 		vaultToken = flag.String("vault-token", os.Getenv("VAULT_TOKEN"),
-			"static Vault token; development and break-glass only")
+			"static Vault token, inline; development and break-glass only, refused unless -allow-env-secrets: use -vault-token-file")
 		vaultTokenFile = flag.String("vault-token-file", os.Getenv("VAULT_TOKEN_FILE"),
 			"file holding a static Vault token, owner-only; preferred to -vault-token")
 		requireSecretFiles = flag.Bool(keys.RequireSecretFilesFlag, false,
 			keys.RequireSecretFilesUsage)
+		allowEnvSecrets = flag.Bool(keys.AllowEnvSecretsFlag, false,
+			keys.AllowEnvSecretsUsage)
 		vaultCACert = flag.String("vault-ca-cert", os.Getenv("VAULT_CACERT"),
 			"CA bundle pinning Vault's certificate")
 		vaultInsecure = flag.Bool("vault-insecure", skipVerifyDefault(),
@@ -133,7 +135,7 @@ func run() error {
 
 	// 2. Fetch the DEKs. The ring permits only PurposeDEK, so this process has
 	//    no code path by which it could obtain k_index.
-	strict, err := keys.RequireSecretFiles(*requireSecretFiles)
+	strict, err := keys.SecretFilesRequired(*requireSecretFiles, *allowEnvSecrets)
 	if err != nil {
 		return err
 	}
