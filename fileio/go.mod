@@ -1,6 +1,6 @@
 module github.com/xogtatech/artio-custody/fileio
 
-go 1.26
+go 1.26.0
 
 require (
 	github.com/hamba/avro/v2 v2.31.0
@@ -21,6 +21,6 @@ require (
 	github.com/pierrec/lz4/v4 v4.1.21 // indirect
 	github.com/stretchr/testify v1.11.1 // indirect
 	github.com/twpayne/go-geom v1.6.1 // indirect
-	golang.org/x/sys v0.38.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 	google.golang.org/protobuf v1.34.2 // indirect
 )
