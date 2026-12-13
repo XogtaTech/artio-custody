@@ -28,6 +28,30 @@ Out of scope:
   this as residual risk 1 (section 12 of
   [`tokenization-design.md`](tokenization-design.md)).
 
+## Known advisories without a fixed release
+
+`govulncheck` (the `govulncheck` CI job, over every module) lists three
+advisories against `github.com/hamba/avro/v2` v2.31.0, the newest release,
+which has no fix: GO-2026-5046 (CPU exhaustion when an array or map block
+count is huge), GO-2026-5047 (integer overflow: MinInt64 counts, overflowing
+cumulative counts, negative block sizes) and GO-2026-5048 (unbounded map
+allocation). They are reported as a warning, not a failure, because no
+upgrade exists; a reachable vulnerability that does have a fixed release
+fails the job.
+
+They are reachable only from `fileio`, which decodes Avro feeds, and it does
+not hand the library raw bytes. `fileio/internal/avroguard` parses the
+container header and every block itself, refusing a block over 64 MiB stored
+or decompressed, more than 4,194,304 records in a block, any value over
+`MaxCellBytes` (1 MiB), more than 4,194,304 items in one array or map (summed
+across its blocks), nesting deeper than 128 levels and schema text nested
+deeper than 512. It then walks every datum against the schema, so each count
+the library will loop over has been checked (MinInt64 refused, sums bounded,
+items present in the block's bytes, zero-width items capped at 1,048,576 per
+block) before the library decodes it under a dedicated `avro.Config`, behind
+the `recover` fileio already had. Crafted inputs for each advisory are in
+`fileio/internal/avroguard/avroguard_test.go` and `fileio/fileio_test.go`.
+
 ## Audits
 
 The audits so far are internal: [`docs/security-audit.md`](docs/security-audit.md)

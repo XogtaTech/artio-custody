@@ -6,11 +6,36 @@ import (
 
 	"github.com/hamba/avro/v2"
 	"github.com/hamba/avro/v2/ocf"
+
+	"github.com/xogtatech/artio-custody/fileio/internal/avroguard"
 )
+
+// avroLimits bounds what one Avro feed may make the reader do.
+//
+// hamba/avro v2.31.0 has three advisories with no fixed release
+// (GO-2026-5046 CPU exhaustion, GO-2026-5047 integer overflow, GO-2026-5048
+// unbounded map allocation), and its container reader allocates whatever
+// block size a file declares. So the library's reader is not used on input:
+// avroguard parses the container and walks every datum against the schema
+// within these bounds, and only a block that passes is decoded by hamba.
+//
+// Every value, not only the key column, is held to MaxCellBytes. A block is
+// at most 64 MiB stored or decompressed (writers cut them at 16 KiB to
+// 1 MiB). The stream as a whole is unbounded: it is read a block at a time.
+var avroLimits = avroguard.Limits{
+	MaxValueBytes: MaxCellBytes,
+	MaxBlockBytes: 64 << 20,
+}
+
+// NewAvroDecoder is the guarded Avro container reader every path here uses,
+// exported for the tools under cmd/.
+func NewAvroDecoder(r io.Reader) (*avroguard.Decoder, error) {
+	return avroguard.NewDecoder(r, avroLimits)
+}
 
 // avroColumnReader streams one string/bytes column out of an Avro OCF stream.
 type avroColumnReader struct {
-	dec    *ocf.Decoder
+	dec    *avroguard.Decoder
 	keyCol string
 }
 
@@ -22,11 +47,12 @@ func OpenAvroColumn(r io.Reader, column string) (cr ColumnReader, err error) {
 		}
 	}()
 
-	dec, derr := ocf.NewDecoder(r)
+	dec, derr := NewAvroDecoder(r)
 	if derr != nil {
 		return nil, malformed("opening avro", derr)
 	}
 	if err := requireAvroStringField(dec.Schema(), column); err != nil {
+		dec.Close()
 		return nil, err
 	}
 	return &avroColumnReader{dec: dec, keyCol: column}, nil
@@ -59,7 +85,7 @@ func (ar *avroColumnReader) Read(dst [][]byte, max int) (out [][]byte, err error
 	return dst, nil
 }
 
-func (ar *avroColumnReader) Close() error { return nil }
+func (ar *avroColumnReader) Close() error { return ar.dec.Close() }
 
 // TransformAvro streams in to out, replacing the value of keyCol with fn's output
 // and renaming that column to newName. Every other column passes through. Memory
@@ -74,10 +100,11 @@ func TransformAvro(in io.Reader, out io.Writer, keyCol, newName string, batchRow
 		batchRows = DefaultBatchRows
 	}
 
-	dec, derr := ocf.NewDecoder(in)
+	dec, derr := NewAvroDecoder(in)
 	if derr != nil {
 		return st, malformed("opening avro", derr)
 	}
+	defer dec.Close()
 	inSchema := dec.Schema()
 	if err := requireAvroStringField(inSchema, keyCol); err != nil {
 		return st, err

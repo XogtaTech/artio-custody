@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hamba/avro/v2"
 	"github.com/hamba/avro/v2/ocf"
@@ -318,5 +319,81 @@ func TestNoPANInTransformErrors(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "4111") {
 		t.Error("error text leaked the PAN")
+	}
+}
+
+// hostileAvro is a container whose single block holds payload, built by hand
+// because no encoder writes these.
+func hostileAvro(schema string, count int64, payload []byte) []byte {
+	zz := func(v int64) []byte {
+		u := uint64(v<<1) ^ uint64(v>>63)
+		var out []byte
+		for u >= 0x80 {
+			out = append(out, byte(u)|0x80)
+			u >>= 7
+		}
+		return append(out, byte(u))
+	}
+	sync := make([]byte, 16)
+	var b []byte
+	b = append(b, "Obj\x01"...)
+	b = append(b, zz(1)...)
+	b = append(b, zz(11)...)
+	b = append(b, "avro.schema"...)
+	b = append(b, zz(int64(len(schema)))...)
+	b = append(b, schema...)
+	b = append(b, zz(0)...)
+	b = append(b, sync...)
+	b = append(b, zz(count)...)
+	b = append(b, zz(int64(len(payload)))...)
+	b = append(b, payload...)
+	return append(b, sync...)
+}
+
+// The three hamba/avro advisories without a fix (GO-2026-5046/5047/5048),
+// plus the library container reader's own trust in a declared block size:
+// each is a prompt ErrMalformed from both entry points, not a hang, an
+// out-of-memory or a panic.
+func TestHostileAvroIsRefusedPromptly(t *testing.T) {
+	const withTags = `{"type":"record","name":"r","fields":[{"name":"pan","type":"string"},
+		{"name":"tags","type":{"type":"map","values":"null"}}]}`
+	const withList = `{"type":"record","name":"r","fields":[{"name":"pan","type":"string"},
+		{"name":"l","type":{"type":"array","items":"long"}}]}`
+	pan := append([]byte{32}, "4111111111111111"...)
+	huge := []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01} // 2^62
+	minInt := []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01}
+	cases := map[string][]byte{
+		"GO-2026-5046 array count 2^62":   hostileAvro(withList, 1, append(append([]byte{}, pan...), huge...)),
+		"GO-2026-5047 array count MinInt": hostileAvro(withList, 1, append(append([]byte{}, pan...), minInt...)),
+		"GO-2026-5048 map count 2^62":     hostileAvro(withTags, 1, append(append([]byte{}, pan...), huge...)),
+		"string length 2^62":              hostileAvro(withList, 1, huge),
+		"record count 2^62":               hostileAvro(withList, 1<<62, pan),
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan [2]error, 1)
+			go func() {
+				_, terr := fileio.TransformAvro(bytes.NewReader(in), io.Discard, "pan", "token", 10, upperToken)
+				var rerr error
+				cr, err := fileio.OpenAvroColumn(bytes.NewReader(in), "pan")
+				if err != nil {
+					rerr = err
+				} else {
+					_, rerr = cr.Read(nil, 10)
+					cr.Close()
+				}
+				done <- [2]error{terr, rerr}
+			}()
+			select {
+			case errs := <-done:
+				for _, err := range errs {
+					if !errors.Is(err, fileio.ErrMalformed) {
+						t.Fatalf("want ErrMalformed, got %v", err)
+					}
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("a hostile avro file hung the reader")
+			}
+		})
 	}
 }

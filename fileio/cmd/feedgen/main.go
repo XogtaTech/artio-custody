@@ -150,16 +150,20 @@ func doVerify(path, column string) error {
 			}
 		}
 	case fileio.Avro:
-		dec, err := ocf.NewDecoder(bytes.NewReader(data))
+		dec, err := fileio.NewAvroDecoder(bytes.NewReader(data))
 		if err != nil {
 			return err
 		}
+		defer dec.Close()
 		for dec.HasNext() {
 			m := map[string]any{}
 			if err := dec.Decode(&m); err != nil {
 				return err
 			}
 			records = append(records, m)
+		}
+		if err := dec.Error(); err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("cannot tell the format of %q", path)
