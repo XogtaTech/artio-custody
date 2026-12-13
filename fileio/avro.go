@@ -7,7 +7,7 @@ import (
 	"github.com/hamba/avro/v2"
 	"github.com/hamba/avro/v2/ocf"
 
-	"github.com/xogtatech/artio-custody/fileio/internal/avroguard"
+	"github.com/xogtatech/avroguard"
 )
 
 // avroLimits bounds what one Avro feed may make the reader do.
