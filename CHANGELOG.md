@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.2.0
 
 ### Upgrade notes
 - **Breaking default: credentials supplied inline are refused.** hmacsvc,
@@ -36,6 +36,9 @@ Earlier releases are described on the GitHub releases page.
   strict unless `ARTIO_ALLOW_ENV_SECRETS` opts in.
 - deploy/testenv: the services no longer pass `-require-secret-files` (it is the
   default); the file-path rehearsal passes the export credential as a file.
+- Dependencies pinned to tagged versions: artio-keyring core v1.3.0 (was
+  v1.1.0), and every service requires this repository's core at v1.2.0
+  (module tag `core/v1.2.0`) instead of a pseudo-version.
 
 ## v1.1.0
 
