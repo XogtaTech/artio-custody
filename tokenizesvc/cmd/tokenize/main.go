@@ -59,7 +59,7 @@ func main() {
 func run() error {
 	var (
 		addr       = flag.String("addr", "127.0.0.1:8081", "listen address")
-		dsn        = flag.String("dsn", os.Getenv("TOKENIZE_DSN"), "Postgres DSN; one with a password belongs in -dsn-file")
+		dsn        = flag.String("dsn", os.Getenv("TOKENIZE_DSN"), "Postgres DSN; one with a password is refused inline unless -allow-env-secrets: use -dsn-file")
 		dsnFile    = flag.String("dsn-file", os.Getenv("TOKENIZE_DSN_FILE"), "file holding the Postgres DSN, owner-only; preferred to TOKENIZE_DSN when the DSN carries a password")
 		hmacSocket = flag.String("hmac-socket", "/run/tokenization/hmac.sock",
 			"unix socket of the HMAC service")
@@ -79,10 +79,11 @@ func run() error {
 		vaultEndpoint = flag.String("vault-endpoint", "http://127.0.0.1:8443",
 			"vault service base URL")
 		vaultCredential = flag.String("vault-credential", os.Getenv("VAULT_CREDENTIAL"),
-			"credential for the vault service; provisioned with store only")
+			"credential for the vault service (provisioned with store only), inline; refused unless -allow-env-secrets: use -vault-credential-file")
 		vaultCredentialFile = flag.String("vault-credential-file", os.Getenv("VAULT_CREDENTIAL_FILE"),
 			"file holding the vault service credential, owner-only; preferred to VAULT_CREDENTIAL")
 		requireSecretFiles = flag.Bool(keys.RequireSecretFilesFlag, false, keys.RequireSecretFilesUsage)
+		allowEnvSecrets    = flag.Bool(keys.AllowEnvSecretsFlag, false, keys.AllowEnvSecretsUsage)
 
 		microBatchWindow = flag.Duration("micro-batch-window", 10*time.Millisecond,
 			"how long a new PAN waits to be batched (design section 6)")
@@ -134,7 +135,7 @@ func run() error {
 		rt.Shutdown(ctx)
 	}()
 
-	strict, err := keys.RequireSecretFiles(*requireSecretFiles)
+	strict, err := keys.SecretFilesRequired(*requireSecretFiles, *allowEnvSecrets)
 	if err != nil {
 		return err
 	}

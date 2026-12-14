@@ -12,18 +12,19 @@ import (
 )
 
 // Credentials that unlock key material — a Vault token, an AppRole secret_id,
-// the tokenize service's store credential — are read from files where the
-// deployment can provide them: owned by the service user, mode 0400 or 0600,
-// as Docker and Kubernetes secrets and systemd's LoadCredential= deliver
-// them. A credential in an environment variable is visible to anything that
-// can read the process environment, and a credential on the command line to
-// anything that can list processes. Both still work by default, for
-// compatibility, and the services warn once per credential when they are used.
+// the tokenize service's store credential — are read from files: owned by the
+// service user, mode 0400 or 0600, as Docker and Kubernetes secrets and
+// systemd's LoadCredential= deliver them. A credential in an environment
+// variable is visible to anything that can read the process environment, and a
+// credential on the command line to anything that can list processes.
 //
-// Strict mode refuses them: with -require-secret-files, or
-// ARTIO_REQUIRE_SECRET_FILES=1 in the environment (the name Artio Keyring
-// honours too), a credential supplied inline is a startup error that names the
-// variable or flag and asks for the file form.
+// So a credential supplied inline is refused by default: it is a startup error
+// that names the variable or flag and asks for the file form. An operator who
+// cannot provide a file opts in with -allow-env-secrets, or
+// ARTIO_ALLOW_ENV_SECRETS=1 in the environment (the name every Artio component
+// honours); the inline value is then accepted, and the services warn once per
+// credential that it was. -require-secret-files and ARTIO_REQUIRE_SECRET_FILES
+// still parse, as aliases of the default; set alongside the opt-in, they win.
 
 // ErrSecretFilePermissions means a credential file is accessible to group or
 // other.
@@ -33,40 +34,83 @@ var ErrSecretFilePermissions = errors.New("keys: secret file is accessible to gr
 var ErrSecretTwice = errors.New("keys: a credential was given both inline and as a file")
 
 // ErrSecretInline means a credential was supplied inline — in an environment
-// variable or on the command line — while secret files are required.
-var ErrSecretInline = errors.New("keys: secret files are required, and a credential was supplied inline")
+// variable or on the command line — and inline secrets were not allowed.
+var ErrSecretInline = errors.New("keys: a credential was supplied inline, and secrets are read from files by default")
 
-// RequireSecretFilesEnv is the environment switch for strict mode, equivalent
-// to the -require-secret-files flag. Artio Keyring honours the same name.
+// AllowEnvSecretsEnv is the environment opt-in to inline credentials,
+// equivalent to the -allow-env-secrets flag. Every Artio component honours
+// the same name.
+const AllowEnvSecretsEnv = "ARTIO_ALLOW_ENV_SECRETS"
+
+// AllowEnvSecretsFlag is the opt-in flag's name, without its dash, every
+// service and command that reads a credential accepts.
+const AllowEnvSecretsFlag = "allow-env-secrets"
+
+// AllowEnvSecretsUsage is that flag's help text.
+const AllowEnvSecretsUsage = "accept a credential supplied inline (environment variable or " +
+	"command-line flag), with a warning; by default each must come from its _FILE / -file form " +
+	"(or " + AllowEnvSecretsEnv + "=1)"
+
+// RequireSecretFilesEnv is the environment switch that once turned strict mode
+// on. Strict is now the default, so it is an alias of it; set together with
+// AllowEnvSecretsEnv, it wins. Artio Keyring honours the same name.
 const RequireSecretFilesEnv = "ARTIO_REQUIRE_SECRET_FILES"
 
-// RequireSecretFilesFlag is the flag name, without its dash, every service
-// and command that reads a credential accepts.
+// RequireSecretFilesFlag is the flag name, without its dash, of the strict
+// switch, kept so that existing command lines still parse.
 const RequireSecretFilesFlag = "require-secret-files"
 
 // RequireSecretFilesUsage is that flag's help text.
-const RequireSecretFilesUsage = "refuse a credential supplied inline (environment variable or " +
-	"command-line flag): each must come from its _FILE / -file form (or " +
-	RequireSecretFilesEnv + "=1)"
+const RequireSecretFilesUsage = "refuse a credential supplied inline; this is the default, and the " +
+	"flag is kept so existing command lines still work. Set with -" + AllowEnvSecretsFlag +
+	", it wins (or " + RequireSecretFilesEnv + "=1)"
 
-// RequireSecretFiles resolves strict mode: on when the flag is set, or when
-// RequireSecretFilesEnv holds a true value (1, t, true, yes, on). A value that
-// is not a boolean is an error rather than a silent "off".
-func RequireSecretFiles(flagValue bool) (bool, error) {
-	v := strings.TrimSpace(os.Getenv(RequireSecretFilesEnv))
+// envSwitch reads a boolean switch from the environment: unset or empty is not
+// set; 1, t, true, yes, on are true; 0, f, false, no, off are false. Anything
+// else is an error rather than a guess.
+func envSwitch(name string) (bool, error) {
+	v := strings.TrimSpace(os.Getenv(name))
 	switch strings.ToLower(v) {
 	case "":
-		return flagValue, nil
+		return false, nil
 	case "yes", "on":
 		return true, nil
 	case "no", "off":
-		return flagValue, nil
+		return false, nil
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
-		return false, fmt.Errorf("%s=%q is not a boolean; use 1 or 0", RequireSecretFilesEnv, v)
+		return false, fmt.Errorf("%s=%q is not a boolean; use 1 or 0", name, v)
 	}
-	return flagValue || b, nil
+	return b, nil
+}
+
+// SecretFilesRequired resolves strict mode from the two flags and their
+// environment forms. Strict is the default; only -allow-env-secrets or
+// AllowEnvSecretsEnv turns it off, and -require-secret-files or
+// RequireSecretFilesEnv, when also set, keeps it on. A value of either
+// variable that is not a boolean is an error rather than a silent default.
+func SecretFilesRequired(requireFlag, allowFlag bool) (bool, error) {
+	requireEnv, err := envSwitch(RequireSecretFilesEnv)
+	if err != nil {
+		return false, err
+	}
+	allowEnv, err := envSwitch(AllowEnvSecretsEnv)
+	if err != nil {
+		return false, err
+	}
+	if requireFlag || requireEnv {
+		return true, nil
+	}
+	return !(allowFlag || allowEnv), nil
+}
+
+// RequireSecretFiles is SecretFilesRequired without the opt-in flag: strict
+// unless AllowEnvSecretsEnv opts in.
+//
+// Deprecated: use SecretFilesRequired, which also takes -allow-env-secrets.
+func RequireSecretFiles(flagValue bool) (bool, error) {
+	return SecretFilesRequired(flagValue, false)
 }
 
 // SecretSource names a credential and the forms it can be supplied in: the
@@ -141,10 +185,10 @@ func ReadSecretFile(path string) ([]byte, error) {
 
 // ResolveSecret returns the credential src: the contents of file when file is
 // set, otherwise inline. Setting both is refused rather than resolved by
-// precedence, in either mode. With requireFiles, an inline value is refused,
-// the error naming the variable or flag it came from and asking for the file
-// form. Without it the inline value is used and warning says so, for the
-// caller to log — the first time only, per credential, so a credential
+// precedence, in either mode. With requireFiles (the default, see
+// SecretFilesRequired), an inline value is refused, the error naming the
+// variable or flag it came from, the file form to use and the opt-in. Without
+// it the inline value is used and warning says so, for the caller to log — the first time only, per credential, so a credential
 // resolved twice is warned about once. Neither ever contains the value.
 func ResolveSecret(src SecretSource, inline, file string, requireFiles bool) (value string, warning string, err error) {
 	switch {
@@ -161,9 +205,14 @@ func ResolveSecret(src SecretSource, inline, file string, requireFiles bool) (va
 	case inline != "":
 		form, fromEnv := src.inlineForm(inline)
 		if requireFiles {
-			return "", "", fmt.Errorf("%w: %s is set; put the %s in a file owned by the "+
-				"service user (mode 0400) and set %s instead",
-				ErrSecretInline, form, src.Name, src.fileForms())
+			where := "in the environment"
+			if !fromEnv {
+				where = "on the command line"
+			}
+			return "", "", fmt.Errorf("%w: %s is set %s; put the %s in a file owned by the "+
+				"service user (mode 0400) and set %s to its path instead, or opt in to inline "+
+				"secrets with -%s (or %s=1)",
+				ErrSecretInline, form, where, src.Name, src.fileForms(), AllowEnvSecretsFlag, AllowEnvSecretsEnv)
 		}
 		if _, seen := inlineWarned.LoadOrStore(src.Env, true); seen {
 			return inline, "", nil
@@ -173,8 +222,8 @@ func ResolveSecret(src SecretSource, inline, file string, requireFiles bool) (va
 			where = "the command line, where anything that can list processes"
 		}
 		return inline, fmt.Sprintf("%s (%s) was read from %s can read it too; set %s naming an "+
-			"owner-only file instead (-%s or %s=1 refuses the inline form)",
-			form, src.Name, where, src.fileForms(), RequireSecretFilesFlag, RequireSecretFilesEnv), nil
+			"owner-only file instead (the inline form is accepted only because -%s or %s=1 is set)",
+			form, src.Name, where, src.fileForms(), AllowEnvSecretsFlag, AllowEnvSecretsEnv), nil
 	}
 	return "", "", nil
 }

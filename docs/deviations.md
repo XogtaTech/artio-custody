@@ -762,7 +762,7 @@ retry has to redo.
 
 ---
 
-## 24. A credential in the environment is warned about, and can be refused
+## 24. A credential in the environment is refused unless the operator opts in
 
 **Design:** section 11 delivers credentials to the services (the AppRole
 secret_id, a Vault token, the tokenize service's store credential) and says
@@ -773,31 +773,39 @@ nothing of how they reach the process.
 `VAULT_CREDENTIAL_FILE` / `-vault-credential-file`, and for the file commands
 `TOKENIZE_BATCH_CREDENTIAL_FILE` / `VAULT_EXPORT_CREDENTIAL_FILE` /
 `-credential-file`. A file group or other can read is refused. The inline forms
-(the plain variable, or the flag without `-file`) are still accepted by
-default, for compatibility, and each logs one warning at startup naming the
-variable or flag — never the value — and recommending the `_FILE` form. The
-variable is removed from the environment once read.
+(the plain variable, or the flag without `-file`) are refused by default: a
+startup error naming the variable or flag — never the value — the `_FILE` form
+to use instead, and the opt-in. The variable is removed from the environment
+once read, refused or not.
 
-That leaves an exposure a reviewer flagged: `/proc/<pid>/environ` keeps the
+The reason is an exposure a reviewer flagged: `/proc/<pid>/environ` keeps the
 kernel's copy for the life of the process, and `docker inspect`, a crash
-reporter or an inherited child can see it before it is removed. So every
-service and command that reads one of these credentials (hmacsvc, vaultsvc,
-tokenize, rotate, filetokenize, fileexport) accepts `-require-secret-files`,
-and `ARTIO_REQUIRE_SECRET_FILES=1` does the same from the environment (Artio
-Keyring honours the same name). Under it an inline credential is a startup
-error naming where it came from and asking for the `_FILE` form, and a
-credential given both inline and as a file is an error (as it already was).
+reporter or an inherited child can see it before it is removed.
 
-**Cost:** none at run time. The default stays lenient so existing deployments
-keep starting; a deployment holding real keys should set strict mode.
+Where a file truly cannot be provided, every service and command that reads
+one of these credentials (hmacsvc, vaultsvc, tokenize, rotate, filetokenize,
+fileexport) accepts `-allow-env-secrets`, and `ARTIO_ALLOW_ENV_SECRETS=1` does
+the same from the environment (every Artio component honours the name). Opted
+in, an inline credential is accepted and logs one warning at startup naming the
+variable or flag and recommending the `_FILE` form. A credential given both
+inline and as a file is an error in either mode.
+
+Until the release after 1.1.0 the default was the other way round: inline was
+accepted with a warning, and `-require-secret-files` /
+`ARTIO_REQUIRE_SECRET_FILES=1` refused it. Both are still accepted, as aliases
+of the new default; set together with the opt-in, they win. A value of either
+variable that is not a boolean is a startup error.
+
+**Cost:** none at run time. A deployment that passed credentials inline stops
+starting until it moves them to files, or opts in.
 
 **DSNs.** A Postgres DSN that carries a password is a credential too, so it
 is read the same way: `TOKENIZE_DSN_FILE` / `VAULT_DSN_FILE` /
 `ROTATE_DSN_FILE`, or `-dsn-file`, name an owner-only file holding the whole
 DSN (tokenize, vaultsvc and rotate respectively). An inline DSN (`TOKENIZE_DSN`,
 `VAULT_DSN`, `ROTATE_DSN`, `-dsn`) with a password in it — in the userinfo, a
-`password=` query parameter, or a `password` keyword — is warned about once,
-and refused under strict mode, exactly as an inline credential is; a URL that
+`password=` query parameter, or a `password` keyword — is refused by default
+and warned about once when opted in, exactly as an inline credential is; a URL that
 does not parse is treated as carrying one. An inline DSN with no password (the
 password in a `.pgpass`-format file named by `passfile=` or `PGPASSFILE`, or
 certificate authentication) is configuration and is accepted in either mode
@@ -805,4 +813,4 @@ without a warning. Both forms set is an error. The variable is removed once
 read.
 
 **Not covered:** `PGPASSWORD` and other libpq variables are read by the driver,
-not by the services, and strict mode does not see them; do not set them.
+not by the services, and the refusal does not see them; do not set them.

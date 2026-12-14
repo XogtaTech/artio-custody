@@ -8,7 +8,7 @@ import (
 
 // A Postgres DSN is configuration, but one that carries a password is a
 // credential: it is read like the others, from NAME_FILE or -dsn-file, and
-// under strict mode refused inline. A DSN with no password in it (the
+// refused inline unless inline secrets are allowed. A DSN with no password in it (the
 // password in a passfile=/PGPASSFILE file, or certificate authentication)
 // stays configuration: it may be given inline in either mode, without a
 // warning.
@@ -27,7 +27,7 @@ var keywordPassword = regexp.MustCompile(`(^|\s)password\s*=`)
 // DSNHasPassword reports whether dsn, in URL or keyword/value form, carries a
 // password: in the userinfo, as a password= query parameter, or as a
 // password key. A URL that does not parse is assumed to carry one, so that a
-// malformed DSN is never let through strict mode on a guess.
+// malformed DSN is never let through the default refusal on a guess.
 func DSNHasPassword(dsn string) bool {
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 		u, err := url.Parse(dsn)

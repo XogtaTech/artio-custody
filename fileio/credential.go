@@ -13,59 +13,100 @@ import (
 
 // The file commands hold one secret: the bearer credential for the endpoint
 // they call. It is read the way the services read theirs (core/keys): from an
-// owner-only file preferred, inline (environment or -credential) accepted with
-// a warning, inline refused under -require-secret-files or
-// ARTIO_REQUIRE_SECRET_FILES=1. It is reimplemented here rather than imported
-// because these binaries import only fileio and the standard library — the
-// parser holding no key is enforced by the import graph, and core/keys is
-// where the key code lives.
+// owner-only file; inline (environment or -credential) is refused by default,
+// and accepted with a warning only under -allow-env-secrets or
+// ARTIO_ALLOW_ENV_SECRETS=1. -require-secret-files and
+// ARTIO_REQUIRE_SECRET_FILES still parse, as aliases of the default, and win
+// when set alongside the opt-in. It is reimplemented here rather than
+// imported because these binaries import only fileio and the standard
+// library — the parser holding no key is enforced by the import graph, and
+// core/keys is where the key code lives.
 
-// RequireSecretFilesEnv and RequireSecretFilesFlag match core/keys and Artio
-// Keyring.
+// These names match core/keys and Artio Keyring.
 const (
+	AllowEnvSecretsEnv     = "ARTIO_ALLOW_ENV_SECRETS"
+	AllowEnvSecretsFlag    = "allow-env-secrets"
 	RequireSecretFilesEnv  = "ARTIO_REQUIRE_SECRET_FILES"
 	RequireSecretFilesFlag = "require-secret-files"
 )
 
-// ErrCredentialInline means the credential was supplied inline while secret
-// files are required.
-var ErrCredentialInline = errors.New("secret files are required, and the credential was supplied inline")
+// AllowEnvSecretsUsage and RequireSecretFilesUsage are the two flags' help
+// text.
+const (
+	AllowEnvSecretsUsage = "accept the credential inline (environment or -credential), with a " +
+		"warning; by default it must come from -credential-file (or " + AllowEnvSecretsEnv + "=1)"
+	RequireSecretFilesUsage = "refuse the credential inline; this is the default, and the flag is " +
+		"kept so existing command lines still work. Set with -" + AllowEnvSecretsFlag + ", it wins"
+)
+
+// ErrCredentialInline means the credential was supplied inline and inline
+// secrets were not allowed.
+var ErrCredentialInline = errors.New("the credential was supplied inline, and secrets are read from files by default")
 
 // ErrCredentialTwice means the credential was supplied both inline and as a file.
 var ErrCredentialTwice = errors.New("the credential was given both inline and as a file")
 
-// RequireSecretFiles resolves strict mode from the flag and
-// RequireSecretFilesEnv; a value that is not a boolean is an error.
-func RequireSecretFiles(flagValue bool) (bool, error) {
-	v := strings.TrimSpace(os.Getenv(RequireSecretFilesEnv))
+// envSwitch reads a boolean switch: unset or empty is not set; 1, t, true,
+// yes, on are true; 0, f, false, no, off false; anything else an error.
+func envSwitch(name string) (bool, error) {
+	v := strings.TrimSpace(os.Getenv(name))
 	switch strings.ToLower(v) {
 	case "":
-		return flagValue, nil
+		return false, nil
 	case "yes", "on":
 		return true, nil
 	case "no", "off":
-		return flagValue, nil
+		return false, nil
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
-		return false, fmt.Errorf("%s=%q is not a boolean; use 1 or 0", RequireSecretFilesEnv, v)
+		return false, fmt.Errorf("%s=%q is not a boolean; use 1 or 0", name, v)
 	}
-	return flagValue || b, nil
+	return b, nil
+}
+
+// SecretFilesRequired resolves strict mode: on by default, off only with
+// -allow-env-secrets or AllowEnvSecretsEnv, and on again when
+// -require-secret-files or RequireSecretFilesEnv is also set. A value that is
+// not a boolean is an error.
+func SecretFilesRequired(requireFlag, allowFlag bool) (bool, error) {
+	requireEnv, err := envSwitch(RequireSecretFilesEnv)
+	if err != nil {
+		return false, err
+	}
+	allowEnv, err := envSwitch(AllowEnvSecretsEnv)
+	if err != nil {
+		return false, err
+	}
+	if requireFlag || requireEnv {
+		return true, nil
+	}
+	return !(allowFlag || allowEnv), nil
+}
+
+// RequireSecretFiles is SecretFilesRequired without the opt-in flag.
+//
+// Deprecated: use SecretFilesRequired.
+func RequireSecretFiles(flagValue bool) (bool, error) {
+	return SecretFilesRequired(flagValue, false)
 }
 
 // ResolveCredential returns the credential named by env (the variable) and
 // -credential / -credential-file: the file's contents when file is set,
-// otherwise inline. Both set is refused. Inline under requireFiles is refused
-// naming where it came from; otherwise it is returned with a warning for the
+// otherwise inline. Both set is refused. Inline under requireFiles (the
+// default, see SecretFilesRequired) is refused naming where it came from, the
+// file form and the opt-in; otherwise it is returned with a warning for the
 // caller to print. Neither the error nor the warning contains the value. The
 // variable env is removed from the process environment once read.
 func ResolveCredential(env, inline, file string, requireFiles bool) (value, warning string, err error) {
 	defer os.Unsetenv(env)
 	form := "-credential"
 	where := "the command line, where anything that can list processes"
+	setWhere := "on the command line"
 	if v, ok := os.LookupEnv(env); ok && v == inline {
 		form = env
 		where = "the environment, where anything that can read this process's environment"
+		setWhere = "in the environment"
 	}
 	fileForms := env + "_FILE (or -credential-file)"
 	switch {
@@ -79,12 +120,13 @@ func ResolveCredential(env, inline, file string, requireFiles bool) (value, warn
 		return string(b), "", nil
 	case inline != "":
 		if requireFiles {
-			return "", "", fmt.Errorf("%w: %s is set; put the credential in a file only you can "+
-				"read (mode 0400) and set %s instead", ErrCredentialInline, form, fileForms)
+			return "", "", fmt.Errorf("%w: %s is set %s; put the credential in a file only you can "+
+				"read (mode 0400) and set %s to its path instead, or opt in to inline secrets with "+
+				"-%s (or %s=1)", ErrCredentialInline, form, setWhere, fileForms, AllowEnvSecretsFlag, AllowEnvSecretsEnv)
 		}
 		return inline, fmt.Sprintf("%s was read from %s can read it too; set %s naming an "+
-			"owner-only file instead (-%s or %s=1 refuses the inline form)",
-			form, where, fileForms, RequireSecretFilesFlag, RequireSecretFilesEnv), nil
+			"owner-only file instead (the inline form is accepted only because -%s or %s=1 is set)",
+			form, where, fileForms, AllowEnvSecretsFlag, AllowEnvSecretsEnv), nil
 	}
 	return "", "", nil
 }

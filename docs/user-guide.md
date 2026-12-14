@@ -140,12 +140,13 @@ The PAN column is replaced by a token column; all other columns are preserved.
 ```
 filetokenize -in cards.parquet -out cards.tokenized.parquet \
   -endpoint http://tokenize:8081 -pan-column pan -token-column token \
-  -require-secret-files -credential-file ~/.config/artio/batch-credential
+  -credential-file ~/.config/artio/batch-credential
 ```
 
 The credential file must be readable only by you (`chmod 0400`). `-credential`
-and `TOKENIZE_BATCH_CREDENTIAL` still work without `-require-secret-files`, with
-a warning, but put the credential where other processes can read it.
+and `TOKENIZE_BATCH_CREDENTIAL` are refused unless you add `-allow-env-secrets`
+(or set `ARTIO_ALLOW_ENV_SECRETS=1`), and then warned about: they put the
+credential where other processes can read it.
 
 ```
 INPUT   id, name, pan,               amount
@@ -171,7 +172,7 @@ Bulk detokenize does **not** produce a plaintext file. It produces an artifact
 fileexport -in tokens.parquet -out pans.sealed \
   -endpoint http://vaultsvc:8443 -token-column token \
   -recipient-key recipient.pub -recipient-name your-team \
-  -approvals alice,bob -require-secret-files \
+  -approvals alice,bob \
   -credential-file ~/.config/artio/export-credential
 ```
 

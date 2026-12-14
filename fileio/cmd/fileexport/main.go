@@ -51,9 +51,10 @@ func run() error {
 		recipientName  = flag.String("recipient-name", "", "recipient identity for the manifest")
 		approvals      = flag.String("approvals", "", "comma-separated approver identities")
 		ttl            = flag.Duration("ttl", 0, "artifact lifetime; 0 uses the policy default")
-		credential     = flag.String("credential", os.Getenv("VAULT_EXPORT_CREDENTIAL"), "bearer credential for the endpoint; prefer -credential-file")
+		credential     = flag.String("credential", os.Getenv("VAULT_EXPORT_CREDENTIAL"), "bearer credential for the endpoint, inline; refused unless -allow-env-secrets, use -credential-file")
 		credentialFile = flag.String("credential-file", os.Getenv("VAULT_EXPORT_CREDENTIAL_FILE"), "owner-only file holding the bearer credential")
-		requireFiles   = flag.Bool(fileio.RequireSecretFilesFlag, false, "refuse the credential inline (environment or -credential); require -credential-file (or "+fileio.RequireSecretFilesEnv+"=1)")
+		requireFiles   = flag.Bool(fileio.RequireSecretFilesFlag, false, fileio.RequireSecretFilesUsage)
+		allowEnv       = flag.Bool(fileio.AllowEnvSecretsFlag, false, fileio.AllowEnvSecretsUsage)
 		batchRows      = flag.Int("batch", fileio.DefaultBatchRows, "rows per read batch")
 		timeout        = flag.Duration("timeout", 30*time.Minute, "overall timeout")
 		clientCert     = flag.String("client-cert", "", "client certificate for mTLS")
@@ -62,7 +63,7 @@ func run() error {
 	)
 	flag.Parse()
 
-	strict, err := fileio.RequireSecretFiles(*requireFiles)
+	strict, err := fileio.SecretFilesRequired(*requireFiles, *allowEnv)
 	if err != nil {
 		return err
 	}

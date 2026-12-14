@@ -81,7 +81,7 @@ func run() error {
 
 	fs := flag.NewFlagSet("rotate "+phase, flag.ExitOnError)
 	var (
-		dsn        = fs.String("dsn", os.Getenv("ROTATE_DSN"), "Postgres DSN; one with a password belongs in -dsn-file")
+		dsn        = fs.String("dsn", os.Getenv("ROTATE_DSN"), "Postgres DSN; one with a password is refused inline unless -allow-env-secrets: use -dsn-file")
 		dsnFile    = fs.String("dsn-file", os.Getenv("ROTATE_DSN_FILE"), "file holding the Postgres DSN, owner-only; preferred to ROTATE_DSN when the DSN carries a password")
 		keyFile    = fs.String("key-file", "", "development key file holding the DEK and k2; prefer Vault")
 		v1Table    = fs.String("v1-table", "pan_index", "the live generation")
@@ -116,15 +116,17 @@ func run() error {
 		vaultRoleID = fs.String("vault-role-id", os.Getenv("VAULT_ROLE_ID"),
 			"AppRole role_id")
 		vaultSecretID = fs.String("vault-secret-id", os.Getenv("VAULT_SECRET_ID"),
-			"AppRole secret_id; prefer -vault-secret-id-file, a command line is public")
+			"AppRole secret_id, inline; refused unless -allow-env-secrets: use -vault-secret-id-file")
 		vaultSecretIDFile = fs.String("vault-secret-id-file", os.Getenv("VAULT_SECRET_ID_FILE"),
 			"file holding the AppRole secret_id")
 		vaultToken = fs.String("vault-token", os.Getenv("VAULT_TOKEN"),
-			"static Vault token; development and break-glass only")
+			"static Vault token, inline; development and break-glass only, refused unless -allow-env-secrets: use -vault-token-file")
 		vaultTokenFile = fs.String("vault-token-file", os.Getenv("VAULT_TOKEN_FILE"),
 			"file holding a static Vault token, owner-only; preferred to -vault-token")
 		requireSecretFiles = fs.Bool(keys.RequireSecretFilesFlag, false,
 			keys.RequireSecretFilesUsage)
+		allowEnvSecrets = fs.Bool(keys.AllowEnvSecretsFlag, false,
+			keys.AllowEnvSecretsUsage)
 		vaultCACert = fs.String("vault-ca-cert", os.Getenv("VAULT_CACERT"),
 			"CA bundle pinning Vault's certificate")
 		vaultInsecure = fs.Bool("vault-insecure", skipVerifyDefault(),
@@ -136,7 +138,7 @@ func run() error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
 
-	strict, err := keys.RequireSecretFiles(*requireSecretFiles)
+	strict, err := keys.SecretFilesRequired(*requireSecretFiles, *allowEnvSecrets)
 	if err != nil {
 		return err
 	}

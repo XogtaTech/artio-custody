@@ -65,3 +65,64 @@ func TestResolveCredentialStrict(t *testing.T) {
 		t.Fatalf("flag under strict: err = %v", err)
 	}
 }
+
+func TestSecretFilesRequired(t *testing.T) {
+	for _, c := range []struct {
+		requireEnv, allowEnv   string
+		requireFlag, allowFlag bool
+		want, err              bool
+	}{
+		{"", "", false, false, true, false},      // the default refuses
+		{"", "", false, true, false, false},      // -allow-env-secrets
+		{"", "1", false, false, false, false},    // ARTIO_ALLOW_ENV_SECRETS=1
+		{"0", "", false, false, true, false},     // the old switch at 0 does not opt out
+		{"", "", true, true, true, false},        // both flags: the stricter wins
+		{"1", "1", false, false, true, false},    // both variables: likewise
+		{"", "maybe", false, false, false, true}, // unrecognisable
+		{"maybe", "", false, false, false, true}, //
+	} {
+		t.Setenv(RequireSecretFilesEnv, c.requireEnv)
+		t.Setenv(AllowEnvSecretsEnv, c.allowEnv)
+		got, err := SecretFilesRequired(c.requireFlag, c.allowFlag)
+		if got != c.want || (err != nil) != c.err {
+			t.Errorf("require=%q/%v allow=%q/%v: got %v, %v", c.requireEnv, c.requireFlag,
+				c.allowEnv, c.allowFlag, got, err)
+		}
+	}
+}
+
+// The default refuses, and the refusal names the variable, its _FILE and the
+// opt-in; opted in, the value is used with a warning naming the opt-in; the
+// file is read in the default mode.
+func TestResolveCredentialDefault(t *testing.T) {
+	t.Setenv(RequireSecretFilesEnv, "")
+	t.Setenv(AllowEnvSecretsEnv, "")
+	strict, err := SecretFilesRequired(false, false)
+	if err != nil || !strict {
+		t.Fatalf("default: %v %v", strict, err)
+	}
+	t.Setenv(credEnv, "c-value")
+	_, _, err = ResolveCredential(credEnv, "c-value", "", strict)
+	if !errors.Is(err, ErrCredentialInline) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, want := range []string{credEnv + " is set in the environment", credEnv + "_FILE",
+		"-allow-env-secrets", "ARTIO_ALLOW_ENV_SECRETS=1"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal lacks %q: %v", want, err)
+		}
+	}
+
+	if v, warn, err := ResolveCredential(credEnv, "", credFile(t, "c-file", 0o400), strict); err != nil ||
+		v != "c-file" || warn != "" {
+		t.Fatalf("file by default: %q %q %v", v, warn, err)
+	}
+
+	t.Setenv(AllowEnvSecretsEnv, "1")
+	strict, _ = SecretFilesRequired(false, false)
+	t.Setenv(credEnv, "c-value")
+	v, warn, err := ResolveCredential(credEnv, "c-value", "", strict)
+	if err != nil || v != "c-value" || !strings.Contains(warn, "-allow-env-secrets") {
+		t.Fatalf("opted in: %q %q %v", v, warn, err)
+	}
+}

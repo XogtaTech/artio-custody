@@ -28,8 +28,8 @@
 # script cannot rehearse. Everything downstream of "Vault is unsealed and
 # serving" is real; the unseal is not.
 #
-# Credentials are files: each service mounts its own credential volume and runs
-# with -require-secret-files (deploy/testenv/secrets.sh lists them).
+# Credentials are files: each service mounts its own credential volume, and an
+# inline credential is refused by default (deploy/testenv/secrets.sh lists them).
 #
 # There is also no TLS between services. The gateway's TLS is exercised
 # elsewhere; here the interesting properties are the segmentation and the Vault
