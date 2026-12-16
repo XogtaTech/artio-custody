@@ -13,6 +13,18 @@ Earlier releases are described on the GitHub releases page.
   check. `deploy/testenv/rotate-dek.sh` rehearses the whole procedure,
   including retiring the old DEK, and `runall.sh` runs it.
 
+### Changed
+- `deploy/testenv/up.sh` runs the repository's Go tools (schemagen,
+  shardinit) in the `golang` image, so the test environment needs Docker and
+  nothing else on the machine. `down.sh` removes their module cache volume,
+  `tok-gomod`.
+
+### Fixed
+- The test environment waited for Postgres over its local socket, which the
+  official image's start-up server also answers; the next command could find
+  no server. `up.sh` and `reseed.sh` now wait over TCP.
+
+
 ## v1.2.0
 
 ### Upgrade notes

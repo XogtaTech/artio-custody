@@ -126,7 +126,7 @@ docker run -d --name tok-pg --network tok-data \
   -c max_worker_processes=8 -c max_locks_per_transaction=64 \
   -c max_prepared_transactions=0 -c hot_standby=on \
   -c synchronous_commit=remote_apply -c wal_log_hints=on >/dev/null
-for _ in $(seq 1 60); do docker exec tok-pg pg_isready -U postgres -q 2>/dev/null && break; sleep 1; done
+for _ in $(seq 1 60); do docker exec tok-pg pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null && break; sleep 1; done
 
 docker exec tok-pg sh -c \
   "echo 'host replication all all scram-sha-256' >> /var/lib/postgresql/data/pg_hba.conf"
@@ -166,7 +166,7 @@ docker run -d --name tok-pg-standby --network tok-data --user postgres \
   -c max_wal_senders=8 -c max_connections=100 \
   -c max_worker_processes=8 -c max_locks_per_transaction=64 \
   -c max_prepared_transactions=0 >/dev/null
-for _ in $(seq 1 60); do docker exec tok-pg-standby pg_isready -U postgres -q 2>/dev/null && break; sleep 1; done
+for _ in $(seq 1 60); do docker exec tok-pg-standby pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null && break; sleep 1; done
 
 # Only now is it safe to demand a synchronous standby: set it earlier and every
 # commit blocks, including the ones pg_basebackup needs.
@@ -178,9 +178,14 @@ ok "replication: $(docker exec tok-pg psql -U postgres -tA -c \
     "SELECT application_name||' '||state||' '||sync_state FROM pg_stat_replication;")"
 
 say "schema"
-go run ./core/cmd/schemagen -partitions "$PARTITIONS" \
+# The repository's Go tools run in the Go image, as shardinit does below, so
+# this environment needs Docker and nothing else on the machine (the platform
+# demo's container image carries no Go). One module cache serves all three.
+docker volume create tok-gomod >/dev/null
+gorun() { docker run --rm -v "$PWD":/src -w /src -v tok-gomod:/go/pkg/mod "$@"; }
+gorun golang:1.26-alpine go run ./core/cmd/schemagen -partitions "$PARTITIONS" \
   | docker exec -i tok-pg psql -U postgres -d tokenization -q -v ON_ERROR_STOP=1
-go run ./core/cmd/schemagen -partitions "$PARTITIONS" -suffix _v2 \
+gorun golang:1.26-alpine go run ./core/cmd/schemagen -partitions "$PARTITIONS" -suffix _v2 \
   | docker exec -i tok-pg psql -U postgres -d tokenization -q -v ON_ERROR_STOP=1
 docker exec tok-pg psql -U postgres -d tokenization -q -c "DROP TABLE delta_watermark_v2;"
 ok "$PARTITIONS partitions, both generations"
@@ -191,7 +196,7 @@ docker volume create tok-run >/dev/null
 docker volume create tok-shards >/dev/null
 docker volume create tok-conf >/dev/null
 
-docker run --rm -v "$PWD":/src -w /src -v tok-shards:/shards golang:1.26-alpine \
+gorun -v tok-shards:/shards golang:1.26-alpine \
   go run ./core/cmd/shardinit -dir /shards -partitions "$PARTITIONS" | sed 's/^/   /'
 
 cat > "$STATE/vault-principals.json" <<'EOF'
