@@ -2,6 +2,7 @@ package vaultsvc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"sync"
@@ -231,4 +232,52 @@ func tokenBound(i, n int) []byte {
 	out := make([]byte, token.Len)
 	copy(out, k[:token.Len])
 	return out
+}
+
+// errSampleFull stops a verify scan once it has opened enough rows.
+var errSampleFull = fmt.Errorf("vaultsvc: sample full")
+
+// VerifyVersion opens up to sample rows held under version and reports how
+// many authenticated. It is the gate after a rotation: Rotate checks each row
+// under the version it leaves, and this checks rows under the version it
+// wrote, with the key that will read them from now on.
+//
+// Each plaintext is zeroed as soon as it has authenticated; nothing is kept. A row that fails to authenticate is an error naming its
+// token, and the count up to it is returned. A version holding fewer rows than
+// sample is checked in full.
+func (v *Vault) VerifyVersion(ctx context.Context, principal string, version, sample int) (int, error) {
+	if sample <= 0 {
+		return 0, fmt.Errorf("vaultsvc: verify needs a sample size above zero")
+	}
+	aead, err := v.ks.aead(version)
+	if err != nil {
+		return 0, err
+	}
+	start := time.Now()
+	checked := 0
+	err = v.store.ScanRange(ctx, tokenBound(0, 1), nil, version, min(sample, 5000), func(rows []vaultstore.Row) error {
+		for _, row := range rows {
+			nonce := row.Token.Nonce()
+			pt, err := aead.Open(nil, nonce[:], row.CT, nil)
+			if err != nil {
+				return fmt.Errorf("vaultsvc: verify: token %v failed to authenticate under DEK v%d: %w",
+					row.Token, version, err)
+			}
+			clear(pt)
+			checked++
+			if checked >= sample {
+				return errSampleFull
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errSampleFull) {
+		err = nil
+	}
+	v.audit.Record(ctx, AuditEvent{
+		Time: start, Principal: principal, Capability: CapRotate,
+		Requested: sample, Returned: checked,
+		DEKVersion: version, Duration: time.Since(start), Err: errString(err),
+	})
+	return checked, err
 }

@@ -567,6 +567,49 @@ func TestRotationIsResumable(t *testing.T) {
 	}
 }
 
+// The gate after a rotation: every row sampled under the new version opens
+// with it, and a row that does not is named, not counted.
+func TestVerifyVersionAfterRotation(t *testing.T) {
+	pool := newPool(t)
+	v := newVault(t, pool, 1, 2)
+	ctx := context.Background()
+	tokens, _ := storeN(t, v, 200)
+
+	if _, err := v.Rotate(ctx, "op", vaultsvc.RotateOptions{From: 1, To: 2, BatchSize: 64, Workers: 2}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := v.VerifyVersion(ctx, "op", 2, 50)
+	if err != nil || n != 50 {
+		t.Fatalf("VerifyVersion(2, 50) = %d, %v; want 50, nil", n, err)
+	}
+	// A sample larger than the version checks every row, not an error.
+	if n, err := v.VerifyVersion(ctx, "op", 2, 1000); err != nil || n != 200 {
+		t.Fatalf("VerifyVersion(2, 1000) = %d, %v; want 200, nil", n, err)
+	}
+	if n, err := v.VerifyVersion(ctx, "op", 1, 10); err != nil || n != 0 {
+		t.Fatalf("VerifyVersion(1) after a full rotation = %d, %v; want 0, nil", n, err)
+	}
+
+	// A row labelled v2 whose ciphertext is not v2's must fail the gate.
+	store, err := vaultstore.New(pool, "vault")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.Get(ctx, [][]byte{tokens[0][:]})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("reading one row back: %v (%d rows)", err, len(rows))
+	}
+	bad := rows[0]
+	bad.CT = append([]byte(nil), bad.CT...)
+	bad.CT[0] ^= 0xff
+	if err := store.Rewrite(ctx, []vaultstore.Row{bad}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.VerifyVersion(ctx, "op", 2, 1000); err == nil {
+		t.Fatal("VerifyVersion passed a row whose ciphertext does not authenticate")
+	}
+}
+
 // Reads must keep working under every retained version while writes use one.
 func TestMixedDEKVersionsAreReadable(t *testing.T) {
 	pool := newPool(t)

@@ -2,6 +2,17 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## Unreleased
+
+### Added
+- DEK rotation as a command: `vaultsvc -rotate-dek` re-encrypts the vault
+  under the current DEK online and resumably, opens a sample under it
+  (`-rotate-verify`), records the operator (`-rotate-operator`) on the audit
+  trail, and exits non-zero while rows remain under the old version. It holds
+  the DEK only, never `k_index`. `vaultsvc.Vault.VerifyVersion` is the sample
+  check. `deploy/testenv/rotate-dek.sh` rehearses the whole procedure,
+  including retiring the old DEK, and `runall.sh` runs it.
+
 ## v1.2.0
 
 ### Upgrade notes

@@ -23,9 +23,11 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -106,6 +108,20 @@ func run() error {
 		logFormat = flag.String("log-format", "", "json or text (default json, or LOG_FORMAT)")
 		adminAddr = flag.String("admin-addr", "",
 			"listener for /metrics, /live and /ready; empty disables it (or ADMIN_ADDR)")
+
+		rotateDEK = flag.Bool("rotate-dek", false,
+			"re-encrypt the vault under the current DEK (-current-dek, or the newest loaded), "+
+				"verify a sample, report what remains under older versions, and exit instead of serving")
+		rotateFrom = flag.Int("rotate-from", 0,
+			"with -rotate-dek: the DEK version to move away from; 0 means every loaded version that is not the current one")
+		rotateOperator = flag.String("rotate-operator", "",
+			"with -rotate-dek: who is running the rotation, recorded in the audit trail; required")
+		rotateWorkers = flag.Int("rotate-workers", 0,
+			"with -rotate-dek: parallel ranges of the token space; defaults to GOMAXPROCS")
+		rotateBatch = flag.Int("rotate-batch", 5000,
+			"with -rotate-dek: rows read and rewritten at once")
+		rotateVerify = flag.Int("rotate-verify", 1000,
+			"with -rotate-dek: rows under the current DEK to open after the pass")
 	)
 	flag.Parse()
 
@@ -247,6 +263,13 @@ func run() error {
 		return err
 	}
 
+	if *rotateDEK {
+		return rotate(ctx, log, vault, keyset, rotateRun{
+			from: *rotateFrom, operator: *rotateOperator,
+			workers: *rotateWorkers, batch: *rotateBatch, verify: *rotateVerify,
+		})
+	}
+
 	auth, err := loadPrincipals(*principalsFile)
 	if err != nil {
 		return err
@@ -318,6 +341,66 @@ func run() error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
+	return nil
+}
+
+type rotateRun struct {
+	from, workers, batch, verify int
+	operator                     string
+}
+
+// rotate is -rotate-dek: section 10's online re-encrypt, run once by an
+// operator on the node that already holds the DEK, then exit.
+//
+// The service keeps serving while this runs, from its own process with the
+// same DEK versions loaded and the new one current, so new card numbers are
+// already sealed under it and this pass moves only the old rows. It never
+// holds k_index: the ring above admits only PurposeDEK.
+//
+// It succeeds only when nothing is left under the version it moved away from
+// and a sample under the new one opens. Until then the old DEK must stay
+// loaded; after it, the old DEK still has to outlive the oldest backup that
+// holds rows sealed under it (section 10.1).
+func rotate(ctx context.Context, log *slog.Logger, vault *vaultsvc.Vault, keyset *vaultsvc.Keyset, r rotateRun) error {
+	if strings.TrimSpace(r.operator) == "" {
+		return errors.New("-rotate-dek needs -rotate-operator: who is running it goes on the audit trail")
+	}
+	to := keyset.Current()
+	if len(keyset.Versions()) < 2 {
+		return fmt.Errorf("-rotate-dek needs the old and the new DEK loaded (for example -dek-versions 1,2); only v%d is", to)
+	}
+	if r.from == to {
+		return fmt.Errorf("-rotate-from %d is the current DEK; rotation moves rows to it, not from it", r.from)
+	}
+	principal := "operator:" + r.operator
+	log.Info("DEK rotation", "to", to, "from", r.from, "loaded", keyset.Versions(), "operator", r.operator)
+
+	stats, err := vault.Rotate(ctx, principal, vaultsvc.RotateOptions{
+		From: r.from, To: to, BatchSize: r.batch, Workers: r.workers,
+	})
+	if err != nil {
+		return fmt.Errorf("re-encrypting under DEK v%d: %w (safe to run again: it resumes)", to, err)
+	}
+	checked, err := vault.VerifyVersion(ctx, principal, to, r.verify)
+	if err != nil {
+		return err
+	}
+
+	left := int64(0)
+	for v, n := range stats.Remaining {
+		if r.from == 0 || v == r.from {
+			left += n
+		}
+	}
+	fmt.Printf("DEK rotation to v%d: %d rows re-encrypted in %s; %d sampled under v%d opened\n",
+		to, stats.Rewritten, stats.Duration.Round(time.Millisecond), checked, to)
+	for _, v := range slices.Sorted(maps.Keys(stats.Remaining)) {
+		fmt.Printf("  still under v%d: %d rows\n", v, stats.Remaining[v])
+	}
+	if left > 0 {
+		return fmt.Errorf("%d rows are still under the version being retired; run -rotate-dek again", left)
+	}
+	fmt.Println("  nothing left under the old version: it can be unloaded once no retained backup needs it")
 	return nil
 }
 
