@@ -59,7 +59,7 @@ fi
 
 say "services"
 docker start tok-pg tok-pg-standby >/dev/null 2>&1 || true
-for _ in $(seq 1 60); do docker exec tok-pg pg_isready -U postgres -q 2>/dev/null && break; sleep 1; done
+for _ in $(seq 1 60); do docker exec tok-pg pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null && break; sleep 1; done
 # The token vault refuses to start unless synchronous replication is being
 # enforced, so the standby must be streaming before the services come up,
 # or tokenize exits at once and the gateway stands in front of nothing.
