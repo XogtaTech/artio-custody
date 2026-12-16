@@ -11,6 +11,7 @@
 #   filepath  parquet/avro tokenize + export end to end, and parser attacks
 #   failures  each dependency removed in turn (ends by wiping dev-mode Vault)
 #   rotate    the section 10.1 runbook
+#   rotate-dek  the DEK re-encrypt, online, and the old DEK retired
 #   drdrill   failover to site B
 #   failback  and back to site A
 #
@@ -67,6 +68,15 @@ if sed 's/\x1b\[[0-9;]*m//g' /tmp/all-rotate.log | grep -q 'every mapping preser
   record "rotation" 0 "$(sed 's/\x1b\[[0-9;]*m//g' /tmp/all-rotate.log | grep -E 'tokens identical' | tail -1 | xargs)"
 else
   record "rotation" 1 "$(sed 's/\x1b\[[0-9;]*m//g' /tmp/all-rotate.log | tail -2 | tr '\n' ' ')"
+fi
+
+banner "DEK rotation"
+./deploy/testenv/up.sh >/tmp/all-up.log 2>&1
+./deploy/testenv/rotate-dek.sh >/tmp/all-rotate-dek.log 2>&1
+if sed 's/\x1b\[[0-9;]*m//g' /tmp/all-rotate-dek.log | grep -q 'every card preserved'; then
+  record "DEK rotation" 0 "$(sed 's/\x1b\[[0-9;]*m//g' /tmp/all-rotate-dek.log | grep -E 'with v[0-9]+ unloaded' | tail -1 | xargs)"
+else
+  record "DEK rotation" 1 "$(sed 's/\x1b\[[0-9;]*m//g' /tmp/all-rotate-dek.log | tail -2 | tr '\n' ' ')"
 fi
 
 banner "failover, then failback"

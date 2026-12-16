@@ -31,9 +31,12 @@ for _ in $(seq 1 60); do v vault status >/dev/null 2>&1 && break; sleep 1; done
 if v vault kv get -field=key secret/tokenization/dek >/dev/null 2>&1; then
   ok "already seeded; nothing to restore"
 else
-  v vault kv put secret/tokenization/k_index key="$K_INDEX_KEY" >/dev/null
-  v vault kv put secret/tokenization/dek     key="$DEK_KEY" >/dev/null
-  ok "k_index and dek restored (the same keys, so existing tokens still resolve)"
+  # Every version, oldest first, so Vault numbers them as before: a rotation
+  # (rotate.sh, rotate-dek.sh) appends its new key to K_INDEX_KEYS or DEK_KEYS,
+  # and the services were started naming those version numbers.
+  for k in ${K_INDEX_KEYS:-$K_INDEX_KEY}; do v vault kv put secret/tokenization/k_index key="$k" >/dev/null; done
+  for k in ${DEK_KEYS:-$DEK_KEY}; do v vault kv put secret/tokenization/dek key="$k" >/dev/null; done
+  ok "k_index and dek restored, every version (the same keys, so existing tokens and sealed cards still resolve)"
   v sh -c 'printf "%s\n" \
     "path \"secret/data/tokenization/k_index\" { capabilities = [\"read\"] }" \
     "path \"secret/metadata/tokenization/k_index\" { capabilities = [\"read\"] }" \

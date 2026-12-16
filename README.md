@@ -24,7 +24,7 @@ departure is recorded in [`docs/deviations.md`](docs/deviations.md).
 | File paths, parquet and avro (`fileio`) | done — a separate parser process that holds no key ([deviations §21–22](docs/deviations.md)) |
 | Vault service (`vaultsvc`) | done — store, fetch, attributes and export under separate capabilities; 36 tests |
 | Bulk detokenize export | done — `POST /v1/export` on vaultsvc, used by `fileexport`; HPKE-sealed to the recipient's key, dual approval, TTL. Verified deletion is not done ([deviations §9](docs/deviations.md)) |
-| DEK rotation | library only — `vaultsvc.Vault.Rotate`, online and resumable, tested; no command or route invokes it yet |
+| DEK rotation | done — `vaultsvc -rotate-dek` re-encrypts the vault online and resumably, opens a sample under the new DEK, and fails while rows remain under the old one; rehearsed by `deploy/testenv/rotate-dek.sh`. Detail below |
 | `k_index` rotation | done — `rotatesvc/cmd/rotate` covers the section 10.1 runbook; dual-write in hmacsvc and tokenize; 12 tests. Detail below |
 | Gateway (`gateway`) | done — TLS, authn, authz, rate limits, fixed-floor timing padding, audit; 26 tests |
 | Cross-service audit correlation | done — one request id joins the gateway and service trails |
@@ -67,6 +67,36 @@ rotate swap    -k2-version 2 -shard-dir ...                # B4
 rotate smoke   -k2-version 2                               # B5
 rotate drop-v1 -k2-version 2                               # C4, after the soak
 ```
+
+### DEK rotation
+
+The DEK seals every card number in the vault. Rotating it re-encrypts each
+row under the new version, online: tokens do not change, the index does not
+move, and callers see nothing. It needs only the DEK, never `k_index`, so it
+runs as a one-shot mode of the vault service itself, on the node that already
+holds the DEK, under the vault service's own Vault policy.
+
+```sh
+vault kv put secret/tokenization/dek key=...    # 1. a new KV version is DEK v2
+vaultsvc ... -dek-versions 1,2                  # 2. restart the service: new cards sealed under v2,
+                                                #    old ones still open under v1
+vaultsvc ... -dek-versions 1,2 -rotate-dek \    # 3. re-encrypt the v1 rows while the service serves
+  -rotate-from 1 -rotate-operator <who>
+vaultsvc ... -dek-versions 2                    # 4. retire v1, once no retained backup needs it
+```
+
+Step 3 streams the table one row of plaintext at a time, zeroed after each,
+and writes nothing to disk. It then opens a sample under the new DEK
+(`-rotate-verify`, 1000 rows) and exits non-zero while any row remains under
+the old version, so it is safe to run again: it resumes. The operator named
+by `-rotate-operator` and the counts go on the audit trail.
+
+- **Tests** — `TestDEKRotation`, `TestRotationIsResumable`,
+  `TestVerifyVersionAfterRotation` and `TestMixedDEKVersionsAreReadable` in
+  `vaultsvc/vault_test.go`, against Postgres.
+- **Rehearsal** — `deploy/testenv/rotate-dek.sh` runs steps 1 to 4 against
+  the containerised stack and checks that every card detokenises unchanged,
+  before and after v1 is unloaded. It is not run in CI.
 
 ### Invariant coverage
 
