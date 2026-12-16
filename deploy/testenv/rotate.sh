@@ -76,8 +76,13 @@ W=$(rotate_net watermark -partitions "$PARTITIONS" 2>/dev/null | head -1)
 ok "watermark = $W"
 
 say "generate k2 in Vault — a new KV version IS the new generation"
+# Kept in .testenv/keys.env as well: Vault here forgets on restart, and
+# reseed.sh restores every k_index version listed there, in order.
+. .testenv/keys.env
+k2=$(openssl rand -hex 32)
 docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault \
-  vault kv put secret/tokenization/k_index key="$(openssl rand -hex 32)" >/dev/null
+  vault kv put secret/tokenization/k_index key="$k2" >/dev/null
+printf 'K_INDEX_KEYS="%s %s"\n' "${K_INDEX_KEYS:-$K_INDEX_KEY}" "$k2" >> .testenv/keys.env
 ok "k_index now has 2 versions; the live service is still pinned to v1"
 
 say "A2: enable dual-write"

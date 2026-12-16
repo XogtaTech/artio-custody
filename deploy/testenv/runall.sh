@@ -74,7 +74,7 @@ banner "DEK rotation"
 ./deploy/testenv/up.sh >/tmp/all-up.log 2>&1
 ./deploy/testenv/rotate-dek.sh >/tmp/all-rotate-dek.log 2>&1
 if sed 's/\x1b\[[0-9;]*m//g' /tmp/all-rotate-dek.log | grep -q 'every card preserved'; then
-  record "DEK rotation" 0 "$(sed 's/\x1b\[[0-9;]*m//g' /tmp/all-rotate-dek.log | grep -E 'with v1 unloaded' | tail -1 | xargs)"
+  record "DEK rotation" 0 "$(sed 's/\x1b\[[0-9;]*m//g' /tmp/all-rotate-dek.log | grep -E 'with v[0-9]+ unloaded' | tail -1 | xargs)"
 else
   record "DEK rotation" 1 "$(sed 's/\x1b\[[0-9;]*m//g' /tmp/all-rotate-dek.log | tail -2 | tr '\n' ' ')"
 fi

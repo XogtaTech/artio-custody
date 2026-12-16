@@ -2,14 +2,18 @@
 # Rehearse a DEK rotation against the running test environment: the key that
 # seals card numbers in the vault, section 10's online re-encrypt.
 #
-#   1. cards tokenised under DEK v1
-#   2. DEK v2 written to Vault (a new KV version is the new key)
-#   3. the vault service restarted with v1 and v2 loaded: new cards are sealed
-#      under v2, old ones still open under v1
-#   4. `vaultsvc -rotate-dek` re-encrypts the v1 rows under v2, online, and
-#      opens a sample under v2
+#   1. cards tokenised under the current DEK (v1 on a fresh environment)
+#   2. the next DEK written to Vault (a new KV version is the new key) and kept
+#      in .testenv/keys.env, so reseed.sh restores it after a restart
+#   3. the vault service restarted with both loaded: new cards are sealed under
+#      the new DEK, old ones still open under the old
+#   4. `vaultsvc -rotate-dek` re-encrypts the old rows under the new DEK,
+#      online, and opens a sample under it
 #   5. every card detokenises to the same number, tokens unchanged
-#   6. the vault service restarted with v2 alone: v1 is retired
+#   6. the vault service restarted with the new DEK alone: the old is retired
+#
+# It runs from whatever DEK is current, so it can run again (v2 to v3, ...).
+# The platform demo runs it between business days.
 #
 # Real Vault, real Postgres with its standby, every service in its own
 # container throughout; the stack serves while step 4 runs.
@@ -90,31 +94,40 @@ sys.exit(0 if same == len(toks) else 1)
 PY
 }
 
-say "seed: 100 cards tokenised under DEK v1"
+say "seed: 100 cards tokenised under the current DEK"
 cards 0 100 > /tmp/dek-pans-1.json
 curl -s -X POST "$G/v1/tokenize" -H "$CHECKOUT" -H 'Content-Type: application/json' \
   -d @/tmp/dek-pans-1.json -o /tmp/dek-tokens-1.json -w '   HTTP %{http_code}\n'
 ok "vault rows by DEK version: $(by_version)"
 
-say "write DEK v2 to Vault: a new KV version is the new key"
+say "write the next DEK to Vault: a new KV version is the new key"
+# Vault here runs in dev mode and forgets on restart; reseed.sh puts back
+# every DEK listed in .testenv/keys.env, in order, so the new one is kept
+# there too.
+. .testenv/keys.env
+new_dek=$(openssl rand -hex 32)
 docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault \
-  vault kv put secret/tokenization/dek key="$(openssl rand -hex 32)" >/dev/null
-ok "dek now has 2 versions; the running service still holds v1 alone"
+  vault kv put secret/tokenization/dek key="$new_dek" >/dev/null
+printf 'DEK_KEYS="%s %s"\n' "${DEK_KEYS:-$DEK_KEY}" "$new_dek" >> .testenv/keys.env
+OLD=$(docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault \
+  vault kv metadata get -format=json secret/tokenization/dek | python3 -c 'import json,sys;print(json.load(sys.stdin)["data"]["current_version"])')
+NEW=$OLD; OLD=$((NEW - 1))
+ok "dek is now at v$NEW; the running service still seals under v$OLD"
 
-say "vault service restarted with v1 and v2: new cards sealed under v2"
-vaultsvc_with -dek-versions 1,2
+say "vault service restarted with v$OLD and v$NEW: new cards sealed under v$NEW"
+vaultsvc_with -dek-versions "$OLD,$NEW"
 cards 1000 50 > /tmp/dek-pans-2.json
 curl -s -o /dev/null -X POST "$G/v1/tokenize" -H "$CHECKOUT" -H 'Content-Type: application/json' \
   -d @/tmp/dek-pans-2.json -w '   50 more cards: HTTP %{http_code}\n'
 ok "vault rows by DEK version: $(by_version)"
 
-say "rotate: vaultsvc -rotate-dek re-encrypts the v1 rows under v2, online"
+say "rotate: vaultsvc -rotate-dek re-encrypts the v$OLD rows under v$NEW, online"
 name="dek-rot-$$"
 docker create --name "$name" --network tok-data \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-cred-vaultsvc:/run/secrets:ro \
   xogtatech/artio-custody-vaultsvc \
   -vault-addr http://tok-vault:8200 -vault-role-id "$VAULT_RID" "${VAULTSVC_SECRETS[@]}" \
-  -dek-versions 1,2 -rotate-dek -rotate-from 1 -rotate-operator testenv-rehearsal \
+  -dek-versions "$OLD,$NEW" -rotate-dek -rotate-from "$OLD" -rotate-operator "${ROTATE_OPERATOR:-testenv-rehearsal}" \
   -rotate-verify 200 >/dev/null
 docker network connect tok-secrets "$name"
 set +e
@@ -128,12 +141,12 @@ if [ "$code" != 0 ]; then
 fi
 ok "vault rows by DEK version: $(by_version)"
 
-say "every card still detokenises to the same number, under v2"
+say "every card still detokenises to the same number, under v$NEW"
 same_cards /tmp/dek-pans-1.json /tmp/dek-tokens-1.json "cards from before the rotation"
 
-say "retire v1: the vault service restarted with v2 alone"
-vaultsvc_with -dek-versions 2
-if same_cards /tmp/dek-pans-1.json /tmp/dek-tokens-1.json "with v1 unloaded"; then
+say "retire v$OLD: the vault service restarted with v$NEW alone"
+vaultsvc_with -dek-versions "$NEW"
+if same_cards /tmp/dek-pans-1.json /tmp/dek-tokens-1.json "with v$OLD unloaded"; then
   echo "   RESULT: DEK rotated, every card preserved"
 else
   echo "   RESULT: CARDS LOST"; exit 1
