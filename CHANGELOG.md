@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.3.0
 
 ### Added
 - DEK rotation as a command: `vaultsvc -rotate-dek` re-encrypts the vault
