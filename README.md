@@ -21,6 +21,8 @@ Card numbers leave in bulk only as an export sealed to the recipient's
 post-quantum key (HPKE with ML-KEM-768 and X25519), under dual approval and
 with an expiry. Custody cannot open its own exports.
 
+**Pilots, commercial licences and questions:** contact@xogtatech.com.
+
 The design is [`tokenization-design.md`](tokenization-design.md); this file
 records what exists in code, and [`docs/deviations.md`](docs/deviations.md)
 records where the code departs from the design.
