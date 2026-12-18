@@ -29,6 +29,8 @@ records where the code departs from the design.
 
 ## Status
 
+The current release is v1.3.0 ([CHANGELOG.md](CHANGELOG.md)).
+
 | Area | State |
 |---|---|
 | PAN validation, packing, zeroisation (`core/pan`) | done, tested |
