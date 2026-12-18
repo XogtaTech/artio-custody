@@ -1,11 +1,29 @@
-# Artio Custody — PCI Tokenization
+# Artio Custody
+
+PCI tokenization built for the bulk load, not only the card swipe.
 
 Artio Custody replaces primary account numbers (PANs) with stable 64-bit
-tokens and keeps the PANs in a vault, so that systems holding only tokens stay
-out of PCI DSS scope. It is the implementation of
-[`tokenization-design.md`](tokenization-design.md): read the design first. This
-file records what exists in code; where the code departs from the design, the
-departure is recorded in [`docs/deviations.md`](docs/deviations.md).
+tokens and keeps the PANs in a vault, so every system that holds only tokens
+(the lake, the warehouse, the reports) stays out of PCI DSS scope. Tokens are
+random, so nothing outside the vault can reverse them, and stable, so tables
+still join on them.
+
+It answers at the scale a migration needs
+([artio-ingest/docs/measurements/estate-2026](https://github.com/xogtatech/artio-ingest/tree/main/docs/measurements/estate-2026)):
+
+- **96.6 million rows** tokenized through an installed Custody in one session
+  on leased servers, September 2026.
+- **2.4 million lookups a second** from one Custody at peak.
+- **3.75 million protected rows a second** across six source servers against
+  one Custody pair, November 2026.
+
+Card numbers leave in bulk only as an export sealed to the recipient's
+post-quantum key (HPKE with ML-KEM-768 and X25519), under dual approval and
+with an expiry. Custody cannot open its own exports.
+
+The design is [`tokenization-design.md`](tokenization-design.md); this file
+records what exists in code, and [`docs/deviations.md`](docs/deviations.md)
+records where the code departs from the design.
 
 ## Status
 
@@ -299,6 +317,20 @@ go run ./gateway/cmd/gateway -addr 127.0.0.1:8080 \
 - `UNIQUE (pan_hmac)` stays exactly one column, or `ON CONFLICT (pan_hmac)`
   stops matching.
 - Parallelism is configuration, never a constant.
+
+## Licence
+
+**Business Source License 1.1**, converting to Apache-2.0 four years after
+each version's first public release ([LICENSE](LICENSE)). You may read the
+source, audit it, modify it, and run it anywhere for development, testing and
+evaluation. Production use is free for an organization that, with its
+affiliates, has fewer than 50 employees and less than US$50 million in annual
+revenue, including processing its customers' data; any other production
+deployment needs a commercial licence from Xogta Technologies Limited. No one
+may offer it to third parties as a hosted service under the grant.
+
+Commercial licences, pilots and questions: contact@xogtatech.com.
+Vulnerabilities: security@xogtatech.com ([SECURITY.md](SECURITY.md)).
 
 ## Links
 
