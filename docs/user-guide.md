@@ -140,16 +140,113 @@ Authorization: Bearer <workload identity token>
   `job` go on the audit line. A token carrying `artio_purpose` may only be
   used for that purpose. A static `/v1/detokenize` credential is not an
   identity here.
-- **Refusals** name the term that failed, in `reason`: `identity` (401),
-  `no-grant`, `purpose`, `column`, `class`, `expired`, `request-limit`,
-  `volume` (403), `rate` (429 with `Retry-After`), `malformed` (400). A token
-  the vault does not hold is **422** with no values at all, and a vaultsvc
-  that cannot be reached is **502**: there is never a partial answer.
+- **Bulk is per run.** One run may reveal at most `bulk_above` card numbers
+  through this route (default 10,000, the threshold above which vaultsvc's
+  export needs two approvers). The gateway counts the tokens each run has
+  requested, keyed by the identity token's `run_id` (or its `jti`, or its
+  `sub` when it has neither), and keeps the count until the token expires. A
+  request that would take the run above it is refused **403** `bulk`,
+  "card numbers above 10000 per run leave only through the sealed export
+  (POST /v1/reveal/export)", and nothing is fetched.
+- **Refusals** name the term that failed, in `reason`, and the closest grant
+  in `grant`: `identity` (401), `no-grant`, `purpose`, `column`, `class`,
+  `expired`, `request-limit`, `volume`, `bulk` (403), `rate` (429 with
+  `Retry-After`), `malformed` (400). A token the vault does not hold is
+  **422** with no values at all, and a vaultsvc that cannot be reached is
+  **502**: there is never a partial answer.
 - **Audit.** Every request, allowed or refused, is one `"msg":"reveal"` line on
-  the gateway's log with `outcome`, `reason`, `principal`, `issuer`,
-  `purpose`, `column`, `class`, `grant`, `job`, `run_id`, `query_id`,
-  `request_id`, `requested`, `distinct`, `returned`, `status`. No token and no
-  card number. vaultsvc's own fetch lines carry the same `request_id`.
+  the gateway's log with `op` (`detokenize`, `check` or `export`), `outcome`,
+  `reason`, `principal`, `issuer`, `purpose`, `column`, `class`, `grant`,
+  `job`, `run_id`, `query_id`, `request_id`, `requested`, `distinct`,
+  `returned`, `status`, `duration`, `remote` and, for an export, `recipient`.
+  No token and no card number. vaultsvc's own fetch and export lines carry
+  the same `request_id`.
+
+#### Check a grant before a run
+
+```
+POST /v1/reveal/check
+Authorization: Bearer <workload identity token>
+{ "purpose": "chargeback", "column": "raw.card_txn.card_number", "class": "pci" }
+
+200 OK
+{ "allowed": true, "grant": "chargebacks-2026q4", "principal": "payments/chargeback-recon",
+  "purpose": "chargeback", "column": "raw.card_txn.card_number", "class": "pci",
+  "not_after": "2027-01-01T00:00:00Z", "max_rows": 500000, "max_rows_per_request": 10000,
+  "remaining": 487500, "approvers": 2 }
+```
+
+The check matches exactly as a reveal does (the token's purpose binding, the
+principal, purpose, column, class and the grant's lifetime) and charges
+nothing: it does not count against the volume, the rate or the run's
+`bulk_above`, and does not consult the per-request ceiling. `remaining` is
+`max_rows` less what the grant's current window has used; `approvers` is the
+number of distinct approvers on the grant other than its principal. A refusal
+is the same as a reveal's: 401 `identity`, 403 with `reason` and the closest
+`grant` (empty when the principal holds none), 400 `malformed` for a body with
+other fields. Each check is one audit line with `op` `check`.
+
+#### Sealed export under a grant
+
+Card numbers in bulk leave as an artifact sealed to the recipient's public
+key, not as JSON:
+
+```
+POST /v1/reveal/export
+Authorization: Bearer <workload identity token>
+{ "purpose": "chargeback", "column": "raw.card_txn.card_number", "class": "pci",
+  "query_id": "settle-20261219", "tokens": ["a12586cc4fb05d9f", "..."],
+  "recipient_key": "<hex MLKEM768-X25519 public key>", "recipient_name": "acquirer-settlement",
+  "ttl_seconds": 86400 }
+
+200 OK
+Content-Type: application/octet-stream
+Trailer: X-Rows, X-Missing-Count
+<sealed artifact>
+```
+
+- **Grant.** The grant must cover the purpose, column and class and be within
+  its lifetime, and its volume window is charged with every token in the
+  export. The per-request ceiling, the rate and the run's `bulk_above` do not
+  apply: an export is one request, bounded by the grant's volume and by
+  approvals.
+- **Approvals.** Above `bulk_above` tokens the grant must name two approvers
+  other than its principal, or the gateway refuses **403** `approval` before
+  anything is charged. The gateway sends vaultsvc the grant's `approved_by`
+  (distinct, the principal left out) as the export's approvals; the request
+  cannot carry approvals of its own, and a body that tries is 400. vaultsvc
+  applies its own rule as well (two approvers above 10,000 rows); its refusal
+  is **403** `approval`, "export requires two approvers on the grant above
+  10000 rows".
+- **Upstream.** The gateway calls vaultsvc's `POST /v1/export` with its own
+  vault credential and the request id, and streams the sealed body back as it
+  arrives, without holding it. `X-Rows` and `X-Missing-Count` follow as HTTP
+  trailers. A vaultsvc 400 is **400** `malformed`; unreachable or anything
+  else is **502** `upstream`. Tokens, `recipient_name` (required) and
+  `recipient_key` (hex MLKEM768-X25519; a classical X25519 key is refused)
+  are checked before the grant is charged.
+- **Audit.** One line with `op` `export`, the `recipient`, `requested`,
+  `distinct`, `returned` (from `X-Rows`), `grant` and `request_id`. An export
+  with missing tokens is still a well-formed artifact; its line has outcome
+  `failed`, reason `missing`.
+
+The gateway's vault principal needs `vault:fetch:bulk` and a `MaxRowsBulk` in
+vaultsvc for this call (the test environment gives it 1,000,000), while its
+`MaxRows` stays the ceiling for the fetches behind `/v1/reveal/detokenize`.
+
+The recipient opens the artifact with `envtool` (`core/cmd/envtool`):
+
+```sh
+envtool -keygen -pub recipient.pub -priv recipient.key
+# prints {"recipient_key": "<hex>"}: send that as recipient_key; keep recipient.key
+envtool -open export.sealed -priv recipient.key > rows.ndjson 2> manifest.json
+```
+
+`-open` writes one `{"token": "...", "pan": "..."}` object per line on stdout,
+and the manifest on stderr as one JSON object: `recipient`, `requester`,
+`request_id` (the audit join), `created_at`, `expires_at`, `expired`, `rows`
+(the count asked for) and `opened`. It exits non-zero if the artifact does not
+open or is truncated.
 
 The policy is a JSON file the gateway loads with `-reveal-policy`:
 
@@ -163,7 +260,8 @@ The policy is a JSON file the gateway loads with `-reveal-policy`:
     "max_rows_per_request": 10000, "max_rows": 500000, "window": "24h",
     "rate_per_second": 20000, "not_after": "2027-01-01T00:00:00Z",
     "approved_by": ["risk-officer", "ciso"], "cde_attested": true
-  }]
+  }],
+  "bulk_above": 10000
 }
 ```
 
@@ -172,13 +270,17 @@ needs: `cde_attested` and a `rate_per_second`. It also needs a purpose, a
 per-request ceiling, a volume ceiling per window and a `not_after`; a grant
 whose `max_rows` exceeds `dual_approval_above` must name two approvers, neither
 of them the principal. A policy that breaks any of these stops the gateway at
-startup. The volume window is counted per gateway process. The design, and how
+startup. `bulk_above` (optional, default 10,000) is the per-run limit on
+`/v1/reveal/detokenize` and the export size above which a grant needs two
+approvers; Artio Keyring reads the same file and does not apply it. The volume
+window and the per-run counts are kept per gateway process. The design, and how
 the same grants serve Artio Keyring, is
 [artio-ingest ADR 0004](https://github.com/xogtatech/artio-ingest/blob/main/docs/adr/0004-the-reverse-path.md).
 
 In the test environment, `deploy/testenv/up.sh` starts the gateway with a
-policy holding two grants (`etl/reveal-demo`, and `etl/reveal-capped` with a
-ceiling of ten values) and a test issuer whose key stays in `.testenv/`:
+policy holding two grants (`etl/reveal-demo`, which names two approvers so it
+can export above 10,000 rows, and `etl/reveal-capped` with a ceiling of ten
+values) and a test issuer whose key stays in `.testenv/`:
 
 ```sh
 go run ./core/cmd/revealtoken -key .testenv/reveal-issuer.pem \
@@ -237,7 +339,7 @@ so a downstream job never sees a half-written file.
 Bulk detokenize does **not** produce a plaintext file. It produces an artifact
 **sealed to your public key** — only you can open it.
 
-1. Generate an MLKEM768-X25519 keypair (`envtool -keygen`, or any HPKE library with
+1. Generate an MLKEM768-X25519 keypair (`envtool -keygen -pub recipient.pub -priv recipient.key`, or any HPKE library with
    the X-Wing KEM); give the platform your **public** key. A classical X25519 key is
    refused: an export has to stay closed against an attacker who keeps a copy until
    quantum computers can break X25519.
@@ -251,7 +353,12 @@ fileexport -in tokens.parquet -out pans.sealed \
   -credential-file ~/.config/artio/export-credential
 ```
 
-3. Open `pans.sealed` with your private key.
+3. Open `pans.sealed` with your private key:
+   `envtool -open pans.sealed -priv recipient.key` (rows as JSON lines on
+   stdout, the manifest on stderr).
+
+An engine with a workload identity and a grant takes the same export through
+the gateway, `POST /v1/reveal/export` (see Reveal above).
 
 The output file is HPKE-encrypted before it is written, so even a misdelivered or
 leaked artifact is ciphertext, not card numbers. Large exports require **dual

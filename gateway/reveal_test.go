@@ -39,10 +39,15 @@ func b64u(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
 func identityToken(t *testing.T, sub string) string {
 	t.Helper()
+	return identityTokenForRun(t, sub, "run-42")
+}
+
+func identityTokenForRun(t *testing.T, sub, run string) string {
+	t.Helper()
 	h, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": "k1"})
 	c, _ := json.Marshal(map[string]any{
 		"iss": revealIssuer, "aud": "artio-custody", "sub": sub,
-		"exp": time.Now().Add(5 * time.Minute).Unix(), "run_id": "run-42",
+		"exp": time.Now().Add(5 * time.Minute).Unix(), "run_id": run,
 	})
 	in := b64u(h) + "." + b64u(c)
 	d := sha256.Sum256([]byte(in))
@@ -53,7 +58,24 @@ func identityToken(t *testing.T, sub string) string {
 	return in + "." + b64u(sig)
 }
 
+func revealGrant(maxPerRequest int) map[string]any {
+	return map[string]any{
+		"id": "chargebacks", "principal": "payments/recon",
+		"purposes": []string{"chargeback"}, "columns": []string{"raw.card_txn.card_number"},
+		"classes": []string{"pci"}, "max_rows_per_request": maxPerRequest, "max_rows": 10000,
+		"rate_per_second": 100000, "cde_attested": true,
+		"not_after": time.Now().Add(time.Hour).Format(time.RFC3339),
+	}
+}
+
 func revealPolicy(t *testing.T, maxPerRequest int) *reveal.Policy {
+	t.Helper()
+	return revealPolicyWith(t, nil, revealGrant(maxPerRequest))
+}
+
+// revealPolicyWith writes a policy with extra top-level fields (bulk_above)
+// and the given grants.
+func revealPolicyWith(t *testing.T, extra map[string]any, grants ...map[string]any) *reveal.Policy {
 	t.Helper()
 	dir := t.TempDir()
 	jwks, _ := json.Marshal(map[string]any{"keys": []map[string]string{{
@@ -61,16 +83,14 @@ func revealPolicy(t *testing.T, maxPerRequest int) *reveal.Policy {
 		"e": b64u(big.NewInt(int64(issuerKey.E)).Bytes()),
 	}}})
 	os.WriteFile(filepath.Join(dir, "jwks.json"), jwks, 0o644)
-	pol, _ := json.Marshal(map[string]any{
+	doc := map[string]any{
 		"issuers": []map[string]string{{"issuer": revealIssuer, "jwks_file": "jwks.json"}},
-		"grants": []map[string]any{{
-			"id": "chargebacks", "principal": "payments/recon",
-			"purposes": []string{"chargeback"}, "columns": []string{"raw.card_txn.card_number"},
-			"classes": []string{"pci"}, "max_rows_per_request": maxPerRequest, "max_rows": 10000,
-			"rate_per_second": 100000, "cde_attested": true,
-			"not_after": time.Now().Add(time.Hour).Format(time.RFC3339),
-		}},
-	})
+		"grants":  grants,
+	}
+	for k, v := range extra {
+		doc[k] = v
+	}
+	pol, _ := json.Marshal(doc)
 	path := filepath.Join(dir, "policy.json")
 	os.WriteFile(path, pol, 0o600)
 	p, err := reveal.Load(path, reveal.Options{Audience: "artio-custody", RequireCDE: true, RequireRate: true})
@@ -88,12 +108,19 @@ type fakeVault struct {
 	srv     *httptest.Server
 }
 
-func newFakeVault(t *testing.T) *fakeVault {
+func newFakeVault(t *testing.T) *fakeVault { return newFakeVaultWith(t, nil) }
+
+// newFakeVaultWith also serves /v1/export with the given handler.
+func newFakeVaultWith(t *testing.T, export http.HandlerFunc) *fakeVault {
 	f := &fakeVault{cards: map[string]string{}}
 	for i := 1; i <= 50; i++ {
 		f.cards[fmt.Sprintf("%016x", i)] = fmt.Sprintf("41111111111%05d", i)
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if export != nil && r.URL.Path == "/v1/export" {
+			export(w, r)
+			return
+		}
 		if r.URL.Path != "/v1/fetch" || r.Header.Get("Authorization") != "Bearer "+vaultCred {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -139,8 +166,15 @@ type revealSetup struct {
 
 func newRevealGateway(t *testing.T, perRequest, upstreamBatch int) revealSetup {
 	t.Helper()
+	return newRevealGatewayWith(t, revealPolicy(t, perRequest), upstreamBatch, nil)
+}
+
+// newRevealGatewayWith serves the policy; a non-nil export handler stands in
+// for vaultsvc's /v1/export, everything else is the fake fetch.
+func newRevealGatewayWith(t *testing.T, pol *reveal.Policy, upstreamBatch int, export http.HandlerFunc) revealSetup {
+	t.Helper()
 	u := newUpstreams(t)
-	v := newFakeVault(t)
+	v := newFakeVaultWith(t, export)
 	auth, err := gateway.NewStaticAuthenticator(fullPrincipals())
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +185,7 @@ func newRevealGateway(t *testing.T, perRequest, upstreamBatch int) revealSetup {
 	gw, err := gateway.New(gateway.Config{
 		TokenizeUpstream: u.tokenizeSrv.URL, VaultUpstream: v.srv.URL,
 		VaultCredential: vaultCred, Logger: log,
-		Reveal: revealPolicy(t, perRequest), RevealUpstreamBatch: upstreamBatch,
+		Reveal: pol, RevealUpstreamBatch: upstreamBatch,
 	}, auth, gateway.NewSlogAuditor(slog.New(slog.NewTextHandler(io.Discard, nil))))
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +262,7 @@ func TestRevealAnswersPositionallyAndAudits(t *testing.T) {
 	}
 	l := lines[0]
 	for k, v := range map[string]any{
-		"outcome": "allowed", "principal": "payments/recon", "purpose": "chargeback",
+		"op": "detokenize", "outcome": "allowed", "principal": "payments/recon", "purpose": "chargeback",
 		"column": "raw.card_txn.card_number", "class": "pci", "grant": "chargebacks",
 		"run_id": "run-42", "query_id": "q-1", "requested": 7.0, "distinct": 6.0, "returned": 7.0,
 	} {
