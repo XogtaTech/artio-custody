@@ -322,6 +322,19 @@ go run ./gateway/cmd/gateway -addr 127.0.0.1:8080 \
   stops matching.
 - Parallelism is configuration, never a constant.
 
+## Platform releases
+
+This repository keeps its own semver releases. Artio is also released as one
+platform, tagged on [artio](https://github.com/xogtatech/artio): `v1.0.0`
+for GA, `v1.0.0.100` for its first service pack, `v1.0.0.101` for that
+service pack's first cumulative hotfix. Every artifact of one platform drop
+carries `<this repository's version>.<platform>.<service pack>-<build>`, the
+way Cloudera Runtime's hadoop-common `3.1.1.7.3.1.700-158` does: v1.3.0 in Artio 1.0.0 GA, build 1, is `1.3.0.1.0.0.0-1`.
+Each service and tool prints it with `-version` (`tok-rotate -version`
+too), stamped at link time into `main.version` by the estate release.
+The build number and every part's release are in the umbrella's
+`platform.json`; `scripts/platform.py` there prints each full version.
+
 ## Licence
 
 **Business Source License 1.1**, converting to Apache-2.0 four years after

@@ -31,6 +31,14 @@ import (
 	"github.com/xogtatech/artio-keyring/core/hygiene"
 )
 
+// version is set at link time, as the estate release does:
+//
+//	-ldflags "-X main.version=1.3.0.1.0.0.0-1"
+//
+// In a platform release it is this repository's full version,
+// <semver>.<platform>.<service pack>-<build>; a build any other way says dev.
+var version = "dev"
+
 func main() {
 	if err := run(); err != nil {
 		slog.Error("hmacsvc failed", "error", err)
@@ -84,7 +92,12 @@ func run() error {
 			"skip Vault TLS verification — development only")
 		logLevel = flag.String("log-level", "info", "debug, info, warn or error")
 	)
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("tok-hmacsvc", version)
+		return nil
+	}
 
 	log := newLogger(*logLevel)
 	slog.SetDefault(log)

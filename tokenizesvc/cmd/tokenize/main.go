@@ -49,6 +49,14 @@ import (
 	"github.com/xogtatech/artio-ingest/artio-obs"
 )
 
+// version is set at link time, as the estate release does:
+//
+//	-ldflags "-X main.version=1.3.0.1.0.0.0-1"
+//
+// In a platform release it is this repository's full version,
+// <semver>.<platform>.<service pack>-<build>; a build any other way says dev.
+var version = "dev"
+
 func main() {
 	if err := run(); err != nil {
 		slog.Error("tokenize service failed", "error", err)
@@ -122,7 +130,12 @@ func run() error {
 		adminAddr      = flag.String("admin-addr", "",
 			"listener for /metrics, /live and /ready; empty disables it (or ADMIN_ADDR)")
 	)
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("tok-tokenize", version)
+		return nil
+	}
 
 	rt := obs.NewRuntime(obs.RuntimeConfig{
 		Service: "tokenize", LogLevel: *logLevel, LogFormat: *logFormat, AdminAddr: *adminAddr,

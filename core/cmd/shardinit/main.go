@@ -23,6 +23,14 @@ import (
 	"github.com/xogtatech/artio-custody/core/shard"
 )
 
+// version is set at link time, as the estate release does:
+//
+//	-ldflags "-X main.version=1.3.0.1.0.0.0-1"
+//
+// In a platform release it is this repository's full version,
+// <semver>.<platform>.<service pack>-<build>; a build any other way says dev.
+var version = "dev"
+
 func main() {
 	var (
 		dir        = flag.String("dir", "", "directory to create shards in")
@@ -31,7 +39,12 @@ func main() {
 		watermark = flag.Int64("watermark", 0,
 			"token_id boundary these shards contain up to; 0 for a fresh install")
 	)
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("tok-shardinit", version)
+		return
+	}
 
 	if err := run(*dir, *partitions, *watermark); err != nil {
 		fmt.Fprintln(os.Stderr, "shardinit:", err)
