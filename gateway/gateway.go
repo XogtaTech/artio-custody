@@ -93,7 +93,8 @@ type Config struct {
 	Tracer *trace.Provider
 
 	// Reveal is the reveal policy: trusted identity issuers and grants. Nil
-	// leaves /v1/reveal/detokenize unrouted.
+	// leaves /v1/reveal/detokenize, /v1/reveal/check and /v1/reveal/export
+	// unrouted.
 	Reveal *reveal.Policy
 
 	// RevealUpstreamBatch is how many tokens one vaultsvc fetch carries on the
@@ -145,13 +146,17 @@ func upstreamTransport(cfg *tls.Config) http.RoundTripper {
 
 // Gateway routes authenticated requests to the two backends.
 type Gateway struct {
-	cfg   Config
-	auth  Authenticator
-	rate  *rateLimiter
-	http  *http.Client
-	log   *slog.Logger
-	audit Auditor
-	m     *gatewayMetrics
+	cfg  Config
+	auth Authenticator
+	rate *rateLimiter
+	http *http.Client
+	// stream is http without the overall timeout, for the sealed export: a
+	// bulk artifact takes as long as it takes, and the caller's context
+	// bounds it.
+	stream *http.Client
+	log    *slog.Logger
+	audit  Auditor
+	m      *gatewayMetrics
 }
 
 // AuditEvent is one request. It never carries a PAN.
@@ -215,25 +220,28 @@ func New(cfg Config, auth Authenticator, audit Auditor) (*Gateway, error) {
 	if audit == nil {
 		audit = NewSlogAuditor(cfg.Logger)
 	}
+	// Upstream redirects must not replay PANs or credentials outside the
+	// configured backend, even to another port on the same host.
+	noRedirect := func(*http.Request, []*http.Request) error {
+		return errors.New("gateway: upstream redirects are not permitted")
+	}
+	// Every upstream call is a client span in the caller's trace and carries
+	// traceparent, so one trace spans gateway and backend the way the request
+	// id already joins their audits.
+	transport := trace.Transport(cfg.Tracer, upstreamTransport(cfg.UpstreamTLS))
 	return &Gateway{
 		cfg:  cfg,
 		auth: auth,
 		rate: newRateLimiter(),
 		http: &http.Client{
-			Timeout: cfg.UpstreamTimeout,
-			// Upstream redirects must not replay PANs or credentials outside
-			// the configured backend, even to another port on the same host.
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return errors.New("gateway: upstream redirects are not permitted")
-			},
-			// Every upstream call is a client span in the caller's trace
-			// and carries traceparent, so one trace spans gateway and
-			// backend the way the request id already joins their audits.
-			Transport: trace.Transport(cfg.Tracer, upstreamTransport(cfg.UpstreamTLS)),
+			Timeout:       cfg.UpstreamTimeout,
+			CheckRedirect: noRedirect,
+			Transport:     transport,
 		},
-		log:   cfg.Logger,
-		audit: audit,
-		m:     newGatewayMetrics(cfg.Metrics),
+		stream: &http.Client{CheckRedirect: noRedirect, Transport: transport},
+		log:    cfg.Logger,
+		audit:  audit,
+		m:      newGatewayMetrics(cfg.Metrics),
 	}, nil
 }
 
@@ -264,6 +272,8 @@ func (g *Gateway) Routes() *http.ServeMux {
 	// static credential. Routed only when a reveal policy is loaded.
 	if g.cfg.Reveal != nil {
 		mux.Handle("POST /v1/reveal/detokenize", http.HandlerFunc(g.handleReveal))
+		mux.Handle("POST /v1/reveal/check", http.HandlerFunc(g.handleRevealCheck))
+		mux.Handle("POST /v1/reveal/export", http.HandlerFunc(g.handleRevealExport))
 	}
 	mux.HandleFunc("GET /health", g.handleHealth)
 

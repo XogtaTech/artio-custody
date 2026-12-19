@@ -73,7 +73,9 @@ type Principal struct {
 	// rows into a file are treated as the different problems they are.
 	MaxRows int
 
-	// MaxRowsBulk applies when the caller also holds CapFetchBulk.
+	// MaxRowsBulk applies when the caller also holds CapFetchBulk: to a fetch,
+	// when it is the larger ceiling, and to a sealed export whenever it is
+	// set.
 	MaxRowsBulk int
 
 	// CDEAttested records that the caller has attested to being in the
@@ -106,6 +108,13 @@ func (p Principal) Authorize(c Capability, rows int) error {
 
 	limit := p.MaxRows
 	if c == CapFetch && p.Has(CapFetchBulk) && p.MaxRowsBulk > limit {
+		limit = p.MaxRowsBulk
+	}
+	// The export is the bulk path itself: its ceiling is MaxRowsBulk when the
+	// principal has one, so a principal can hold a small ceiling for point
+	// fetches and a large one for sealed exports (Custody's gateway does,
+	// for /v1/reveal/export). Without MaxRowsBulk, MaxRows applies as before.
+	if c == CapFetchBulk && p.MaxRowsBulk > 0 {
 		limit = p.MaxRowsBulk
 	}
 	if limit > 0 && rows > limit {

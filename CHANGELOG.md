@@ -28,6 +28,38 @@ Earlier releases are described on the GitHub releases page.
 - `deploy/testenv/up.sh` starts the gateway with a reveal policy (grants
   `etl/reveal-demo` and `etl/reveal-capped`) and a test issuer, and adds a
   `source-loader` principal holding `api:batch-tokenize`.
+- `POST /v1/reveal/check` on the gateway: under a workload identity token,
+  `{"purpose","column","class"}` is answered with the matching grant's id,
+  principal, `not_after`, `max_rows`, `max_rows_per_request`, `remaining`
+  (volume left in the current window) and `approvers` (distinct, not the
+  principal). It matches as a reveal does and charges nothing; a refusal is
+  the same 401/403/400 with `reason` and the closest `grant`.
+- `bulk_above` in the reveal policy (default 10,000): the most card numbers
+  one run may reveal through `/v1/reveal/detokenize`, counted per identity
+  token `run_id` (else `jti`, else `sub`) until the token expires. Above it
+  the request is refused 403 `bulk` and nothing is fetched.
+- `POST /v1/reveal/export` on the gateway: vaultsvc's sealed bulk export
+  under a workload identity and a grant. The grant's volume is charged with
+  the whole export (not its per-request ceiling, rate or `bulk_above`); above
+  `bulk_above` the grant must name two approvers, and the gateway sends its
+  `approved_by` to vaultsvc as the approvals, which the caller cannot supply.
+  The HPKE-sealed artifact streams through unbuffered with `X-Rows` and
+  `X-Missing-Count` trailers; vaultsvc's approval refusal is 403 `approval`,
+  its 400 is 400 `malformed`, anything else 502 `upstream`.
+- Reveal audit lines carry `op` (`detokenize`, `check`, `export`) and, for an
+  export, `recipient`; refusal bodies carry the closest `grant`.
+
+### Changed
+- vaultsvc: a principal's `MaxRowsBulk`, when set, is its ceiling on
+  `POST /v1/export` (`vault:fetch:bulk`); without it `MaxRows` applies as
+  before. The test environment's gateway principal now holds
+  `vault:fetch:bulk` with `MaxRowsBulk` 1,000,000 and keeps `MaxRows` 1,000,
+  and the `etl/reveal-demo` grant names two approvers.
+- `envtool` is the documented recipient tool for sealed exports: `-keygen`
+  also prints `{"recipient_key": "<hex>"}`, and `-open` prints the manifest
+  (`recipient`, `requester`, `request_id`, `created_at`, `expires_at`,
+  `expired`, `rows`, `opened`) as one JSON object on stderr after the rows on
+  stdout.
 
 ## v1.3.0
 

@@ -1389,3 +1389,34 @@ func TestLiveIsUnauthenticatedAndSaysNothingElse(t *testing.T) {
 		t.Fatal("no request id on the response; the middleware is not applied to the wrapped mux")
 	}
 }
+
+// A principal can hold a small ceiling for point fetches and a large one for
+// the sealed export: Custody's gateway does, for /v1/reveal/export.
+func TestBulkExportCeilingIsMaxRowsBulk(t *testing.T) {
+	gw := vaultsvc.Principal{
+		Name:         "gateway",
+		Capabilities: []vaultsvc.Capability{vaultsvc.CapFetch, vaultsvc.CapFetchBulk},
+		MaxRows:      1000, MaxRowsBulk: 1_000_000, CDEAttested: true,
+	}
+	if err := gw.Authorize(vaultsvc.CapFetchBulk, 500_000); err != nil {
+		t.Errorf("export within MaxRowsBulk: %v", err)
+	}
+	if err := gw.Authorize(vaultsvc.CapFetchBulk, 1_000_001); !errors.Is(err, vaultsvc.ErrRowLimit) {
+		t.Errorf("export above MaxRowsBulk: %v", err)
+	}
+	// An exporter without MaxRowsBulk keeps MaxRows as its ceiling.
+	exp := vaultsvc.Principal{
+		Name: "batch-exporter", Capabilities: []vaultsvc.Capability{vaultsvc.CapFetchBulk},
+		MaxRows: 1_000_000, CDEAttested: true,
+	}
+	if err := exp.Authorize(vaultsvc.CapFetchBulk, 1_000_000); err != nil {
+		t.Errorf("exporter at MaxRows: %v", err)
+	}
+	if err := exp.Authorize(vaultsvc.CapFetchBulk, 1_000_001); !errors.Is(err, vaultsvc.ErrRowLimit) {
+		t.Errorf("exporter above MaxRows: %v", err)
+	}
+	// A principal without the capability is refused whatever the count.
+	if err := (vaultsvc.Principal{Name: "x", MaxRowsBulk: 10}).Authorize(vaultsvc.CapFetchBulk, 1); !errors.Is(err, vaultsvc.ErrForbidden) {
+		t.Errorf("no capability: %v", err)
+	}
+}

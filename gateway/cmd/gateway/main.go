@@ -86,8 +86,8 @@ func run() error {
 			"listener for /metrics, /live and /ready; empty disables it (or ADMIN_ADDR). "+
 				"Bind it to the pod network, never to the interface callers use")
 		revealPolicy = flag.String("reveal-policy", "",
-			"reveal policy (trusted identity issuers and grants, JSON); routes POST /v1/reveal/detokenize. "+
-				"Empty leaves the route off")
+			"reveal policy (trusted identity issuers and grants, JSON); routes POST /v1/reveal/detokenize, "+
+				"/v1/reveal/check and /v1/reveal/export. Empty leaves them off")
 		revealAudience = flag.String("reveal-audience", "artio-custody",
 			"the audience identity tokens must name for this gateway")
 		revealBatch = flag.Int("reveal-upstream-batch", gateway.DefaultRevealUpstreamBatch,
@@ -144,7 +144,8 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		log.Info("reveal policy loaded", "grants", policy.Grants(), "audience", *revealAudience)
+		log.Info("reveal policy loaded", "grants", policy.Grants(), "audience", *revealAudience,
+			"bulk_above", policy.BulkAbove())
 	}
 
 	gw, err := gateway.New(gateway.Config{

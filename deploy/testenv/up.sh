@@ -206,8 +206,8 @@ cat > "$STATE/vault-principals.json" <<'EOF'
   },
   "gateway-to-vault-credential-000001": {
     "Name": "gateway",
-    "Capabilities": ["vault:fetch", "vault:attributes", "vault:attributes:bin"],
-    "MaxRows": 1000, "CDEAttested": true
+    "Capabilities": ["vault:fetch", "vault:fetch:bulk", "vault:attributes", "vault:attributes:bin"],
+    "MaxRows": 1000, "MaxRowsBulk": 1000000, "CDEAttested": true
   },
   "vault-export-credential-00000001": {
     "Name": "batch-exporter",
@@ -242,6 +242,10 @@ EOF
 #   go run ./core/cmd/revealtoken -key .testenv/reveal-issuer.pem \
 #     -iss https://testenv.artio.local/identity -aud artio-custody -sub etl/reveal-demo
 # Two grants: a working one, and a capped one whose ceiling a test can spend.
+# The working one names two approvers, so it can also export above 10,000 rows
+# through POST /v1/reveal/export; the gateway's vault principal holds
+# vault:fetch:bulk with MaxRowsBulk for that call, and keeps MaxRows 1000 for
+# the fetches behind /v1/reveal/detokenize.
 gorun golang:1.26-alpine go run ./core/cmd/revealtoken -keygen \
   -key "$STATE/reveal-issuer.pem" -jwks "$STATE/reveal-jwks.json"
 REVEAL_NOT_AFTER=$(date -u -v+7d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+7 days' +%Y-%m-%dT%H:%M:%SZ)
@@ -251,7 +255,8 @@ cat > "$STATE/reveal-policy.json" <<EOF
   "grants": [
     {"id": "reveal-demo", "principal": "etl/reveal-demo", "purposes": ["chargeback"],
      "columns": ["*"], "classes": ["pci"], "max_rows_per_request": 10000, "max_rows": 100000,
-     "window": "24h", "rate_per_second": 100000, "not_after": "$REVEAL_NOT_AFTER", "cde_attested": true},
+     "window": "24h", "rate_per_second": 100000, "not_after": "$REVEAL_NOT_AFTER", "cde_attested": true,
+     "approved_by": ["testenv-approver-a", "testenv-approver-b"]},
     {"id": "reveal-capped", "principal": "etl/reveal-capped", "purposes": ["chargeback"],
      "columns": ["*"], "classes": ["pci"], "max_rows_per_request": 10, "max_rows": 10,
      "window": "24h", "rate_per_second": 1000, "not_after": "$REVEAL_NOT_AFTER", "cde_attested": true}

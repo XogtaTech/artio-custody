@@ -59,29 +59,78 @@ type vaultFetchResponse struct {
 	Missing []string `json:"missing"`
 }
 
-func (g *Gateway) handleReveal(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
-	ev := reveal.Event{
-		Time: start, Remote: r.RemoteAddr,
-		RequestID: reqid.FromContext(r.Context()),
-	}
-	done := func(status int, outcome, reason string) {
-		ev.Status, ev.Outcome, ev.Reason = status, outcome, reason
-		ev.Duration = time.Since(start)
-		reveal.Record(r.Context(), g.log, ev)
-		g.m.record(AuditEvent{Principal: ev.Principal, Capability: CapReveal,
-			Path: r.URL.Path, Rows: ev.Requested, Status: status})
-	}
+// revealAudit is one reveal request's audit line, written once by done.
+type revealAudit struct {
+	g     *Gateway
+	r     *http.Request
+	start time.Time
+	ev    reveal.Event
+}
 
-	bearer, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	id, err := g.cfg.Reveal.Verifier.Verify(strings.TrimSpace(bearer))
+func (g *Gateway) newRevealAudit(r *http.Request, op string) *revealAudit {
+	start := time.Now()
+	return &revealAudit{g: g, r: r, start: start, ev: reveal.Event{
+		Time: start, Op: op, Remote: r.RemoteAddr,
+		RequestID: reqid.FromContext(r.Context()),
+	}}
+}
+
+func (a *revealAudit) done(status int, outcome, reason string) {
+	a.ev.Status, a.ev.Outcome, a.ev.Reason = status, outcome, reason
+	a.ev.Duration = time.Since(a.start)
+	reveal.Record(a.r.Context(), a.g.log, a.ev)
+	a.g.m.record(AuditEvent{Principal: a.ev.Principal, Capability: CapReveal,
+		Path: a.r.URL.Path, Rows: a.ev.Requested, Status: status})
+}
+
+// identify verifies the workload identity token, or refuses and audits.
+func (a *revealAudit) identify(w http.ResponseWriter) (reveal.Identity, bool) {
+	bearer, _ := strings.CutPrefix(a.r.Header.Get("Authorization"), "Bearer ")
+	id, err := a.g.cfg.Reveal.Verifier.Verify(strings.TrimSpace(bearer))
 	if err != nil {
-		g.log.Warn("reveal identity refused", "error", err, "remote", r.RemoteAddr)
-		done(http.StatusUnauthorized, reveal.OutcomeRefused, reveal.ReasonIdentity)
-		g.revealFail(w, http.StatusUnauthorized, "unauthenticated", reveal.ReasonIdentity)
+		a.g.log.Warn("reveal identity refused", "error", err, "remote", a.r.RemoteAddr)
+		a.done(http.StatusUnauthorized, reveal.OutcomeRefused, reveal.ReasonIdentity)
+		a.g.revealFail(w, http.StatusUnauthorized, "unauthenticated", reveal.ReasonIdentity)
+		return id, false
+	}
+	a.ev.Principal, a.ev.Issuer, a.ev.Job, a.ev.RunID = id.Subject, id.Issuer, id.Job, id.RunID
+	return id, true
+}
+
+// refused answers and audits a policy refusal. The body names the closest
+// grant, which is the caller's own: it discloses nothing the grant file
+// does not.
+func (a *revealAudit) refused(w http.ResponseWriter, err error) {
+	var ref *reveal.Refusal
+	if !errors.As(err, &ref) {
+		ref = &reveal.Refusal{Reason: reveal.ReasonNoGrant}
+	}
+	a.ev.Grant = ref.Grant
+	status := http.StatusForbidden
+	switch ref.Reason {
+	case reveal.ReasonRate:
+		status = http.StatusTooManyRequests
+		if ref.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(ref.RetryAfter/time.Second)+1))
+		}
+	case reveal.ReasonMalformed:
+		status = http.StatusBadRequest
+	}
+	a.done(status, reveal.OutcomeRefused, ref.Reason)
+	msg := "reveal refused"
+	if ref.Detail != "" {
+		msg += ": " + ref.Detail
+	}
+	a.g.respond(w, status, map[string]any{"error": msg, "reason": ref.Reason, "grant": ref.Grant})
+}
+
+func (g *Gateway) handleReveal(w http.ResponseWriter, r *http.Request) {
+	a := g.newRevealAudit(r, reveal.OpDetokenize)
+	done, ev := a.done, &a.ev
+	id, ok := a.identify(w)
+	if !ok {
 		return
 	}
-	ev.Principal, ev.Issuer, ev.Job, ev.RunID = id.Subject, id.Issuer, id.Job, id.RunID
 
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxRequestBytes))
 	var req revealRequest
@@ -120,31 +169,14 @@ func (g *Gateway) handleReveal(w http.ResponseWriter, r *http.Request) {
 	}
 	ev.Distinct = len(distinct)
 
+	// CountRun holds the run to the policy's bulk_above: beyond it, card
+	// numbers leave only through the sealed export.
 	grant, err := g.cfg.Reveal.Authorize(id, reveal.Request{
 		Purpose: req.Purpose, Column: req.Column, Class: req.Class, Rows: len(req.Tokens),
+		CountRun: true,
 	})
 	if err != nil {
-		var ref *reveal.Refusal
-		if !errors.As(err, &ref) {
-			ref = &reveal.Refusal{Reason: reveal.ReasonNoGrant}
-		}
-		ev.Grant = ref.Grant
-		status := http.StatusForbidden
-		switch ref.Reason {
-		case reveal.ReasonRate:
-			status = http.StatusTooManyRequests
-			if ref.RetryAfter > 0 {
-				w.Header().Set("Retry-After", strconv.Itoa(int(ref.RetryAfter/time.Second)+1))
-			}
-		case reveal.ReasonMalformed:
-			status = http.StatusBadRequest
-		}
-		done(status, reveal.OutcomeRefused, ref.Reason)
-		msg := "reveal refused"
-		if ref.Detail != "" {
-			msg += ": " + ref.Detail
-		}
-		g.revealFail(w, status, msg, ref.Reason)
+		a.refused(w, err)
 		return
 	}
 	ev.Grant = grant
@@ -174,6 +206,40 @@ func (g *Gateway) handleReveal(w http.ResponseWriter, r *http.Request) {
 	ev.Returned = len(values)
 	done(http.StatusOK, reveal.OutcomeAllowed, "")
 	g.respond(w, http.StatusOK, map[string]any{"values": values})
+}
+
+type revealCheckRequest struct {
+	Purpose string `json:"purpose"`
+	Column  string `json:"column"`
+	Class   string `json:"class"`
+}
+
+// handleRevealCheck answers whether a grant covers the caller, a purpose, a
+// column and a class, without revealing or charging anything. An engine asks
+// before it schedules a run; the answer is the caller's own grant's terms.
+func (g *Gateway) handleRevealCheck(w http.ResponseWriter, r *http.Request) {
+	a := g.newRevealAudit(r, reveal.OpCheck)
+	id, ok := a.identify(w)
+	if !ok {
+		return
+	}
+	var req revealCheckRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		a.done(http.StatusBadRequest, reveal.OutcomeRefused, reveal.ReasonMalformed)
+		g.revealFail(w, http.StatusBadRequest, "malformed request body", reveal.ReasonMalformed)
+		return
+	}
+	a.ev.Purpose, a.ev.Column, a.ev.Class = req.Purpose, req.Column, req.Class
+	info, err := g.cfg.Reveal.Check(id, reveal.Request{Purpose: req.Purpose, Column: req.Column, Class: req.Class})
+	if err != nil {
+		a.refused(w, err)
+		return
+	}
+	a.ev.Grant = info.ID
+	a.done(http.StatusOK, reveal.OutcomeAllowed, "")
+	g.respond(w, http.StatusOK, reveal.CheckAnswer(info, req.Purpose, req.Column, req.Class))
 }
 
 // fetchForReveal resolves distinct tokens through vaultsvc's fetch, in
