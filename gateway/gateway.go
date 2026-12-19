@@ -45,6 +45,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/xogtatech/artio-custody/gateway/reveal"
 	"github.com/xogtatech/artio-ingest/artio-obs"
 	"github.com/xogtatech/artio-ingest/artio-obs/metrics"
 	"github.com/xogtatech/artio-ingest/artio-obs/reqid"
@@ -90,6 +91,19 @@ type Config struct {
 	// Tracer starts a span per request and carries the trace to each
 	// upstream. Nil is a no-op tracer that still propagates ids.
 	Tracer *trace.Provider
+
+	// Reveal is the reveal policy: trusted identity issuers and grants. Nil
+	// leaves /v1/reveal/detokenize unrouted.
+	Reveal *reveal.Policy
+
+	// RevealUpstreamBatch is how many tokens one vaultsvc fetch carries on the
+	// reveal route; it must not exceed the gateway principal's ceiling there.
+	// Zero is DefaultRevealUpstreamBatch.
+	RevealUpstreamBatch int
+
+	// RevealUpstreamConcurrency is how many of those fetches run at once for
+	// one request. Zero is DefaultRevealUpstreamConcurrency.
+	RevealUpstreamConcurrency int
 }
 
 func (c *Config) setDefaults() error {
@@ -245,6 +259,12 @@ func (g *Gateway) Routes() *http.ServeMux {
 
 	mux.Handle("POST /v1/detokenize", http.HandlerFunc(g.handleDetokenize))
 	mux.Handle("POST /v1/attributes", http.HandlerFunc(g.handleAttributes))
+
+	// Authorised reads for engines: a workload identity and a grant, not a
+	// static credential. Routed only when a reveal policy is loaded.
+	if g.cfg.Reveal != nil {
+		mux.Handle("POST /v1/reveal/detokenize", http.HandlerFunc(g.handleReveal))
+	}
 	mux.HandleFunc("GET /health", g.handleHealth)
 
 	// Every route gets a request id, attached to the context and echoed to the

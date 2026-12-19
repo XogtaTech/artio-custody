@@ -229,7 +229,33 @@ cat > "$STATE/gw-principals.json" <<'EOF'
   "display-app-credential-000000001": {
     "name": "display-app", "capabilities": ["api:attributes"],
     "max_rows": 100, "rate_per_second": 100, "burst": 100
+  },
+  "source-loader-credential-0000001": {
+    "name": "source-loader", "capabilities": ["api:batch-tokenize"],
+    "max_rows": 10000, "rate_per_second": 1000000, "burst": 1000000
   }
+}
+EOF
+# Authorised reads (POST /v1/reveal/detokenize). A test issuer stands in for
+# Artio Orchestra's: its key stays in the state directory, its public half is
+# the JWKS the gateway trusts. Mint a token for a principal with
+#   go run ./core/cmd/revealtoken -key .testenv/reveal-issuer.pem \
+#     -iss https://testenv.artio.local/identity -aud artio-custody -sub etl/reveal-demo
+# Two grants: a working one, and a capped one whose ceiling a test can spend.
+gorun golang:1.26-alpine go run ./core/cmd/revealtoken -keygen \
+  -key "$STATE/reveal-issuer.pem" -jwks "$STATE/reveal-jwks.json"
+REVEAL_NOT_AFTER=$(date -u -v+7d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+7 days' +%Y-%m-%dT%H:%M:%SZ)
+cat > "$STATE/reveal-policy.json" <<EOF
+{
+  "issuers": [{"issuer": "https://testenv.artio.local/identity", "jwks_file": "reveal-jwks.json"}],
+  "grants": [
+    {"id": "reveal-demo", "principal": "etl/reveal-demo", "purposes": ["chargeback"],
+     "columns": ["*"], "classes": ["pci"], "max_rows_per_request": 10000, "max_rows": 100000,
+     "window": "24h", "rate_per_second": 100000, "not_after": "$REVEAL_NOT_AFTER", "cde_attested": true},
+    {"id": "reveal-capped", "principal": "etl/reveal-capped", "purposes": ["chargeback"],
+     "columns": ["*"], "classes": ["pci"], "max_rows_per_request": 10, "max_rows": 10,
+     "window": "24h", "rate_per_second": 1000, "not_after": "$REVEAL_NOT_AFTER", "cde_attested": true}
+  ]
 }
 EOF
 cat > "$STATE/gw-upstream.json" <<'EOF'
@@ -323,6 +349,7 @@ docker create --name tok-gateway --network tok-edge \
   -vault-upstream http://tok-vaultsvc:8443 \
   -principals /etc/tok/gw-principals.json \
   -upstream-credentials /etc/tok/gw-upstream.json \
+  -reveal-policy /etc/tok/reveal-policy.json \
   -tokenize-floor 100ms -dev-allow-plaintext >/dev/null
 docker network connect tok-app tok-gateway
 docker start tok-gateway >/dev/null
