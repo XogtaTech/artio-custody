@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.4.0
 
 ### Added
 - `-version` on every service and tool (`tok-rotate -version` too), printing
