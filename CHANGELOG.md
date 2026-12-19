@@ -8,6 +8,26 @@ Earlier releases are described on the GitHub releases page.
 - `-version` on every service and tool (`tok-rotate -version` too), printing
   the version stamped into `main.version` at link time: in a platform drop,
   the full version such as `1.3.0.1.0.0.0-1`. An unstamped build says `dev`.
+- Authorised reads: `POST /v1/reveal/detokenize` on the gateway, routed when
+  `-reveal-policy` names a reveal policy. The caller presents a workload
+  identity token (RS256, verified against the issuer's JWKS; audience
+  `-reveal-audience`, default `artio-custody`) and a purpose, column and class;
+  the gateway answers positionally only when a grant covers all of them,
+  within its per-request ceiling, its volume per window, its rate and its
+  lifetime. Grants must be CDE-attested, rate-limited and time-boxed, and a
+  bulk grant needs two approvers other than its principal. Tokens are fetched
+  from vaultsvc once per distinct token, in batches of
+  `-reveal-upstream-batch` (default 1,000), `-reveal-upstream-concurrency` at
+  a time (default 4). A missing token is 422 and an unreachable vaultsvc 502,
+  with no values. Every request, allowed or refused, writes one
+  `"msg":"reveal"` audit line with principal, purpose, column, class, grant,
+  run and query ids and counts, never a token or a card number. The design is
+  artio-ingest ADR 0004.
+- `core/cmd/revealtoken`: a test issuer for reveal identity tokens (key,
+  JWKS and signed tokens), beside `envtool`.
+- `deploy/testenv/up.sh` starts the gateway with a reveal policy (grants
+  `etl/reveal-demo` and `etl/reveal-capped`) and a test issuer, and adds a
+  `source-loader` principal holding `api:batch-tokenize`.
 
 ## v1.3.0
 

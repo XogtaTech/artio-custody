@@ -29,6 +29,7 @@ import (
 
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/gateway"
+	"github.com/xogtatech/artio-custody/gateway/reveal"
 	"github.com/xogtatech/artio-ingest/artio-obs"
 )
 
@@ -84,6 +85,15 @@ func run() error {
 		adminAddr = flag.String("admin-addr", "",
 			"listener for /metrics, /live and /ready; empty disables it (or ADMIN_ADDR). "+
 				"Bind it to the pod network, never to the interface callers use")
+		revealPolicy = flag.String("reveal-policy", "",
+			"reveal policy (trusted identity issuers and grants, JSON); routes POST /v1/reveal/detokenize. "+
+				"Empty leaves the route off")
+		revealAudience = flag.String("reveal-audience", "artio-custody",
+			"the audience identity tokens must name for this gateway")
+		revealBatch = flag.Int("reveal-upstream-batch", gateway.DefaultRevealUpstreamBatch,
+			"tokens per vaultsvc fetch on the reveal route; at most the gateway principal's ceiling there")
+		revealConc = flag.Int("reveal-upstream-concurrency", gateway.DefaultRevealUpstreamConcurrency,
+			"vaultsvc fetches in flight for one reveal request")
 	)
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -124,17 +134,33 @@ func run() error {
 		return err
 	}
 
+	var policy *reveal.Policy
+	if *revealPolicy != "" {
+		// Every grant on this route is a detokenize grant, so it carries what
+		// api:detokenize requires: CDE attestation and a rate.
+		policy, err = reveal.Load(*revealPolicy, reveal.Options{
+			Audience: *revealAudience, RequireCDE: true, RequireRate: true,
+		})
+		if err != nil {
+			return err
+		}
+		log.Info("reveal policy loaded", "grants", policy.Grants(), "audience", *revealAudience)
+	}
+
 	gw, err := gateway.New(gateway.Config{
-		TokenizeUpstream:   *tokenizeUpstream,
-		VaultUpstream:      *vaultUpstream,
-		TokenizeCredential: tokenizeCred,
-		VaultCredential:    vaultCred,
-		TokenizeFloor:      *tokenizeFloor,
-		UpstreamTimeout:    *upstreamTimeout,
-		UpstreamTLS:        upstreamTLS,
-		Logger:             log,
-		Metrics:            rt.Metrics,
-		Tracer:             rt.Tracer,
+		Reveal:                    policy,
+		RevealUpstreamBatch:       *revealBatch,
+		RevealUpstreamConcurrency: *revealConc,
+		TokenizeUpstream:          *tokenizeUpstream,
+		VaultUpstream:             *vaultUpstream,
+		TokenizeCredential:        tokenizeCred,
+		VaultCredential:           vaultCred,
+		TokenizeFloor:             *tokenizeFloor,
+		UpstreamTimeout:           *upstreamTimeout,
+		UpstreamTLS:               upstreamTLS,
+		Logger:                    log,
+		Metrics:                   rt.Metrics,
+		Tracer:                    rt.Tracer,
 	}, auth, gateway.NewSlogAuditor(log))
 	if err != nil {
 		return err

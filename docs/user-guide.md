@@ -110,6 +110,81 @@ If some tokens are not found, you get **422** with the ones that resolved plus a
 Requires `api:detokenize`, CDE attestation, and is bounded by your row ceiling
 and rate limit.
 
+### Reveal — authorised reads for engines
+
+`/v1/detokenize` is for an application holding a static credential. An engine
+(artio-etl, a Spark job, a notebook) holds no vault credential at all: it
+presents a short-lived **workload identity token** and declares a **purpose**,
+a **column** and a **class**, and the gateway answers only when a grant in its
+reveal policy covers all of them.
+
+```
+POST /v1/reveal/detokenize
+Authorization: Bearer <workload identity token>
+{ "purpose": "chargeback", "column": "raw.card_txn.card_number", "class": "pci",
+  "query_id": "run-20261219-0001", "tokens": ["a12586cc4fb05d9f", "..."] }
+
+200 OK
+{ "values": ["4111111111111111", "..."] }
+```
+
+- **Positional.** `values[i]` is the card behind `tokens[i]`; repeat a token
+  and you get its card twice. The gateway asks vaultsvc once per distinct
+  token, in fetches no larger than its own principal's ceiling there
+  (`-reveal-upstream-batch`, default 1,000), a few at once
+  (`-reveal-upstream-concurrency`, default 4).
+- **Identity.** An RS256 JWT from an issuer the policy trusts (Artio
+  Orchestra's per-run issuer, a Kubernetes projected service-account token,
+  a platform's workload identity), addressed to `artio-custody`
+  (`-reveal-audience`). Its `sub` is the principal a grant names; `run_id` and
+  `job` go on the audit line. A token carrying `artio_purpose` may only be
+  used for that purpose. A static `/v1/detokenize` credential is not an
+  identity here.
+- **Refusals** name the term that failed, in `reason`: `identity` (401),
+  `no-grant`, `purpose`, `column`, `class`, `expired`, `request-limit`,
+  `volume` (403), `rate` (429 with `Retry-After`), `malformed` (400). A token
+  the vault does not hold is **422** with no values at all, and a vaultsvc
+  that cannot be reached is **502**: there is never a partial answer.
+- **Audit.** Every request, allowed or refused, is one `"msg":"reveal"` line on
+  the gateway's log with `outcome`, `reason`, `principal`, `issuer`,
+  `purpose`, `column`, `class`, `grant`, `job`, `run_id`, `query_id`,
+  `request_id`, `requested`, `distinct`, `returned`, `status`. No token and no
+  card number. vaultsvc's own fetch lines carry the same `request_id`.
+
+The policy is a JSON file the gateway loads with `-reveal-policy`:
+
+```json
+{
+  "issuers": [{"issuer": "https://orchestra.example/identity", "jwks_file": "jwks.json"}],
+  "dual_approval_above": 100000,
+  "grants": [{
+    "id": "chargebacks-2026q4", "principal": "payments/chargeback-recon",
+    "purposes": ["chargeback"], "columns": ["raw.card_txn.card_number"], "classes": ["pci"],
+    "max_rows_per_request": 10000, "max_rows": 500000, "window": "24h",
+    "rate_per_second": 20000, "not_after": "2027-01-01T00:00:00Z",
+    "approved_by": ["risk-officer", "ciso"], "cde_attested": true
+  }]
+}
+```
+
+Every grant here is a detokenize grant, so it needs what `api:detokenize`
+needs: `cde_attested` and a `rate_per_second`. It also needs a purpose, a
+per-request ceiling, a volume ceiling per window and a `not_after`; a grant
+whose `max_rows` exceeds `dual_approval_above` must name two approvers, neither
+of them the principal. A policy that breaks any of these stops the gateway at
+startup. The volume window is counted per gateway process. The design, and how
+the same grants serve Artio Keyring, is
+[artio-ingest ADR 0004](https://github.com/xogtatech/artio-ingest/blob/main/docs/adr/0004-the-reverse-path.md).
+
+In the test environment, `deploy/testenv/up.sh` starts the gateway with a
+policy holding two grants (`etl/reveal-demo`, and `etl/reveal-capped` with a
+ceiling of ten values) and a test issuer whose key stays in `.testenv/`:
+
+```sh
+go run ./core/cmd/revealtoken -key .testenv/reveal-issuer.pem \
+  -iss https://testenv.artio.local/identity -aud artio-custody -sub etl/reveal-demo > token
+```
+
 ### Attributes — last four, brand, BIN (no full PAN)
 
 ```
