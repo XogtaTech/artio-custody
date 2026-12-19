@@ -43,6 +43,14 @@ import (
 	"github.com/xogtatech/artio-keyring/core/hygiene"
 )
 
+// version is set at link time, as the estate release does:
+//
+//	-ldflags "-X main.version=1.3.0.1.0.0.0-1"
+//
+// In a platform release it is this repository's full version,
+// <semver>.<platform>.<service pack>-<build>; a build any other way says dev.
+var version = "dev"
+
 func main() {
 	if err := run(); err != nil {
 		slog.Error("vaultsvc failed", "error", err)
@@ -123,7 +131,12 @@ func run() error {
 		rotateVerify = flag.Int("rotate-verify", 1000,
 			"with -rotate-dek: rows under the current DEK to open after the pass")
 	)
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("tok-vaultsvc", version)
+		return nil
+	}
 
 	rt := obs.NewRuntime(obs.RuntimeConfig{
 		Service: "vaultsvc", LogLevel: *logLevel, LogFormat: *logFormat, AdminAddr: *adminAddr,

@@ -15,6 +15,14 @@ import (
 	"github.com/xogtatech/artio-custody/core/pg"
 )
 
+// version is set at link time, as the estate release does:
+//
+//	-ldflags "-X main.version=1.3.0.1.0.0.0-1"
+//
+// In a platform release it is this repository's full version,
+// <semver>.<platform>.<service pack>-<build>; a build any other way says dev.
+var version = "dev"
+
 func main() {
 	var (
 		partitions = flag.Int("partitions", pg.DefaultPartitions,
@@ -26,7 +34,12 @@ func main() {
 		vaultTablespace = flag.String("vault-tablespace", "",
 			"tablespace for vault partitions")
 	)
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("tok-schemagen", version)
+		return
+	}
 
 	if *partitions < 1 {
 		fmt.Fprintln(os.Stderr, "schemagen: -partitions must be at least 1")
