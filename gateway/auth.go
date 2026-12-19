@@ -54,6 +54,11 @@ const (
 
 	// CapAttributesBIN additionally returns the BIN.
 	CapAttributesBIN Capability = "api:attributes:bin"
+
+	// CapReveal labels /v1/reveal/detokenize in the metrics. It is never held
+	// by a static principal: that route authenticates a workload identity
+	// token and authorises against the reveal policy's grants instead.
+	CapReveal Capability = "api:reveal"
 )
 
 var (

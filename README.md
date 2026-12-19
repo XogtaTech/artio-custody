@@ -21,6 +21,13 @@ Card numbers leave in bulk only as an export sealed to the recipient's
 post-quantum key (HPKE with ML-KEM-768 and X25519), under dual approval and
 with an expiry. Custody cannot open its own exports.
 
+Engines read card numbers back under a grant, not a credential. artio-etl, a
+Spark job or a notebook proves who it is with a short-lived workload identity
+token and declares a purpose and a column; the gateway answers only when a
+grant covers them, within its ceilings and lifetime, and audits every request
+without the values
+([artio-ingest ADR 0004](https://github.com/xogtatech/artio-ingest/blob/main/docs/adr/0004-the-reverse-path.md)).
+
 **Pilots, commercial licences and questions:** contact@xogtatech.com.
 
 The design is [`tokenization-design.md`](tokenization-design.md); this file
@@ -49,6 +56,7 @@ The current release is v1.3.0 ([CHANGELOG.md](CHANGELOG.md)).
 | DEK rotation | done — `vaultsvc -rotate-dek` re-encrypts the vault online and resumably, opens a sample under the new DEK, and fails while rows remain under the old one; rehearsed by `deploy/testenv/rotate-dek.sh`. Detail below |
 | `k_index` rotation | done — `rotatesvc/cmd/rotate` covers the section 10.1 runbook; dual-write in hmacsvc and tokenize; 12 tests. Detail below |
 | Gateway (`gateway`) | done — TLS, authn, authz, rate limits, fixed-floor timing padding, audit; 26 tests |
+| Authorised reads (`POST /v1/reveal/detokenize`) | done — engines present a workload identity token (RS256, the issuer's JWKS) instead of a credential; a grant names principal, purpose, column, class, per-request and per-window ceilings, rate and expiry, and bulk grants need two approvers; one audit line per request, allowed or refused, without values. [User guide §3](docs/user-guide.md#reveal--authorised-reads-for-engines) |
 | Cross-service audit correlation | done — one request id joins the gateway and service trails |
 | HashiCorp Vault key provider | done — KV v2, AppRole, stdlib HTTP only |
 | TLS between services | supported — TLS 1.3 via `core/tlsconf` (`-tls-cert`, `-tls-key`, `-client-ca`); the test environment runs plaintext |
