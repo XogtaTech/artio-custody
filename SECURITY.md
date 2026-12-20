@@ -35,7 +35,7 @@ Out of scope:
 ## Avro decoding
 
 `fileio` decodes Avro feeds with `github.com/xogtatech/avro/v2`
-v2.31.0-artio.1, selected by a `replace` of `github.com/hamba/avro/v2` in
+v2.31.0-artio.2, selected by a `replace` of `github.com/hamba/avro/v2` in
 `fileio/go.mod`. The fork carries fixes for the three advisories against
 hamba v2.31.0: GO-2026-5046 (CPU exhaustion when an array or map block count
 is huge), GO-2026-5047 (integer overflow: MinInt64 counts, overflowing
