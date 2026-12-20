@@ -107,7 +107,7 @@ func run() error {
 	// Temp file renamed on success, so a killed run never leaves a half-written
 	// output for a downstream job to read.
 	tmp := *out + ".partial"
-	outF, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	outF, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
 	if err != nil {
 		return err
 	}
@@ -232,7 +232,7 @@ func buildClient(timeout time.Duration, certFile, keyFile, caFile string) (*http
 		tlsCfg.Certificates = []tls.Certificate{cert}
 	}
 	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
+		pem, err := os.ReadFile(caFile) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
 		if err != nil {
 			return nil, err
 		}

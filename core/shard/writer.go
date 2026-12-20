@@ -66,7 +66,7 @@ func Create(path string, opts CreateOptions) (*Writer, error) {
 	}
 
 	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".building")
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
 	if err != nil {
 		return nil, fmt.Errorf("shard: create %s: %w", tmp, err)
 	}
@@ -78,8 +78,8 @@ func Create(path string, opts CreateOptions) (*Writer, error) {
 		tmp:   tmp,
 		hdr: header{
 			Version:      FormatVersion,
-			Partition:    uint32(opts.Partition),
-			Partitions:   uint32(opts.Partitions),
+			Partition:    uint32(opts.Partition),  // #nosec G115 -- validated above: 0 <= Partition < Partitions
+			Partitions:   uint32(opts.Partitions), // #nosec G115 -- validated above: 0 <= Partition < Partitions
 			KeyLen:       index.Len,
 			TokenLen:     token.Len,
 			Watermark:    opts.Watermark,
@@ -205,7 +205,7 @@ func (w *Writer) failed(err error) error {
 // syncDir makes the rename itself durable. Without it a crash can leave the
 // directory entry missing even though the file's contents reached disk.
 func syncDir(dir string) error {
-	d, err := os.Open(dir)
+	d, err := os.Open(dir) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
 	if err != nil {
 		return fmt.Errorf("shard: open dir for sync: %w", err)
 	}

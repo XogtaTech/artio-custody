@@ -7,7 +7,7 @@
 # hardening actually applied inside the container.
 
 set -uo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.." || exit 1
 . .testenv/approle.env
 
 PASS=0; FAIL=0

@@ -28,6 +28,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -152,6 +153,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// The key version is stored as 16 bits; refuse a value that would wrap
+	// rather than dual-write under a different version than the one named.
+	if *dualWriteKeyVersion < 0 || *dualWriteKeyVersion > math.MaxUint16 {
+		return fmt.Errorf("-dual-write-key-version must be between 0 and %d, got %d",
+			math.MaxUint16, *dualWriteKeyVersion)
+	}
+	dualWriteVersion := uint16(*dualWriteKeyVersion)
+
 	dbDSN, warn, err := keys.ResolveDSN(keys.TokenizeDSNSource, *dsn, *dsnFile, strict)
 	if err != nil {
 		return err
@@ -264,7 +273,7 @@ func run() error {
 		Workers:             *workers,
 		RequireLuhn:         *requireLuhn,
 		DualWriteTable:      *dualWriteTable,
-		DualWriteKeyVersion: uint16(*dualWriteKeyVersion),
+		DualWriteKeyVersion: dualWriteVersion,
 		Logger:              log,
 		Metrics:             rt.Metrics,
 	}, hmacClient, store, shards, vault)

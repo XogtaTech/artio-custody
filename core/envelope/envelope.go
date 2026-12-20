@@ -421,7 +421,7 @@ func splitRows(b []byte) [][]byte {
 
 func writeFrame(w io.Writer, b []byte) error {
 	var n [4]byte
-	binary.BigEndian.PutUint32(n[:], uint32(len(b)))
+	binary.BigEndian.PutUint32(n[:], uint32(len(b))) // #nosec G115 -- length of an in-memory buffer, bounded well below the target width
 	if _, err := w.Write(n[:]); err != nil {
 		return fmt.Errorf("envelope: writing frame length: %w", err)
 	}

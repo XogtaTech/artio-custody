@@ -134,7 +134,7 @@ func EncodeRequest(buf []byte, pans [][]byte, keyA, keyB uint16) ([]byte, error)
 	clear(buf)
 
 	copy(buf[0:4], requestMagic[:])
-	binary.LittleEndian.PutUint32(buf[4:8], uint32(len(pans)))
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(len(pans))) // #nosec G115 -- length of an in-memory buffer, bounded well below the target width
 	binary.LittleEndian.PutUint16(buf[8:10], keyA)
 	binary.LittleEndian.PutUint16(buf[10:12], keyB)
 
@@ -143,7 +143,7 @@ func EncodeRequest(buf []byte, pans [][]byte, keyA, keyB uint16) ([]byte, error)
 		if err := pan.ValidateFormat(p); err != nil {
 			return nil, fmt.Errorf("hmacwire: PAN %d: %w", i, err)
 		}
-		buf[off] = byte(len(p))
+		buf[off] = byte(len(p)) // #nosec G115 -- length of an in-memory buffer, bounded well below the target width
 		copy(buf[off+1:off+SlotLen], p)
 		off += SlotLen
 	}
@@ -238,7 +238,7 @@ func EncodeResponse(buf []byte, status uint32, blocks ...[]index.Key) []byte {
 	copy(buf[0:4], responseMagic[:])
 	binary.LittleEndian.PutUint32(buf[4:8], status)
 	binary.LittleEndian.PutUint32(buf[8:12], uint32(count))
-	binary.LittleEndian.PutUint32(buf[12:16], uint32(len(blocks)))
+	binary.LittleEndian.PutUint32(buf[12:16], uint32(len(blocks))) // #nosec G115 -- length of an in-memory buffer, bounded well below the target width
 
 	off := responseHeaderLen
 	for _, block := range blocks {

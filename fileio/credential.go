@@ -24,9 +24,9 @@ import (
 
 // These names match core/keys and Artio Keyring.
 const (
-	AllowEnvSecretsEnv     = "ARTIO_ALLOW_ENV_SECRETS"
+	AllowEnvSecretsEnv     = "ARTIO_ALLOW_ENV_SECRETS" // #nosec G101 -- an environment variable, capability or path name, not a credential
 	AllowEnvSecretsFlag    = "allow-env-secrets"
-	RequireSecretFilesEnv  = "ARTIO_REQUIRE_SECRET_FILES"
+	RequireSecretFilesEnv  = "ARTIO_REQUIRE_SECRET_FILES" // #nosec G101 -- an environment variable, capability or path name, not a credential
 	RequireSecretFilesFlag = "require-secret-files"
 )
 
@@ -133,7 +133,7 @@ func ResolveCredential(env, inline, file string, requireFiles bool) (value, warn
 
 // readCredentialFile reads an owner-only credential file, trimmed.
 func readCredentialFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
 	if err != nil {
 		return nil, fmt.Errorf("credential file: %w", err)
 	}

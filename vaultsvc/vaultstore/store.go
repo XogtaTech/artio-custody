@@ -90,7 +90,7 @@ func (s *Store) Put(ctx context.Context, rows []Row) error {
 		t := r.Token
 		tokens[i] = t[:]
 		cts[i] = r.CT
-		versions[i] = int32(r.DEKVersion)
+		versions[i] = int32(r.DEKVersion) // #nosec G115 -- dek_version is a Postgres integer column; the value round-trips from int32
 	}
 
 	sql := fmt.Sprintf(`
@@ -205,7 +205,7 @@ func (s *Store) ScanRange(ctx context.Context, lo, hi []byte, onlyDEK int, batch
 
 		var dekFilter *int32
 		if onlyDEK > 0 {
-			v := int32(onlyDEK)
+			v := int32(onlyDEK) // #nosec G115 -- dek_version is a Postgres integer column; the value round-trips from int32
 			dekFilter = &v
 		}
 		var hiArg any
@@ -270,7 +270,7 @@ func (s *Store) Rewrite(ctx context.Context, rows []Row) error {
 		t := r.Token
 		tokens[i] = t[:]
 		cts[i] = r.CT
-		versions[i] = int32(r.DEKVersion)
+		versions[i] = int32(r.DEKVersion) // #nosec G115 -- dek_version is a Postgres integer column; the value round-trips from int32
 	}
 
 	sql := fmt.Sprintf(`

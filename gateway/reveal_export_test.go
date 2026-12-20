@@ -178,7 +178,7 @@ func (f *fakeExport) handle(w http.ResponseWriter, r *http.Request) {
 	// Larger than any one buffer, so it is a stream rather than one write.
 	chunk := bytes.Repeat([]byte{0xA5}, 64<<10)
 	for i := 0; i < 16; i++ {
-		w.Write(chunk)
+		w.Write(chunk) // nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- test code
 	}
 	w.Header().Set("X-Rows", strconv.Itoa(len(req.Tokens)-missing))
 	w.Header().Set("X-Missing-Count", strconv.Itoa(missing))

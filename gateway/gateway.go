@@ -493,7 +493,7 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, upstream, cred
 	// what makes the two audit trails joinable.
 	reqid.SetHeader(req, reqid.FromContext(r.Context()))
 
-	resp, err := g.http.Do(req)
+	resp, err := g.http.Do(req) // #nosec G704 -- forwards to the operator-configured VaultUpstream only
 	if err != nil {
 		g.log.Error("upstream call failed", "upstream", upstream, "error", err)
 		g.fail(w, http.StatusBadGateway, "upstream unavailable")

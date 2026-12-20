@@ -2,6 +2,7 @@ package shard
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -379,6 +380,29 @@ func TestOpenRejectsCorruptFiles(t *testing.T) {
 			c[8] = 99
 			return c
 		}, ErrBadVersion},
+		// 2^59 records at stride 1 is 32 * 2^59 = 2^64 bytes: the data and
+		// sparse lengths used to wrap to zero, pass the size check, and panic
+		// slicing a data region that ends far past the file.
+		{"record count wraps the size", func(b []byte) []byte {
+			c := slices.Clone(b)
+			const count = uint64(1) << 59
+			binary.LittleEndian.PutUint64(c[28:36], count)
+			binary.LittleEndian.PutUint32(c[52:56], 1)
+			binary.LittleEndian.PutUint64(c[44:52], HeaderLen+count*RecordLen)
+			return c
+		}, ErrCorrupt},
+		{"record count all ones", func(b []byte) []byte {
+			c := slices.Clone(b)
+			binary.LittleEndian.PutUint64(c[28:36], ^uint64(0))
+			return c
+		}, ErrCorrupt},
+		{"one record more than fits", func(b []byte) []byte {
+			c := slices.Clone(b)
+			count := (uint64(len(c))-HeaderLen)/RecordLen + 1
+			binary.LittleEndian.PutUint64(c[28:36], count)
+			binary.LittleEndian.PutUint64(c[44:52], HeaderLen+count*RecordLen)
+			return c
+		}, ErrCorrupt},
 	}
 
 	for _, tc := range cases {
@@ -387,6 +411,11 @@ func TestOpenRejectsCorruptFiles(t *testing.T) {
 			if err := os.WriteFile(p, tc.make(raw), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			defer func() {
+				if p := recover(); p != nil {
+					t.Fatalf("Open panicked on a %s file: %v", tc.name, p)
+				}
+			}()
 			r, err := Open(p)
 			if err == nil {
 				r.Close()

@@ -40,7 +40,7 @@ var ErrSecretInline = errors.New("keys: a credential was supplied inline, and se
 // AllowEnvSecretsEnv is the environment opt-in to inline credentials,
 // equivalent to the -allow-env-secrets flag. Every Artio component honours
 // the same name.
-const AllowEnvSecretsEnv = "ARTIO_ALLOW_ENV_SECRETS"
+const AllowEnvSecretsEnv = "ARTIO_ALLOW_ENV_SECRETS" // #nosec G101 -- an environment variable, capability or path name, not a credential
 
 // AllowEnvSecretsFlag is the opt-in flag's name, without its dash, every
 // service and command that reads a credential accepts.
@@ -54,7 +54,7 @@ const AllowEnvSecretsUsage = "accept a credential supplied inline (environment v
 // RequireSecretFilesEnv is the environment switch that once turned strict mode
 // on. Strict is now the default, so it is an alias of it; set together with
 // AllowEnvSecretsEnv, it wins. Artio Keyring honours the same name.
-const RequireSecretFilesEnv = "ARTIO_REQUIRE_SECRET_FILES"
+const RequireSecretFilesEnv = "ARTIO_REQUIRE_SECRET_FILES" // #nosec G101 -- an environment variable, capability or path name, not a credential
 
 // RequireSecretFilesFlag is the flag name, without its dash, of the strict
 // switch, kept so that existing command lines still parse.
@@ -152,7 +152,7 @@ const maxSecretFile = 64 << 10
 // as Kubernetes mounts secrets through one, and the target's mode is checked.
 // Surrounding whitespace is trimmed. The caller should clear the result.
 func ReadSecretFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
 	if err != nil {
 		return nil, fmt.Errorf("keys: reading secret file: %w", err)
 	}

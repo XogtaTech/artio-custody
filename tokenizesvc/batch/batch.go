@@ -437,7 +437,7 @@ func (t *Tokenizer) plan(keys, dualKeys []index.Key, pans [][]byte) plan {
 	for row, k := range keys {
 		slot, seen := slotOf[k]
 		if !seen {
-			slot = int32(len(p.keys))
+			slot = int32(len(p.keys)) // #nosec G115 -- length of an in-memory buffer, bounded well below the target width
 			slotOf[k] = slot
 			p.keys = append(p.keys, k)
 			p.rows = append(p.rows, nil)

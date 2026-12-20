@@ -131,7 +131,7 @@ func NewVaultProvider(ctx context.Context, cfg VaultConfig) (*VaultProvider, err
 		return nil, errors.New("keys: Vault needs either a token or an AppRole role_id and secret_id")
 	}
 
-	tlsCfg := &tls.Config{MinVersion: tlsconf.OutsideMinVersion()}
+	tlsCfg := &tls.Config{MinVersion: tlsconf.OutsideMinVersion()} // nosemgrep: problem-based-packs.insecure-transport.go-stdlib.bypass-tls-verification.bypass-tls-verification -- operator opt-in (VAULT_SKIP_VERIFY), logged as a warning at startup
 	if cfg.CACertFile != "" {
 		pem, err := os.ReadFile(cfg.CACertFile)
 		if err != nil {
@@ -144,7 +144,7 @@ func NewVaultProvider(ctx context.Context, cfg VaultConfig) (*VaultProvider, err
 		tlsCfg.RootCAs = pool
 	}
 	if cfg.InsecureSkipVerify {
-		tlsCfg.InsecureSkipVerify = true
+		tlsCfg.InsecureSkipVerify = true // #nosec G402 -- operator opt-in (VAULT_SKIP_VERIFY), logged as a warning at startup
 	}
 
 	p := &VaultProvider{

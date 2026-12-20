@@ -31,7 +31,7 @@ type Reader struct {
 
 // Open maps a shard file and validates its geometry.
 func Open(path string) (*Reader, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
 	if err != nil {
 		return nil, fmt.Errorf("shard: open %s: %w", path, err)
 	}
@@ -50,13 +50,11 @@ func Open(path string) (*Reader, error) {
 		return nil, fmt.Errorf("shard: %s: %w", path, err)
 	}
 
-	dataEnd := uint64(HeaderLen) + hdr.Count*RecordLen
-	sparseEnd := dataEnd + sparseCount(hdr.Count, hdr.SparseStride)*index.Len
-
 	// A truncated shard is worse than a missing one: it answers "not found"
 	// for everything past the truncation, and a false "new PAN" costs a
 	// duplicate token rather than an error.
-	if uint64(len(mapped)) < sparseEnd || hdr.SparseOffset != dataEnd {
+	dataEnd, sparseEnd, ok := geometry(hdr, uint64(len(mapped)))
+	if !ok || hdr.SparseOffset != dataEnd {
 		unmapFile(mapped)
 		return nil, fmt.Errorf("shard: %s: %w: %d bytes for %d records, want %d",
 			path, ErrCorrupt, len(mapped), hdr.Count, sparseEnd)
@@ -68,8 +66,25 @@ func Open(path string) (*Reader, error) {
 		hdr:    hdr,
 		data:   mapped[HeaderLen:dataEnd],
 		sparse: mapped[dataEnd:sparseEnd],
-		count:  int(hdr.Count),
+		count:  int(hdr.Count), // #nosec G115 -- geometry bounds Count by the file size over RecordLen
 	}, nil
+}
+
+// geometry returns where the data and sparse regions end in a file of size
+// bytes, and false when the header's record count does not fit in it. The
+// count and stride come from the file, so each bound is checked by division
+// before anything is multiplied: a crafted count must not wrap the sum past
+// the check and leave a slice that panics.
+func geometry(hdr header, size uint64) (dataEnd, sparseEnd uint64, ok bool) {
+	if size < HeaderLen || hdr.Count > (size-HeaderLen)/RecordLen {
+		return 0, 0, false
+	}
+	dataEnd = HeaderLen + hdr.Count*RecordLen // at most size
+	sparse := sparseCount(hdr.Count, hdr.SparseStride)
+	if sparse > (size-dataEnd)/index.Len {
+		return dataEnd, 0, false
+	}
+	return dataEnd, dataEnd + sparse*index.Len, true
 }
 
 // Path returns the file this reader was opened from.

@@ -269,7 +269,7 @@ func buildTLS(clientCA string) (*tls.Config, error) {
 		return cfg, nil
 	}
 
-	pem, err := os.ReadFile(clientCA)
+	pem, err := os.ReadFile(clientCA) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
 	if err != nil {
 		return nil, fmt.Errorf("reading client CA: %w", err)
 	}
@@ -328,7 +328,7 @@ func readJSONFile[T any](path string) (T, error) {
 			"group or world readable", path, mode)
 	}
 
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
 	if err != nil {
 		return zero, fmt.Errorf("reading %s: %w", path, err)
 	}

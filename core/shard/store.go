@@ -242,7 +242,7 @@ func (s *Store) Close() error {
 // Lookups that assign nothing (Lookup, the API's read path) need no guard.
 func (s *Store) AssignGuard() (release func()) {
 	s.assignMu.RLock()
-	return s.assignMu.RUnlock
+	return s.assignMu.RUnlock // nosemgrep: trailofbits.go.missing-runlock-on-rwmutex.missing-runlock-on-rwmutex -- AssignGuard returns RUnlock as the caller's release function by design
 }
 
 // WatermarkRecorder persists a completed compaction's watermark. pgstore.Store

@@ -71,7 +71,7 @@ func (k Key) Partition(n int) int {
 		return 0
 	}
 	hi, _ := bits.Mul64(binary.BigEndian.Uint64(k[:8]), uint64(n))
-	return int(hi)
+	return int(hi) // #nosec G115 -- the high word of key*n is below n, the partition count
 }
 
 // PartitionLowerBound returns the first Key belonging to partition i of n, with
