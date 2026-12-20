@@ -92,7 +92,7 @@ func doKeygen(keyPath, jwksPath string) error {
 	if jwksPath == "" {
 		return errors.New("-keygen needs -jwks")
 	}
-	key, err := rsa.GenerateKey(rand.Reader, 2048) // nosemgrep: go.lang.security.audit.crypto.use_of_weak_rsa_key.use-of-weak-rsa-key -- RSA-2048 key for a developer token tool
+	key, err := rsa.GenerateKey(rand.Reader, 2048) // nosemgrep: go.lang.security.audit.crypto.use_of_weak_rsa_key.use-of-weak-rsa-key -- the issuer key of a test-only token tool (see the package doc); RSA-2048 matches the RS256 issuers it stands in for
 	if err != nil {
 		return err
 	}
@@ -108,11 +108,11 @@ func doKeygen(keyPath, jwksPath string) error {
 		"n": b64(key.N.Bytes()), "e": b64(big.NewInt(int64(key.E)).Bytes()),
 	}}}
 	out, _ := json.MarshalIndent(doc, "", "  ")
-	return os.WriteFile(jwksPath, append(out, '\n'), 0o644) // #nosec G306 -- a public output (manifest, JWKS, generated document), readable by intent
+	return os.WriteFile(jwksPath, append(out, '\n'), 0o644) // #nosec G306 -- the JWKS holds only the issuer's public key, which verifiers must be able to read
 }
 
 func readKey(path string) (*rsa.PrivateKey, error) {
-	raw, err := os.ReadFile(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+	raw, err := os.ReadFile(path) // #nosec G304 -- -key, the operator's own issuer key file for this local test tool
 	if err != nil {
 		return nil, err
 	}

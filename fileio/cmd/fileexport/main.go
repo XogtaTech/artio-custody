@@ -139,7 +139,7 @@ func run() error {
 
 	// Stream the sealed bytes to a temp file, renamed on success.
 	tmp := *out + ".partial"
-	outF, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+	outF, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- -out plus .partial, the output the operator asked this CLI to write
 	if err != nil {
 		return err
 	}
@@ -171,7 +171,7 @@ func run() error {
 // readTokenColumn extracts the token column as a list of strings. It reads only
 // tokens; no PAN is ever in this process.
 func readTokenColumn(path, column string, batchRows int) ([]string, error) {
-	f, err := os.Open(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+	f, err := os.Open(path) // #nosec G304 -- -in, the token file the operator asks this CLI to export
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +224,7 @@ const recipientKeyLen = 1216
 // loadRecipientHex reads an MLKEM768-X25519 public key (raw or hex) and returns
 // its hex form for the request body. A 32-byte classical X25519 key is refused.
 func loadRecipientHex(path string) (string, error) {
-	raw, err := os.ReadFile(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+	raw, err := os.ReadFile(path) // #nosec G304 -- -recipient-key, the public key file the operator names; its size and form are checked below
 	if err != nil {
 		return "", err
 	}
@@ -270,7 +270,7 @@ func buildClient(timeout time.Duration, certFile, keyFile, caFile string) (*http
 		tlsCfg.Certificates = []tls.Certificate{cert}
 	}
 	if caFile != "" {
-		pem, err := os.ReadFile(caFile) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+		pem, err := os.ReadFile(caFile) // #nosec G304 -- -ca-cert, the CA bundle the operator names for the service connection
 		if err != nil {
 			return nil, err
 		}

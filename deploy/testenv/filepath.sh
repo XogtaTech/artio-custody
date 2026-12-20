@@ -19,6 +19,8 @@ cd "$(dirname "$0")/../.." || exit 1
 . ./deploy/testenv/secrets.sh
 
 G="http://127.0.0.1:${GATEWAY_PORT}"
+# The local test environment's client credentials (seeded by up.sh).
+SETTLE='settlement-credential-00000000001'
 TOKENIZE_URL="http://tok-tokenize:8081"
 VAULT_URL="http://tok-vaultsvc:8443"
 
@@ -96,7 +98,7 @@ print(bad)')
 
   tok7=$(tok7of "$WORK/out.$fmt"); want7=$(printf '4%015d' 7)
   got=$(curl -s -X POST "$G/v1/detokenize" \
-        -H 'Authorization: Bearer settlement-credential-00000000001' \
+        -H "Authorization: Bearer $SETTLE" \
         -H 'Content-Type: application/json' -d "{\"tokens\":[\"$tok7\"]}")
   echo "$got" | grep -q "$want7" \
     && pass "$fmt: row 7 token detokenizes to its original PAN — mapping is real" \

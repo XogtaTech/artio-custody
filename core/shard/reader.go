@@ -31,7 +31,7 @@ type Reader struct {
 
 // Open maps a shard file and validates its geometry.
 func Open(path string) (*Reader, error) {
-	f, err := os.Open(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+	f, err := os.Open(path) // #nosec G304 -- ShardPath under the store's configured shard directory (store.go); the name is built, not taken from input
 	if err != nil {
 		return nil, fmt.Errorf("shard: open %s: %w", path, err)
 	}

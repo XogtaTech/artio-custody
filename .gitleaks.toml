@@ -1,0 +1,61 @@
+# gitleaks: the default rules, plus narrow allowlists for findings reviewed as
+# published test vectors or fixed local-test values. Each allowlist names the
+# exact file(s) and the exact shape of what was reviewed, and applies only to
+# the rule that raised it; it needs both its path AND its pattern to match
+# (condition = "AND"), so anything else in those files, and everything
+# elsewhere, is still reported. This replaces the line-number fingerprints of
+# .gitleaksignore, which broke whenever a file grew.
+
+[extend]
+useDefault = true
+
+# AES-GCM-SIV tests: the 128- and 256-bit keys of the public Wycheproof /
+# RFC 8452 test vectors (testdata is a verbatim copy, licence alongside).
+[[allowlists]]
+description = "RFC 8452 / Wycheproof AES-GCM-SIV test-vector keys"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^core/gcmsiv/testdata/aes_gcm_siv_test\.json$''']
+regexTarget = "match"
+regexes = ['''^key": "[0-9a-f]{32}(?:[0-9a-f]{32})?"$''']
+
+# FF1 tests (history only): the AES keys of NIST SP 800-38G's published FF1
+# sample vectors.
+[[allowlists]]
+description = "NIST SP 800-38G FF1 sample keys"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^core/fpe/ff1_test\.go$''']
+regexTarget = "match"
+regexes = ['''^key:\s+"2B7E151628AED2A6ABF7158809CF4F3C(EF4359D8D580AA4F(7F036D6F04FC6A94)?)?"$''']
+
+# Local Docker test environment (history only since the scripts read these
+# from variables): the fixed client credentials that up.sh seeds into the
+# throwaway test gateway. They exist only inside that local environment.
+[[allowlists]]
+description = "client credentials of the local Docker test environment"
+condition = "AND"
+targetRules = ["curl-auth-header"]
+paths = ['''^deploy/testenv/(verify|rotate|filepath)\.sh$''']
+regexTarget = "match"
+regexes = ['''-H 'Authorization: Bearer (checkout-app-credential-0000000001|settlement-credential-00000000001)'$''']
+
+# User guide: the sample PAN token shown in the API examples (a token is a
+# random reference, not a credential).
+[[allowlists]]
+description = "sample PAN token in the user guide's API examples"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^docs/user-guide\.md$''']
+regexTarget = "match"
+regexes = ['''^token": "a12586cc4fb05d9f"$''']
+
+# Vault client (history only, since the message is built from the constant):
+# the error text naming the VAULT_SKIP_VERIFY variable, not a key.
+[[allowlists]]
+description = "VAULT_SKIP_VERIFY named in the Vault client's error text"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^core/keys/vault\.go$''']
+regexTarget = "match"
+regexes = ['''^keys: VAULT_SKIP_VERIFY=true $''']

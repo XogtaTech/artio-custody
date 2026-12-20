@@ -118,7 +118,7 @@ func genAvro(path string, n int) error {
 // reads with the same libraries the services use, not fileio, so it is an
 // independent check of the output.
 func doVerify(path, column string) error {
-	data, err := os.ReadFile(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+	data, err := os.ReadFile(path) // #nosec G304 -- -verify, the file this test-feed generator is asked to check
 	if err != nil {
 		return err
 	}

@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -87,10 +88,14 @@ func (s *Store) Put(ctx context.Context, rows []Row) error {
 			return fmt.Errorf("vaultstore: row %d ciphertext is %d bytes, want %d",
 				i, len(r.CT), pg.PanCTLen)
 		}
+		v, err := dekVersion32(r.DEKVersion)
+		if err != nil {
+			return fmt.Errorf("vaultstore: row %d: %w", i, err)
+		}
 		t := r.Token
 		tokens[i] = t[:]
 		cts[i] = r.CT
-		versions[i] = int32(r.DEKVersion) // #nosec G115 -- dek_version is a Postgres integer column; the value round-trips from int32
+		versions[i] = v
 	}
 
 	sql := fmt.Sprintf(`
@@ -183,6 +188,19 @@ func (s *Store) Get(ctx context.Context, tokens [][]byte) ([]Row, error) {
 	return out, rows.Err()
 }
 
+// ErrDEKVersionRange is returned for a DEK version that the dek_version column
+// (a Postgres integer) cannot hold.
+var ErrDEKVersionRange = errors.New("DEK version is outside 1..2147483647, the range of the dek_version column")
+
+// dekVersion32 converts a DEK version for the dek_version column, refusing one
+// it cannot hold rather than letting it wrap into a different version.
+func dekVersion32(v int) (int32, error) {
+	if v < 1 || v > math.MaxInt32 {
+		return 0, fmt.Errorf("%w: got %d", ErrDEKVersionRange, v)
+	}
+	return int32(v), nil
+}
+
 // ScanRange walks rows in token order for a half-open token range.
 //
 // DEK rotation streams the table this way — section 10's online re-encrypt,
@@ -205,7 +223,10 @@ func (s *Store) ScanRange(ctx context.Context, lo, hi []byte, onlyDEK int, batch
 
 		var dekFilter *int32
 		if onlyDEK > 0 {
-			v := int32(onlyDEK) // #nosec G115 -- dek_version is a Postgres integer column; the value round-trips from int32
+			v, err := dekVersion32(onlyDEK)
+			if err != nil {
+				return fmt.Errorf("vaultstore: scan filter: %w", err)
+			}
 			dekFilter = &v
 		}
 		var hiArg any
@@ -267,10 +288,14 @@ func (s *Store) Rewrite(ctx context.Context, rows []Row) error {
 	cts := make([][]byte, len(rows))
 	versions := make([]int32, len(rows))
 	for i, r := range rows {
+		v, err := dekVersion32(r.DEKVersion)
+		if err != nil {
+			return fmt.Errorf("vaultstore: row %d: %w", i, err)
+		}
 		t := r.Token
 		tokens[i] = t[:]
 		cts[i] = r.CT
-		versions[i] = int32(r.DEKVersion) // #nosec G115 -- dek_version is a Postgres integer column; the value round-trips from int32
+		versions[i] = v
 	}
 
 	sql := fmt.Sprintf(`

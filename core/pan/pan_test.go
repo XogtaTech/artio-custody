@@ -2,7 +2,7 @@ package pan
 
 import (
 	"bytes"
-	"math/rand/v2" // nosemgrep: go.lang.security.audit.crypto.math_random.math-random-used -- test code
+	"math/rand/v2" // nosemgrep: go.lang.security.audit.crypto.math_random.math-random-used -- test-only: random digits for generated test PANs, no security use
 	"testing"
 )
 

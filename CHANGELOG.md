@@ -5,6 +5,14 @@ Earlier releases are described on the GitHub releases page.
 ## Unreleased
 
 ### Security
+- The vault store refuses a DEK version outside 1..2147483647 (the range of
+  the `dek_version` column) on write, rewrite and rotation scan, instead of
+  letting it wrap into a different version and record ciphertext no key could
+  open.
+- Secret scanning uses `.gitleaks.toml` allowlists scoped to exact files and
+  value shapes (published test vectors, the local test environment's fixed
+  credentials) instead of line-number fingerprints; the test-environment
+  scripts read those credentials from variables.
 - Vault TLS is always verified: hmacsvc, vaultsvc and rotate check Vault's
   certificate chain and host name, with no way to skip either.
   `-vault-insecure` is removed, and `VAULT_SKIP_VERIFY=true` is refused at

@@ -83,7 +83,7 @@ func (is *Issuer) loadKeys(dir string) error {
 	if dir != "" && !strings.HasPrefix(path, "/") {
 		path = dir + "/" + path
 	}
-	raw, err := os.ReadFile(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+	raw, err := os.ReadFile(path) // #nosec G304 -- jwks_file from the operator's reveal policy, resolved against that policy file's directory
 	if err != nil {
 		return fmt.Errorf("reveal: issuer %q: %w", is.Issuer, err)
 	}

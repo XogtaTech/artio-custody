@@ -124,9 +124,9 @@ func (m *microBatcher) submit(ctx context.Context, pan []byte) (token.Token, err
 
 	select {
 	case res := <-req.done:
-		return res.token, res.err // nosemgrep: trailofbits.go.missing-unlock-before-return.missing-unlock-before-return -- every branch unlocks before it returns or launches work
+		return res.token, res.err // nosemgrep: trailofbits.go.missing-unlock-before-return.missing-unlock-before-return -- each switch branch above released m.mu before this select; the result arrives on req.done
 	case <-ctx.Done():
-		return token.Zero, ctx.Err() // nosemgrep: trailofbits.go.missing-unlock-before-return.missing-unlock-before-return -- every branch unlocks before it returns or launches work
+		return token.Zero, ctx.Err() // nosemgrep: trailofbits.go.missing-unlock-before-return.missing-unlock-before-return -- each switch branch above released m.mu before this select; cancellation returns without the lock
 	}
 }
 
