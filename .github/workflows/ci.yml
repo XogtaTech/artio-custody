@@ -71,11 +71,9 @@ jobs:
 
   # Modelled on artio-ingest's vulnerability scan, over every module in the
   # repository (found as ci/check.sh finds them, so a new one is covered).
-  # Fails on a reachable vulnerability that has a fixed release: upgrade it.
-  # One with no fixed release yet (Fixed in: N/A) is a warning, so it stays
-  # visible without failing every run until upstream ships a fix; at the
-  # time of writing that is GO-2026-5046/5047/5048 in github.com/hamba/avro/v2,
-  # reached from fileio and mitigated there (SECURITY.md).
+  # Any reachable vulnerability fails the job. GO-2026-5046/5047/5048 in
+  # github.com/hamba/avro/v2 are closed by fileio/go.mod's replace with the
+  # XogtaTech fork (SECURITY.md).
   #
   # The newest Go 1.26 patch release rather than go.work's line, so the
   # standard library is scanned with every fix that exists.
@@ -107,9 +105,8 @@ jobs:
             out="$out
           $res"
           done
-          if echo "$out" | grep -q '^govulncheck:'; then echo "::error::govulncheck could not run"; exit 1; fi
-          if echo "$out" | grep -qE 'Fixed in: [^N]'; then echo "::error::a reachable vulnerability has a fixed release; upgrade it"; exit 1; fi
-          if echo "$out" | grep -q '^Vulnerability #'; then echo "::warning::reachable vulnerabilities with no fixed release yet (listed above)"; fi
+          if echo "$out" | grep '^govulncheck:' >/dev/null; then echo "::error::govulncheck could not run"; exit 1; fi
+          if echo "$out" | grep '^Vulnerability #' >/dev/null; then echo "::error::reachable vulnerabilities (listed above)"; exit 1; fi
 
   # Section 9's ordering rule against a primary and a real synchronous
   # standby: no token is emitted before its mapping is on both, the standby
