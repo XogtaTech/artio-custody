@@ -110,7 +110,7 @@ func Pack(dst *[PackedLen]byte, p []byte) error {
 		dst[i] = packedPad<<4 | packedPad
 	}
 
-	setNibble(dst, 0, byte(len(p)-MinLen)) // #nosec G115 -- length of an in-memory buffer, bounded well below the target width
+	setNibble(dst, 0, byte(len(p)-MinLen)) // #nosec G115 -- ValidateFormat above passed, so len(p)-MinLen is 0..7
 	for i, c := range p {
 		setNibble(dst, i+1, c-'0')
 	}

@@ -90,7 +90,7 @@ func doOpen(sealedPath, privPath string) error {
 	if privPath == "" {
 		return fmt.Errorf("open needs -priv")
 	}
-	privBytes, err := os.ReadFile(privPath) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+	privBytes, err := os.ReadFile(privPath) // #nosec G304 -- -priv, the recipient key file the operator names on this local CLI
 	if err != nil {
 		return err
 	}
@@ -98,7 +98,7 @@ func doOpen(sealedPath, privPath string) error {
 	if err != nil {
 		return fmt.Errorf("bad private key: %w", err)
 	}
-	f, err := os.Open(sealedPath) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+	f, err := os.Open(sealedPath) // #nosec G304 -- -open, the sealed file the operator names on this local CLI
 	if err != nil {
 		return err
 	}

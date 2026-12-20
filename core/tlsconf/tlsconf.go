@@ -99,7 +99,7 @@ func Client(caFile, certFile, keyFile string) (*tls.Config, error) {
 }
 
 func poolFrom(path string) (*x509.CertPool, error) {
-	pem, err := os.ReadFile(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+	pem, err := os.ReadFile(path) // #nosec G304 -- a CA bundle named by the service's -client-ca or upstream CA flag (-vault-ca and the like)
 	if err != nil {
 		return nil, fmt.Errorf("tlsconf: reading CA: %w", err)
 	}

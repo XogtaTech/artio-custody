@@ -19,6 +19,8 @@ site_secrets   # idempotent: the same files up.sh wrote
 say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()   { printf '   %s\n' "$*"; }
 G="http://127.0.0.1:${GATEWAY_PORT}"
+# The local test environment's client credentials (seeded by up.sh).
+CHECKOUT='checkout-app-credential-0000000001'
 
 rotate() {
   docker run --rm --network tok-data \
@@ -66,7 +68,7 @@ for i in range(100):  # the checkout principal's row ceiling
 print(json.dumps({'pans':pans}))
 PY
 curl -s -X POST "$G/v1/tokenize" \
-  -H 'Authorization: Bearer checkout-app-credential-0000000001' \
+  -H "Authorization: Bearer $CHECKOUT" \
   -H 'Content-Type: application/json' -d @/tmp/tok-pans.json -o /tmp/tok-before.json \
   -w '   HTTP %{http_code}\n'
 ok "$(python3 -c 'import json;print(len(json.load(open("/tmp/tok-before.json"))["tokens"]),"tokens issued")')"
@@ -126,7 +128,7 @@ for i in range(500,550):
 print(json.dumps({'pans':pans}))
 " > /tmp/tok-later.json
 curl -s -o /dev/null -X POST "$G/v1/tokenize" \
-  -H 'Authorization: Bearer checkout-app-credential-0000000001' \
+  -H "Authorization: Bearer $CHECKOUT" \
   -H 'Content-Type: application/json' -d @/tmp/tok-later.json
 ok "50 more cards assigned after the watermark"
 
@@ -165,7 +167,7 @@ docker logs tok-hmac 2>&1 | grep -o 'primary_version=[0-9]*' | sed 's/^/   /' ||
 
 say "every mapping preserved?"
 curl -s -X POST "$G/v1/lookup" \
-  -H 'Authorization: Bearer checkout-app-credential-0000000001' \
+  -H "Authorization: Bearer $CHECKOUT" \
   -H 'Content-Type: application/json' -d @/tmp/tok-pans.json -o /tmp/tok-after.json
 python3 - <<'PY'
 import json

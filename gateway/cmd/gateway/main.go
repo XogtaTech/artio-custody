@@ -269,7 +269,7 @@ func buildTLS(clientCA string) (*tls.Config, error) {
 		return cfg, nil
 	}
 
-	pem, err := os.ReadFile(clientCA) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+	pem, err := os.ReadFile(clientCA) // #nosec G304 -- -client-ca, the CA bundle the operator names for client certificates
 	if err != nil {
 		return nil, fmt.Errorf("reading client CA: %w", err)
 	}
@@ -328,7 +328,7 @@ func readJSONFile[T any](path string) (T, error) {
 			"group or world readable", path, mode)
 	}
 
-	raw, err := os.ReadFile(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
+	raw, err := os.ReadFile(path) // #nosec G304 -- the principals or upstream-credential file named by the gateway's flags; the mode check above refuses a group- or world-readable file
 	if err != nil {
 		return zero, fmt.Errorf("reading %s: %w", path, err)
 	}

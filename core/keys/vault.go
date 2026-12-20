@@ -113,7 +113,7 @@ type VaultConfig struct {
 const VaultSkipVerifyEnv = "VAULT_SKIP_VERIFY"
 
 // ErrVaultSkipVerify is what VAULT_SKIP_VERIFY=true gets.
-var ErrVaultSkipVerify = errors.New("keys: VAULT_SKIP_VERIFY=true is refused: Artio always verifies the " +
+var ErrVaultSkipVerify = errors.New("keys: " + VaultSkipVerifyEnv + "=true is refused: Artio always verifies the " +
 	"Vault's certificate and name. Set VAULT_CACERT (or -vault-ca-cert) to the CA that signed it " +
 	"(a development Vault started with `vault server -dev-tls` prints the path of its CA), and unset " +
 	"VAULT_SKIP_VERIFY")

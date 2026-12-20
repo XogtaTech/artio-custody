@@ -19,7 +19,7 @@ func TestDualWriteKeyVersionOutOfRangeIsRefused(t *testing.T) {
 		os.Exit(0)
 	}
 	for _, v := range []string{"65536", "-1"} {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestDualWriteKeyVersionOutOfRangeIsRefused$") // #nosec G204 -- re-executes this test binary // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- test code
+		cmd := exec.Command(os.Args[0], "-test.run=^TestDualWriteKeyVersionOutOfRangeIsRefused$") // #nosec G204 -- re-executes this test binary // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- test-only: re-runs this test binary (os.Args[0]) with a fixed -test.run pattern
 		cmd.Env = append(os.Environ(), "TOKENIZE_TEST_KEY_VERSION="+v)
 		out, _ := cmd.CombinedOutput()
 		if !strings.Contains(string(out), "-dual-write-key-version must be between 0 and 65535") {

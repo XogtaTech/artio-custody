@@ -18,7 +18,7 @@ cd "$(dirname "$0")/../.."
 STATE=".testenv"
 [ -f "$STATE/approle.env" ] && [ -f "$STATE/keys.env" ] || {
   echo "reseed: $STATE/approle.env and $STATE/keys.env are needed; run up.sh first" >&2; exit 2; }
-# shellcheck disable=SC1090
+# shellcheck disable=SC1090 # approle.env and keys.env are written by up.sh at run time, so there is no file to follow
 . "$STATE/approle.env"; . "$STATE/keys.env"
 
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }

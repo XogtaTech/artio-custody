@@ -76,7 +76,7 @@ func (w *paddedWriter) flushTo(dst http.ResponseWriter) error {
 		}
 	}
 	dst.WriteHeader(w.status)
-	_, err := dst.Write(w.body.Bytes()) // nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- a JSON passthrough with its content type set, not HTML
+	_, err := dst.Write(w.body.Bytes()) // nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- replays the /tokenize handler's buffered JSON response, its own Content-Type included, after the timing floor
 	return err
 }
 

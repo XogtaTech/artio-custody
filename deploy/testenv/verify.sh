@@ -17,6 +17,9 @@ fail() { FAIL=$((FAIL+1)); printf '   \033[31mFAIL\033[0m %s\n' "$*"; }
 
 V="docker exec -e VAULT_ADDR=http://127.0.0.1:8200 tok-vault"
 G="http://127.0.0.1:${GATEWAY_PORT}"
+# The local test environment's client credentials (seeded by up.sh).
+CHECKOUT='checkout-app-credential-0000000001'
+SETTLE='settlement-credential-00000000001'
 
 # Log in as a service's AppRole and try to read a key path, returning the HTTP
 # status. This is the capability split as Vault sees it.
@@ -101,14 +104,14 @@ done
 say "End to end through the gateway"
 PANS='{"pans":["4111111111111111","5555555555554444","378282246310005"]}'
 out=$(curl -s -w '\n%{http_code}' -X POST "$G/v1/tokenize" \
-      -H 'Authorization: Bearer checkout-app-credential-0000000001' \
+      -H "Authorization: Bearer $CHECKOUT" \
       -H 'Content-Type: application/json' -d "$PANS")
 code=$(echo "$out" | tail -1)
 [ "$code" = "200" ] && pass "tokenize 3 cards: $(echo "$out" | head -1)" \
                     || fail "tokenize returned $code: $(echo "$out" | head -1)"
 
 again=$(curl -s -X POST "$G/v1/tokenize" \
-        -H 'Authorization: Bearer checkout-app-credential-0000000001' \
+        -H "Authorization: Bearer $CHECKOUT" \
         -H 'Content-Type: application/json' -d "$PANS")
 [ "$again" = "$(echo "$out" | head -1)" ] \
   && pass "same cards give the same tokens" \
@@ -116,7 +119,7 @@ again=$(curl -s -X POST "$G/v1/tokenize" \
 
 TOK=$(echo "$out" | head -1 | sed 's/.*\["\([^"]*\)".*/\1/')
 det=$(curl -s -w '\n%{http_code}' -X POST "$G/v1/detokenize" \
-      -H 'Authorization: Bearer settlement-credential-00000000001' \
+      -H "Authorization: Bearer $SETTLE" \
       -H 'Content-Type: application/json' -d "{\"tokens\":[\"$TOK\"]}")
 echo "$det" | head -1 | grep -q '4111111111111111' \
   && pass "detokenize returns the original card" \
@@ -124,21 +127,21 @@ echo "$det" | head -1 | grep -q '4111111111111111' \
 
 say "Authorization boundaries hold across the real deployment"
 c=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$G/v1/detokenize" \
-    -H 'Authorization: Bearer checkout-app-credential-0000000001' \
+    -H "Authorization: Bearer $CHECKOUT" \
     -H 'Content-Type: application/json' -d "{\"tokens\":[\"$TOK\"]}")
 [ "$c" = "403" ] && pass "checkout cannot detokenize (403)" || fail "checkout got $c"
 
 c=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$G/v1/fetch" \
-    -H 'Authorization: Bearer settlement-credential-00000000001' -d '{}')
+    -H "Authorization: Bearer $SETTLE" -d '{}')
 [ "$c" = "404" ] && pass "the vault's own /v1/fetch is not exposed at the gateway" \
                  || fail "gateway exposed a vault route ($c)"
 
 say "Timing floor (residual risk 3)"
 t1=$(curl -s -o /dev/null -w '%{time_total}' -X POST "$G/v1/tokenize" \
-     -H 'Authorization: Bearer checkout-app-credential-0000000001' \
+     -H "Authorization: Bearer $CHECKOUT" \
      -H 'Content-Type: application/json' -d '{"pans":["4111111111111111"]}')
 t2=$(curl -s -o /dev/null -w '%{time_total}' -X POST "$G/v1/tokenize" \
-     -H 'Authorization: Bearer checkout-app-credential-0000000001' \
+     -H "Authorization: Bearer $CHECKOUT" \
      -H 'Content-Type: application/json' -d '{"pans":["4012888888881881"]}')
 awk -v a="$t1" -v b="$t2" 'BEGIN{d=a-b; if(d<0)d=-d;
   if(a>=0.099 && b>=0.099 && d<0.05) exit 0; exit 1}' \

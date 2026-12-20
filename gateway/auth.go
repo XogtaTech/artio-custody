@@ -46,7 +46,7 @@ const (
 	// receiving detokenized data is CDE by definition, and that cascades to
 	// its logs, backups, memory and downstream systems. This should be a very
 	// short list.
-	CapDetokenize Capability = "api:detokenize" // #nosec G101 -- an environment variable, capability or path name, not a credential
+	CapDetokenize Capability = "api:detokenize" // #nosec G101 -- a capability name granted to principals, not a credential
 
 	// CapAttributes returns last four and brand — no CHD. This is the
 	// capability most consumers should hold instead of CapDetokenize.

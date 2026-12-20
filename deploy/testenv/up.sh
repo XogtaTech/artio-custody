@@ -112,7 +112,7 @@ for role in hmac vault rotate; do
 done
 printf 'ROOT_TOKEN=%s\nGATEWAY_PORT=%s\nVAULT_PORT=%s\nPARTITIONS=%s\nPG_PASS=%s\n' \
   "$ROOT_TOKEN" "$GATEWAY_PORT" "$VAULT_PORT" "$PARTITIONS" "$PG_PASS" >> "$STATE/approle.env"
-# shellcheck disable=SC1090
+# shellcheck disable=SC1090 # approle.env is written just above at run time, so there is no file to follow
 . "$STATE/approle.env"
 # shellcheck source=deploy/testenv/secrets.sh
 . ./deploy/testenv/secrets.sh
