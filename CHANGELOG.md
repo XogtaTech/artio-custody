@@ -12,6 +12,9 @@ Earlier releases are described on the GitHub releases page.
   `fileio/go.mod`. Upstream hamba is archived with no fixed release. govulncheck
   no longer reports the three. avroguard still checks every block first. The
   fork is dropped when hamba publishes a fixed release.
+- The `govulncheck` CI job now fails on any reachable vulnerability; it no
+  longer only warns about one without a fixed release. SECURITY.md and the
+  `fileio` Avro comment describe the fork instead of "no fix".
 
 ### Fixed
 - A shard file whose header claims more records than the file holds is

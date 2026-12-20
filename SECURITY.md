@@ -32,22 +32,21 @@ Out of scope:
   this as residual risk 1 (section 12 of
   [`tokenization-design.md`](tokenization-design.md)).
 
-## Known advisories without a fixed release
+## Avro decoding
 
-`govulncheck` (the `govulncheck` CI job, over every module) lists three
-advisories against `github.com/hamba/avro/v2` v2.31.0, the newest release,
-which has no fix: GO-2026-5046 (CPU exhaustion when an array or map block
-count is huge), GO-2026-5047 (integer overflow: MinInt64 counts, overflowing
+`fileio` decodes Avro feeds with `github.com/xogtatech/avro/v2`
+v2.31.0-artio.1, selected by a `replace` of `github.com/hamba/avro/v2` in
+`fileio/go.mod`. The fork carries fixes for the three advisories against
+hamba v2.31.0: GO-2026-5046 (CPU exhaustion when an array or map block count
+is huge), GO-2026-5047 (integer overflow: MinInt64 counts, overflowing
 cumulative counts, negative block sizes) and GO-2026-5048 (unbounded map
-allocation). They are reported as a warning, not a failure, because no
-upgrade exists; a reachable vulnerability that does have a fixed release
-fails the job.
+allocation). `govulncheck` (the `govulncheck` CI job, over every module)
+reports none of them, and the job fails on any reachable vulnerability.
 
-They are reachable only from `fileio`, which decodes Avro feeds, and it does
-not hand the library raw bytes. [`github.com/xogtatech/avroguard`](https://github.com/xogtatech/avroguard),
-our shared pre-validator (a stopgap until hamba ships fixes; its README says
-which check answers which advisory and when to drop it), parses the
-container header and every block itself, refusing a block over 64 MiB stored
+`fileio` also does not hand the library raw bytes.
+[`github.com/xogtatech/avroguard`](https://github.com/xogtatech/avroguard),
+our shared pre-validator (its README says which check answers which
+advisory), parses the container header and every block itself, refusing a block over 64 MiB stored
 or decompressed, more than 4,194,304 records in a block, any value over
 `MaxCellBytes` (1 MiB), more than 4,194,304 items in one array or map (summed
 across its blocks), nesting deeper than 128 levels and schema text nested
