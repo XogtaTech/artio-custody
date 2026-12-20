@@ -118,6 +118,17 @@ Provisioning and policy for the test environment is in `deploy/testenv/up.sh`
 deployment substitutes real Shamir unseal, real AppRole secret-id delivery, and
 TLS-pinned Vault — see section 11 of the design for the keystore trade-offs.
 
+**Vault TLS is always verified.** hmacsvc, vaultsvc and rotate verify both
+Vault's certificate chain and its host name on every connection, and there is
+no option to skip either. Trust a private CA with `-vault-ca-cert` (or
+`VAULT_CACERT`), a PEM file holding the CA that signed Vault's certificate;
+without it the system roots are used. The certificate must name the host in
+`-vault-addr` (a Vault reached by IP carries that IP in its SAN).
+`VAULT_SKIP_VERIFY=true` is refused at startup, before anything is opened,
+with an error naming `VAULT_CACERT`; false or unset is fine, and a value that
+is not a boolean is refused. For a development Vault, `vault server -dev-tls`
+generates a CA and prints its path; point `VAULT_CACERT` at it.
+
 **Credentials as files.** The credentials that unlock key material are read
 from files: `-vault-secret-id-file` (or `VAULT_SECRET_ID_FILE`)
 for the AppRole secret_id, `-vault-token-file` (or `VAULT_TOKEN_FILE`) for a

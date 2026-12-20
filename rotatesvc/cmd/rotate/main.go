@@ -40,7 +40,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xogtatech/artio-custody/core/keys"
-	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/rotatesvc"
 	"github.com/xogtatech/artio-keyring/core/hygiene"
 )
@@ -140,12 +139,14 @@ func run() error {
 		allowEnvSecrets = fs.Bool(keys.AllowEnvSecretsFlag, false,
 			keys.AllowEnvSecretsUsage)
 		vaultCACert = fs.String("vault-ca-cert", os.Getenv("VAULT_CACERT"),
-			"CA bundle pinning Vault's certificate")
-		vaultInsecure = fs.Bool("vault-insecure", skipVerifyDefault(),
-			"skip Vault TLS verification — development only")
+			"CA bundle that signed Vault's certificate; chain and host name are always verified")
 		yes = fs.Bool("yes", false, "skip the confirmation prompt for destructive phases")
 	)
 	fs.Parse(os.Args[2:])
+	// Refused before anything is opened: Vault's certificate is always verified.
+	if err := keys.CheckVaultSkipVerifyEnv(); err != nil {
+		return err
+	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
@@ -225,7 +226,6 @@ func run() error {
 		Token:                     *vaultToken,
 		TokenFile:                 *vaultTokenFile,
 		VaultCACertFile:           *vaultCACert,
-		VaultInsecureSkipTLS:      *vaultInsecure,
 		KeyFile:                   *keyFile,
 		AllowInsecureKeyFilePerms: *devInsecureKeyPerms,
 		RequireSecretFiles:        strict,
@@ -443,16 +443,4 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
-}
-
-// skipVerifyDefault is the -vault-insecure default from VAULT_SKIP_VERIFY,
-// parsed as a boolean; a value that is not one stops the service rather than
-// guess which way the operator meant it.
-func skipVerifyDefault() bool {
-	b, err := tlsconf.SkipVerifyFromEnv("VAULT_SKIP_VERIFY")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
-	return b
 }

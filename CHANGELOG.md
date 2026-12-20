@@ -5,6 +5,17 @@ Earlier releases are described on the GitHub releases page.
 ## Unreleased
 
 ### Security
+- Vault TLS is always verified: hmacsvc, vaultsvc and rotate check Vault's
+  certificate chain and host name, with no way to skip either.
+  `-vault-insecure` is removed, and `VAULT_SKIP_VERIFY=true` is refused at
+  startup, before any connection, with an error naming `VAULT_CACERT`
+  (false or unset is fine; a non-boolean is refused). Trust a private CA with
+  `-vault-ca-cert` / `VAULT_CACERT`; a development Vault can use
+  `vault server -dev-tls` and the CA it prints. The library field
+  `keys.VaultConfig.InsecureSkipVerify` and `ProviderConfig.VaultInsecureSkipTLS`
+  are gone. Tests do real handshakes: a trusted private CA connects, an
+  untrusted CA and a host-name mismatch are refused, and
+  `VAULT_SKIP_VERIFY=true` sends no request.
 - `fileio` decodes Avro with `github.com/xogtatech/avro/v2` v2.31.0-artio.1, a
   XogtaTech fork of `github.com/hamba/avro/v2` v2.31.0 with backported fixes for
   GO-2026-5046 (CPU exhaustion), GO-2026-5047 (integer overflow) and
