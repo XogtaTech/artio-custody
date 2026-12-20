@@ -98,7 +98,7 @@ func (h header) marshal() []byte {
 	binary.LittleEndian.PutUint32(b[20:24], h.KeyLen)
 	binary.LittleEndian.PutUint32(b[24:28], h.TokenLen)
 	binary.LittleEndian.PutUint64(b[28:36], h.Count)
-	binary.LittleEndian.PutUint64(b[36:44], uint64(h.Watermark))
+	binary.LittleEndian.PutUint64(b[36:44], uint64(h.Watermark)) // #nosec G115 -- reinterprets the same 64 bits as the format defines (two's complement)
 	binary.LittleEndian.PutUint64(b[44:52], h.SparseOffset)
 	binary.LittleEndian.PutUint32(b[52:56], h.SparseStride)
 	return b
@@ -126,7 +126,7 @@ func parseHeader(b []byte) (header, error) {
 	h.KeyLen = binary.LittleEndian.Uint32(b[20:24])
 	h.TokenLen = binary.LittleEndian.Uint32(b[24:28])
 	h.Count = binary.LittleEndian.Uint64(b[28:36])
-	h.Watermark = int64(binary.LittleEndian.Uint64(b[36:44]))
+	h.Watermark = int64(binary.LittleEndian.Uint64(b[36:44])) // #nosec G115 -- reinterprets the same 64 bits as the format defines (two's complement)
 	h.SparseOffset = binary.LittleEndian.Uint64(b[44:52])
 	h.SparseStride = binary.LittleEndian.Uint32(b[52:56])
 

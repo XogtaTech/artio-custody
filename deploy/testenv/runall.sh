@@ -18,7 +18,7 @@
 # The Go suites run first, since a failure there makes the rest meaningless.
 
 set -uo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.." || exit 1
 
 TOTAL_OK=0; TOTAL_BAD=0
 declare -a SUMMARY=()

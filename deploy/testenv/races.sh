@@ -13,7 +13,7 @@
 # Neither can be tested by doing one thing at a time.
 
 set -uo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.." || exit 1
 . .testenv/approle.env
 # shellcheck source=deploy/testenv/secrets.sh
 . ./deploy/testenv/secrets.sh
@@ -121,7 +121,6 @@ NOT200=$(grep -vc '^200$' /tmp/race-codes.txt || true)
 ok "under load with the standby bouncing: $OK200 served, $NOT200 refused"
 # The five PANs are the same every time, so at most five rows may exist for
 # them however the requests interleaved.
-ROWS=$($PG -c "SELECT count(*) FROM pan_index WHERE batch_id >= 0") >/dev/null
 DUP2=$($PG -c "SELECT count(*) - count(DISTINCT pan_hmac) FROM pan_index")
 [ "$DUP2" = "0" ] && ok "no duplicate mapping survived the standby bounce" \
                   || bad "$DUP2 duplicate pan_hmac after the bounce"

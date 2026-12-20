@@ -435,7 +435,7 @@ func loadPrincipals(path string) (vaultsvc.Authorizer, error) {
 			"and must not be group or world readable", path, mode)
 	}
 
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) // #nosec G304 -- the path comes from the operator's flags, environment or configuration
 	if err != nil {
 		return nil, fmt.Errorf("reading principals: %w", err)
 	}

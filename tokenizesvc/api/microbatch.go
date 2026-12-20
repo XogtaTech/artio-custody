@@ -114,7 +114,7 @@ func (m *microBatcher) submit(ctx context.Context, pan []byte) (token.Token, err
 		ready := m.takeLocked()
 		m.mu.Unlock()
 		m.wg.Add(1)
-		go m.run(ready)
+		go m.run(ready) // #nosec G118 -- deliberately outlives the request: the shared microbatch runs for every waiter
 	case m.timer == nil:
 		m.timer = time.AfterFunc(m.window, m.fire)
 		m.mu.Unlock()
@@ -124,9 +124,9 @@ func (m *microBatcher) submit(ctx context.Context, pan []byte) (token.Token, err
 
 	select {
 	case res := <-req.done:
-		return res.token, res.err
+		return res.token, res.err // nosemgrep: trailofbits.go.missing-unlock-before-return.missing-unlock-before-return -- every branch unlocks before it returns or launches work
 	case <-ctx.Done():
-		return token.Zero, ctx.Err()
+		return token.Zero, ctx.Err() // nosemgrep: trailofbits.go.missing-unlock-before-return.missing-unlock-before-return -- every branch unlocks before it returns or launches work
 	}
 }
 

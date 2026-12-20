@@ -25,7 +25,7 @@
 #   ./deploy/testenv/up.sh && ./deploy/testenv/drdrill.sh
 
 set -uo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.." || exit 1
 . .testenv/approle.env
 # shellcheck source=deploy/testenv/secrets.sh
 . ./deploy/testenv/secrets.sh

@@ -13,6 +13,21 @@ Earlier releases are described on the GitHub releases page.
   no longer reports the three. avroguard still checks every block first. The
   fork is dropped when hamba publishes a fixed release.
 
+### Fixed
+- A shard file whose header claims more records than the file holds is
+  refused at open with `ErrCorrupt`. The data and sparse-index lengths were
+  computed by multiplying counts read from the file, so a crafted count and
+  stride could wrap the sum past the size check and panic slicing the data
+  region. They are now checked by division against the file size.
+- `tokenize -dual-write-key-version` outside 0..65535 is refused at startup.
+  It is stored as 16 bits and used to wrap silently to another version.
+- The `deploy/testenv` scripts stop if they cannot change to the repository
+  root, instead of running from wherever they were started.
+- Static-analysis findings that are not defects (gosec, Semgrep, Checkov,
+  hadolint, ShellCheck, gitleaks) carry an inline suppression stating why,
+  one per finding; gitleaks fingerprints of test vectors, test-environment
+  tokens and documentation examples are listed in `.gitleaksignore`.
+
 ## v1.4.0
 
 ### Added

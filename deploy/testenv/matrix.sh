@@ -10,7 +10,7 @@
 # a failure.
 
 set -uo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.." || exit 1
 . .testenv/approle.env
 
 G="http://127.0.0.1:${GATEWAY_PORT}"
