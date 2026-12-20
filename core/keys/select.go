@@ -30,8 +30,9 @@ type ProviderConfig struct {
 	Token     string
 	TokenFile string
 
-	VaultCACertFile      string
-	VaultInsecureSkipTLS bool
+	// VaultCACertFile is the CA that signed Vault's certificate. Vault's
+	// chain and host name are always verified; there is no skip option.
+	VaultCACertFile string
 
 	// KeyFile selects the development file provider. Ignored when a Vault
 	// address is set.
@@ -92,24 +93,18 @@ func NewProvider(ctx context.Context, cfg ProviderConfig) (Provider, error) {
 	}
 
 	p, err := NewVaultProvider(ctx, VaultConfig{
-		Address:            cfg.VaultAddress,
-		Mount:              cfg.VaultMount,
-		Prefix:             cfg.VaultPrefix,
-		Token:              token,
-		RoleID:             cfg.RoleID,
-		SecretID:           secretID,
-		CACertFile:         cfg.VaultCACertFile,
-		InsecureSkipVerify: cfg.VaultInsecureSkipTLS,
+		Address:    cfg.VaultAddress,
+		Mount:      cfg.VaultMount,
+		Prefix:     cfg.VaultPrefix,
+		Token:      token,
+		RoleID:     cfg.RoleID,
+		SecretID:   secretID,
+		CACertFile: cfg.VaultCACertFile,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	if cfg.VaultInsecureSkipTLS {
-		log.Warn("Vault TLS verification is disabled — an unverified connection " +
-			"to the key custodian is a machine-in-the-middle away from being the " +
-			"whole compromise")
-	}
 	log.Info("key provider: HashiCorp Vault",
 		"address", cfg.VaultAddress,
 		"auth", authMethod(token))

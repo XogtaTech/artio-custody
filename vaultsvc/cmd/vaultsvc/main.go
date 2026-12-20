@@ -99,9 +99,7 @@ func run() error {
 		allowEnvSecrets = flag.Bool(keys.AllowEnvSecretsFlag, false,
 			keys.AllowEnvSecretsUsage)
 		vaultCACert = flag.String("vault-ca-cert", os.Getenv("VAULT_CACERT"),
-			"CA bundle pinning Vault's certificate")
-		vaultInsecure = flag.Bool("vault-insecure", skipVerifyDefault(),
-			"skip Vault TLS verification — development only")
+			"CA bundle that signed Vault's certificate; chain and host name are always verified")
 		certFile = flag.String("tls-cert", "",
 			"server certificate. Required unless -dev-allow-plaintext: this service "+
 				"answers with sealed card numbers and holds the DEK that opens them")
@@ -136,6 +134,10 @@ func run() error {
 	if *showVersion {
 		fmt.Println("tok-vaultsvc", version)
 		return nil
+	}
+	// Refused before anything is opened: Vault's certificate is always verified.
+	if err := keys.CheckVaultSkipVerifyEnv(); err != nil {
+		return err
 	}
 
 	rt := obs.NewRuntime(obs.RuntimeConfig{
@@ -178,7 +180,6 @@ func run() error {
 		Token:                     *vaultToken,
 		TokenFile:                 *vaultTokenFile,
 		VaultCACertFile:           *vaultCACert,
-		VaultInsecureSkipTLS:      *vaultInsecure,
 		KeyFile:                   *keyFile,
 		AllowInsecureKeyFilePerms: *devInsecureKeyPerms,
 		RequireSecretFiles:        strict,
@@ -468,16 +469,4 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
-}
-
-// skipVerifyDefault is the -vault-insecure default from VAULT_SKIP_VERIFY,
-// parsed as a boolean; a value that is not one stops the service rather than
-// guess which way the operator meant it.
-func skipVerifyDefault() bool {
-	b, err := tlsconf.SkipVerifyFromEnv("VAULT_SKIP_VERIFY")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
-	return b
 }

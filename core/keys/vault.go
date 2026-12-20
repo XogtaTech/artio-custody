@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -97,17 +98,45 @@ type VaultConfig struct {
 	RoleID   string
 	SecretID string
 
-	// CACertFile pins the CA that signed Vault's certificate. Without it the
-	// system roots are used, which in an on-prem estate usually means the
-	// connection is not actually verified against anything meaningful.
+	// CACertFile is the CA that signed Vault's certificate (VAULT_CACERT,
+	// -vault-ca-cert). Without it the system roots are used. The chain and
+	// the host name are always verified: there is no option to skip either,
+	// because an unverified connection to the key custodian is a
+	// machine-in-the-middle away from being the whole compromise.
 	CACertFile string
 
-	// InsecureSkipVerify disables certificate verification. Development only:
-	// an unverified connection to the key custodian is a machine-in-the-middle
-	// away from being the whole compromise.
-	InsecureSkipVerify bool
-
 	Timeout time.Duration
+}
+
+// VaultSkipVerifyEnv is the variable Vault's own clients read as "do not
+// verify the Vault's certificate".
+const VaultSkipVerifyEnv = "VAULT_SKIP_VERIFY"
+
+// ErrVaultSkipVerify is what VAULT_SKIP_VERIFY=true gets.
+var ErrVaultSkipVerify = errors.New("keys: VAULT_SKIP_VERIFY=true is refused: Artio always verifies the " +
+	"Vault's certificate and name. Set VAULT_CACERT (or -vault-ca-cert) to the CA that signed it " +
+	"(a development Vault started with `vault server -dev-tls` prints the path of its CA), and unset " +
+	"VAULT_SKIP_VERIFY")
+
+// CheckVaultSkipVerifyEnv refuses VAULT_SKIP_VERIFY=true. Artio always
+// verifies the Vault it fetches keys from, so a true value is refused rather
+// than ignored: the operator learns that it has no effect and what to do
+// instead. Unset, empty or false is fine; a value strconv.ParseBool does not
+// accept is refused rather than guessed at. The services call it at startup,
+// before any connection, and NewVaultProvider calls it again.
+func CheckVaultSkipVerifyEnv() error {
+	v := strings.TrimSpace(os.Getenv(VaultSkipVerifyEnv))
+	if v == "" {
+		return nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return fmt.Errorf("keys: %s=%q is not a boolean (use true or false)", VaultSkipVerifyEnv, v)
+	}
+	if b {
+		return ErrVaultSkipVerify
+	}
+	return nil
 }
 
 // NewVaultProvider connects to Vault.
@@ -131,7 +160,11 @@ func NewVaultProvider(ctx context.Context, cfg VaultConfig) (*VaultProvider, err
 		return nil, errors.New("keys: Vault needs either a token or an AppRole role_id and secret_id")
 	}
 
-	tlsCfg := &tls.Config{MinVersion: tlsconf.OutsideMinVersion()} // nosemgrep: problem-based-packs.insecure-transport.go-stdlib.bypass-tls-verification.bypass-tls-verification -- operator opt-in (VAULT_SKIP_VERIFY), logged as a warning at startup
+	if err := CheckVaultSkipVerifyEnv(); err != nil {
+		return nil, err
+	}
+
+	tlsCfg := &tls.Config{MinVersion: tlsconf.OutsideMinVersion()}
 	if cfg.CACertFile != "" {
 		pem, err := os.ReadFile(cfg.CACertFile)
 		if err != nil {
@@ -143,10 +176,6 @@ func NewVaultProvider(ctx context.Context, cfg VaultConfig) (*VaultProvider, err
 		}
 		tlsCfg.RootCAs = pool
 	}
-	if cfg.InsecureSkipVerify {
-		tlsCfg.InsecureSkipVerify = true // #nosec G402 -- operator opt-in (VAULT_SKIP_VERIFY), logged as a warning at startup
-	}
-
 	p := &VaultProvider{
 		addr:   cfg.Address,
 		mount:  cfg.Mount,
