@@ -26,4 +26,4 @@ require (
 	google.golang.org/protobuf v1.34.2 // indirect
 )
 
-replace github.com/hamba/avro/v2 => github.com/xogtatech/avro/v2 v2.31.0-artio.1
+replace github.com/hamba/avro/v2 => github.com/xogtatech/avro/v2 v2.31.0-artio.2
