@@ -2,6 +2,17 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## Unreleased
+
+### Security
+- `fileio` decodes Avro with `github.com/xogtatech/avro/v2` v2.31.0-artio.1, a
+  XogtaTech fork of `github.com/hamba/avro/v2` v2.31.0 with backported fixes for
+  GO-2026-5046 (CPU exhaustion), GO-2026-5047 (integer overflow) and
+  GO-2026-5048 (unbounded map allocation), selected by a `replace` in
+  `fileio/go.mod`. Upstream hamba is archived with no fixed release. govulncheck
+  no longer reports the three. avroguard still checks every block first. The
+  fork is dropped when hamba publishes a fixed release.
+
 ## v1.4.0
 
 ### Added
