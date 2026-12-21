@@ -71,9 +71,16 @@ func (g *Gateway) handleRevealExport(w http.ResponseWriter, r *http.Request) {
 		malformed("malformed request body")
 		return
 	}
-	a.ev.Purpose, a.ev.Column, a.ev.Class, a.ev.QueryID = req.Purpose, req.Column, req.Class, req.QueryID
-	a.ev.Recipient = req.RecipientName
 	a.ev.Requested = len(req.Tokens)
+	if !reveal.CallerText(req.Column, reveal.MaxColumnLength) ||
+		(req.QueryID != "" && !reveal.CallerText(req.QueryID, reveal.MaxLabelLength)) ||
+		(req.RecipientName != "" && !reveal.CallerText(req.RecipientName, reveal.MaxLabelLength)) {
+		malformed(fmt.Sprintf("column (up to %d bytes), query_id and recipient_name (up to %d) are printable text",
+			reveal.MaxColumnLength, reveal.MaxLabelLength))
+		return
+	}
+	a.ev.Purpose, a.ev.Column, a.ev.Class, a.ev.QueryID = req.Purpose, req.Column, req.Class, req.QueryID
+	a.ev.RecipientLabel = req.RecipientName
 
 	// Everything the caller could get wrong is checked before the grant is
 	// charged.
@@ -92,15 +99,14 @@ func (g *Gateway) handleRevealExport(w http.ResponseWriter, r *http.Request) {
 		seen[t] = struct{}{}
 	}
 	a.ev.Distinct = len(seen)
-	if strings.TrimSpace(req.RecipientName) == "" {
-		malformed("recipient_name is required: it names the key on the manifest and the audit line")
-		return
-	}
 	recipientKey, ok := parseRecipientKey(req.RecipientKey)
 	if !ok {
 		malformed("recipient_key is not a hex MLKEM768-X25519 public key")
 		return
 	}
+	// The recipient is the key, by its fingerprint, which the grant checks.
+	// recipient_name is the caller's label for it and decides nothing.
+	a.ev.Recipient = reveal.RecipientFingerprint(recipientKey)
 	if req.TTLSeconds < 0 {
 		malformed("ttl_seconds is negative")
 		return
@@ -108,7 +114,7 @@ func (g *Gateway) handleRevealExport(w http.ResponseWriter, r *http.Request) {
 
 	// The grant names the keys its exports may be sealed to; any other is
 	// refused before anything is charged or fetched.
-	grant, err := g.cfg.Reveal.Authorize(r.Context(), id, reveal.Request{
+	spend, err := g.cfg.Reveal.AuthorizeSpend(r.Context(), id, reveal.Request{
 		Purpose: req.Purpose, Column: req.Column, Class: req.Class, Rows: len(req.Tokens),
 		Export: true, RecipientKey: recipientKey,
 	})
@@ -116,10 +122,19 @@ func (g *Gateway) handleRevealExport(w http.ResponseWriter, r *http.Request) {
 		a.refused(w, err)
 		return
 	}
+	grant := spend.Grant
 	a.ev.Grant = grant
+	// refund gives the grant back what an export that sealed nothing (or
+	// sealed fewer rows than asked) did not reveal.
+	refund := func(n int, failed bool) {
+		if rerr := g.cfg.Reveal.Refund(r.Context(), spend, n, failed); rerr != nil {
+			g.log.Error("reveal refund failed; the grant stays charged", "error", rerr, "request_id", a.ev.RequestID)
+		}
+	}
 
 	resp, err := g.exportUpstream(r.Context(), req, g.cfg.Reveal.Approvers(grant))
 	if err != nil {
+		refund(len(req.Tokens), false)
 		g.log.Error("reveal export failed", "error", err, "request_id", a.ev.RequestID)
 		a.done(http.StatusBadGateway, reveal.OutcomeFailed, "upstream")
 		g.revealFail(w, http.StatusBadGateway, "vault unavailable", "upstream")
@@ -130,14 +145,16 @@ func (g *Gateway) handleRevealExport(w http.ResponseWriter, r *http.Request) {
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusForbidden:
+		refund(len(req.Tokens), false)
 		// vaultsvc answers 403 for missing approvals and for its own
-		// authorisation of the gateway (capability, ceiling). Only the first
-		// is the caller's to fix; the second is this deployment's.
+		// authorisation of the gateway (capability, ceiling, or a gateway
+		// principal without vault:export:grant-approvals). Only the first
+		// is the caller's to fix; the rest are this deployment's.
 		var body struct {
 			Error string `json:"error"`
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body)
-		if strings.Contains(body.Error, "approval") {
+		if strings.Contains(body.Error, "requires additional approval") {
 			a.done(http.StatusForbidden, reveal.OutcomeRefused, reveal.ReasonApproval)
 			g.respond(w, http.StatusForbidden, map[string]any{
 				"error": fmt.Sprintf("export requires two approvers on the grant above %d rows",
@@ -151,10 +168,12 @@ func (g *Gateway) handleRevealExport(w http.ResponseWriter, r *http.Request) {
 		g.revealFail(w, http.StatusBadGateway, "vault refused the gateway", "upstream")
 		return
 	case http.StatusBadRequest:
+		refund(len(req.Tokens), true)
 		a.done(http.StatusBadRequest, reveal.OutcomeRefused, reveal.ReasonMalformed)
 		g.revealFail(w, http.StatusBadRequest, "export refused by the vault as malformed", reveal.ReasonMalformed)
 		return
 	default:
+		refund(len(req.Tokens), false)
 		g.log.Error("vaultsvc export answered", "status", resp.StatusCode, "request_id", a.ev.RequestID)
 		a.done(http.StatusBadGateway, reveal.OutcomeFailed, "upstream")
 		g.revealFail(w, http.StatusBadGateway, "vault unavailable", "upstream")
@@ -189,7 +208,8 @@ func (g *Gateway) handleRevealExport(w http.ResponseWriter, r *http.Request) {
 	case nMissing > 0:
 		// A token with no card behind it is a security event (section 7).
 		// The artifact is well formed; the trailer and this line say it is
-		// short.
+		// short. The missing rows were not revealed and are refunded.
+		refund(nMissing, true)
 		a.done(http.StatusOK, reveal.OutcomeFailed, "missing")
 	default:
 		a.done(http.StatusOK, reveal.OutcomeAllowed, "")

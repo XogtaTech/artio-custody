@@ -218,7 +218,7 @@ cat > "$STATE/vault-principals.json" <<'EOF'
   "gateway-to-vault-credential-000001": {
     "Name": "gateway",
     "Capabilities": ["vault:fetch", "vault:fetch:bulk", "vault:attributes", "vault:attributes:bin",
-                     "vault:reveal-state"],
+                     "vault:reveal-state", "vault:export:grant-approvals"],
     "MaxRows": 1000, "MaxRowsBulk": 1000000, "CDEAttested": true
   },
   "vault-export-credential-00000001": {
@@ -260,7 +260,10 @@ EOF
 # counters live in vaultsvc's database, behind vault:reveal-state, which the
 # gateway's vault principal holds; it also holds
 # vault:fetch:bulk with MaxRowsBulk for that call, and keeps MaxRows 1000 for
-# the fetches behind /v1/reveal/detokenize.
+# the fetches behind /v1/reveal/detokenize. vault:export:grant-approvals lets
+# it pass the grant's approved_by as the export's approvals; any other
+# principal's exports above 10,000 rows need approval records
+# (POST /v1/export/approvals) made by approvers with vault:export:approve.
 gorun golang:1.26-alpine go run ./core/cmd/revealtoken -keygen \
   -key "$STATE/reveal-issuer.pem" -jwks "$STATE/reveal-jwks.json"
 REVEAL_NOT_AFTER=$(date -u -v+7d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+7 days' +%Y-%m-%dT%H:%M:%SZ)

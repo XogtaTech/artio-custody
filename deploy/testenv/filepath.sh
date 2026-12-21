@@ -119,7 +119,7 @@ printf '%s' "$EXPORT_CRED" | put_secret tok-cred-export credential
 rc=$(PARSER_CRED_VOLUME=tok-cred-export run_parser xogtatech/artio-custody-fileexport \
   -in /data/out.parquet -out /data/sealed.bin -endpoint "$VAULT_URL" \
   -token-column token -recipient-key /data/rcpt.pub -recipient-name analytics \
-  -approvals alice,bob -credential-file /run/secrets/credential)
+  -credential-file /run/secrets/credential)
 if [ "$rc" = "0" ]; then
   pass "export sealed the rows: $(tr -d '\r' <"$WORK/.job.out" | grep -o 'rows=[0-9]*' | head -1)"
 else

@@ -16,6 +16,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -50,8 +51,9 @@ func run() error {
 		endpoint       = flag.String("endpoint", "", "vault service base URL, e.g. https://tok-vaultsvc:8443")
 		tokenColumn    = flag.String("token-column", "token", "token column in the input")
 		recipientFile  = flag.String("recipient-key", "", "recipient MLKEM768-X25519 public key file (1,216 raw bytes or hex)")
-		recipientName  = flag.String("recipient-name", "", "recipient identity for the manifest")
-		approvals      = flag.String("approvals", "", "comma-separated approver identities")
+		recipientName  = flag.String("recipient-name", "", "a label for the recipient, logged; the manifest names the key by its fingerprint")
+		approvalIDs    = flag.String("approval-ids", "", "comma-separated approval ids, each recorded by an approver with POST /v1/export/approvals (needed above 10,000 rows)")
+		printDigest    = flag.Bool("print-digest", false, "print the rows and tokens_sha256 an approver approves this export by, and exit")
 		ttl            = flag.Duration("ttl", 0, "artifact lifetime; 0 uses the policy default")
 		credential     = flag.String("credential", os.Getenv("VAULT_EXPORT_CREDENTIAL"), "bearer credential for the endpoint, inline; refused unless -allow-env-secrets, use -credential-file")
 		credentialFile = flag.String("credential-file", os.Getenv("VAULT_EXPORT_CREDENTIAL_FILE"), "owner-only file holding the bearer credential")
@@ -79,6 +81,18 @@ func run() error {
 	}
 	credential = &cred
 
+	if *printDigest {
+		if *in == "" {
+			return errors.New("-print-digest needs -in")
+		}
+		tokens, err := readTokenColumn(*in, *tokenColumn, *batchRows)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"rows": len(tokens), "tokens_sha256": exportDigest(tokens),
+		})
+	}
 	if *in == "" || *out == "" || *endpoint == "" || *recipientFile == "" {
 		return errors.New("-in, -out, -endpoint and -recipient-key are required")
 	}
@@ -123,7 +137,7 @@ func run() error {
 		"tokens":         tokens,
 		"recipient_key":  recipientHex,
 		"recipient_name": *recipientName,
-		"approvals":      splitCSV(*approvals),
+		"approval_ids":   splitCSV(*approvalIDs),
 		"ttl_seconds":    int(ttl.Seconds()),
 	})
 	if err != nil {
@@ -309,4 +323,17 @@ func buildClient(timeout time.Duration, certFile, keyFile, caFile string) (*http
 	}
 	tr.TLSClientConfig = tlsCfg
 	return &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: refuseRedirect}, nil
+}
+
+// exportDigest is vaultsvc.ExportDigest, which this process does not import
+// (its imports are fileio and the standard library): the hex SHA-256 of the
+// tokens as sent, lower case, each followed by a newline. An approval names
+// the export by it.
+func exportDigest(tokens []string) string {
+	h := sha256.New()
+	for _, t := range tokens {
+		h.Write([]byte(strings.ToLower(t)))
+		h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

@@ -46,11 +46,23 @@ func TestRevealStateRoutesShareOneDatabase(t *testing.T) {
 	a, b := replica(), replica()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	charge := func(rows int) map[string]any {
-		return map[string]any{"grant": "recon", "rows": rows, "max": 100, "window_us": time.Hour.Microseconds(), "now": now}
+		return map[string]any{"grant": "recon", "rows": rows, "max": 100, "window_us": time.Hour.Microseconds(), "now": now,
+			"clear_max": 1000, "max_failed": 1000}
 	}
 
-	if status, out := post(t, a, "/v1/reveal/state/charge", "gw-cred", charge(60)); status != 200 || out["refused"] != "" {
+	status, out := post(t, a, "/v1/reveal/state/charge", "gw-cred", charge(60))
+	if status != 200 || out["refused"] != "" {
 		t.Fatalf("a: %d %v", status, out)
+	}
+	slot := out["slot"]
+	// A charge that revealed nothing is refunded, on another replica.
+	if status, out := post(t, a, "/v1/reveal/state/charge", "gw-cred", charge(30)); status != 200 || out["refused"] != "" {
+		t.Fatalf("a, second: %d %v", status, out)
+	}
+	if status, out := post(t, b, "/v1/reveal/state/refund", "gw-cred", map[string]any{
+		"grant": "recon", "window_us": time.Hour.Microseconds(), "slot": slot, "rows": 30, "failed": 30, "now": now,
+	}); status != 200 || out["refunded"] != true {
+		t.Fatalf("b, refund: %d %v", status, out)
 	}
 	if status, out := post(t, b, "/v1/reveal/state/charge", "gw-cred", charge(41)); status != 200 || out["refused"] != "volume" {
 		t.Fatalf("b above the shared ceiling: %d %v", status, out)
@@ -68,6 +80,8 @@ func TestRevealStateRoutesShareOneDatabase(t *testing.T) {
 		"no credential":      {"", charge(1), http.StatusUnauthorized},
 		"no capability":      {"fetch-cred", charge(1), http.StatusForbidden},
 		"unknown field":      {"gw-cred", map[string]any{"grant": "recon", "rows": 1, "max": 1, "window_us": 1, "now": now, "x": 1}, http.StatusBadRequest},
+		"no clear ceiling":   {"gw-cred", map[string]any{"grant": "recon", "rows": 1, "max": 1, "window_us": 1, "now": now, "max_failed": 1}, http.StatusBadRequest},
+		"no failure ceiling": {"gw-cred", map[string]any{"grant": "recon", "rows": 1, "max": 1, "window_us": 1, "now": now, "clear_max": 1}, http.StatusBadRequest},
 		"no window":          {"gw-cred", map[string]any{"grant": "recon", "rows": 1, "max": 1, "now": now}, http.StatusBadRequest},
 		"run key not a hash": {"gw-cred", map[string]any{"grant": "recon", "rows": 1, "max": 1, "window_us": 1, "now": now, "run": "issuer/run-7"}, http.StatusBadRequest},
 	} {

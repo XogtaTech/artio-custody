@@ -305,8 +305,14 @@ docker run --rm --network tok-app -v /feeds:/data \
   xogtatech/artio-custody-fileexport \
   -in /data/tokens.parquet -out /data/pans.sealed -endpoint https://tok-vaultsvc:8443 \
   -token-column token -recipient-key /data/recipient.pub -recipient-name analytics \
-  -approvals alice,bob -credential-file /run/secrets/credential
+  -approval-ids "$APPROVAL_A,$APPROVAL_B" -credential-file /run/secrets/credential
 ```
+
+Above 10,000 rows the export needs two approval records, each made by an
+approver with their own credential (`vault:export:approve`) through
+`POST /v1/export/approvals` for this requester, recipient key and token list
+(`fileexport -print-digest` prints its `rows` and `tokens_sha256`); see the
+user guide. Approver names typed into a request are refused.
 
 The client reads the token column and calls `POST /v1/export` on the vault
 service, which decrypts and re-seals the PANs to the recipient's MLKEM768-X25519

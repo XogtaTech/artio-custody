@@ -171,16 +171,23 @@ func (f *fakeVault) serveRevealState(t *testing.T, w http.ResponseWriter, r *htt
 		return
 	}
 	var req struct {
-		Grant      string    `json:"grant"`
-		Rows       int64     `json:"rows"`
-		Max        int64     `json:"max"`
-		WindowUS   int64     `json:"window_us"`
-		Rate       float64   `json:"rate"`
-		Burst      float64   `json:"burst"`
-		Run        string    `json:"run"`
-		RunExpires time.Time `json:"run_expires"`
-		BulkAbove  int64     `json:"bulk_above"`
-		Now        time.Time `json:"now"`
+		Grant          string    `json:"grant"`
+		Rows           int64     `json:"rows"`
+		Max            int64     `json:"max"`
+		WindowUS       int64     `json:"window_us"`
+		Export         bool      `json:"export"`
+		ClearMax       int64     `json:"clear_max"`
+		ExportApproved bool      `json:"export_approved"`
+		ExportMax      int64     `json:"export_max"`
+		MaxFailed      int64     `json:"max_failed"`
+		Rate           float64   `json:"rate"`
+		Burst          float64   `json:"burst"`
+		Run            string    `json:"run"`
+		RunExpires     time.Time `json:"run_expires"`
+		BulkAbove      int64     `json:"bulk_above"`
+		Slot           int64     `json:"slot"`
+		Failed         int64     `json:"failed"`
+		Now            time.Time `json:"now"`
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -191,16 +198,36 @@ func (f *fakeVault) serveRevealState(t *testing.T, w http.ResponseWriter, r *htt
 	}
 	win := time.Duration(req.WindowUS) * time.Microsecond
 	w.Header().Set("Content-Type", "application/json")
-	if r.URL.Path == "/v1/reveal/state/used" {
+	switch r.URL.Path {
+	case "/v1/reveal/state/used":
 		n, _ := f.state.Used(r.Context(), req.Grant, win, req.Now)
 		json.NewEncoder(w).Encode(map[string]any{"used": n})
 		return
+	case "/v1/reveal/state/refund":
+		err := f.state.Refund(r.Context(), reveal.Refund{
+			Grant: req.Grant, Window: win, Slot: req.Slot, Rows: req.Rows, Export: req.Export,
+			Run: req.Run, Failed: req.Failed, Now: req.Now,
+		})
+		if err != nil {
+			t.Errorf("refund: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"refunded": true})
+		return
 	}
-	out, _ := f.state.Charge(r.Context(), reveal.Charge{
-		Grant: req.Grant, Rows: req.Rows, Max: req.Max, Window: win, Rate: req.Rate, Burst: req.Burst,
+	out, err := f.state.Charge(r.Context(), reveal.Charge{
+		Grant: req.Grant, Rows: req.Rows, Max: req.Max, Window: win, Export: req.Export,
+		ClearMax: req.ClearMax, ExportApproved: req.ExportApproved, ExportMax: req.ExportMax,
+		MaxFailed: req.MaxFailed, Rate: req.Rate, Burst: req.Burst,
 		Run: req.Run, RunExpires: req.RunExpires, BulkAbove: req.BulkAbove, Now: req.Now,
 	})
-	json.NewEncoder(w).Encode(map[string]any{"refused": out.Refused, "retry_after_us": out.RetryAfter.Microseconds()})
+	if err != nil {
+		t.Errorf("charge: %v", err)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]any{"refused": out.Refused, "retry_after_us": out.RetryAfter.Microseconds(), "slot": out.Slot})
 }
 
 type revealSetup struct {
@@ -432,15 +459,19 @@ func TestRevealCountersAreSharedAcrossGateways(t *testing.T) {
 	if status, out, _ := post(t, b, "/v1/reveal/detokenize", runA, revealBody(tok(4), tok(5))); status != 403 || out["reason"] != "bulk" {
 		t.Fatalf("b, bulk_above across replicas: %d %v", status, out)
 	}
-	// A third replica, started after the first charge, sees it.
+	// A third replica, started after the first charge, sees it: the grant
+	// has revealed 3 of its 4 in the clear.
 	c := gateway()
 	runB := identityTokenForRun(t, "payments/recon", "run-b")
-	if status, out, _ := post(t, c, "/v1/reveal/detokenize", runB, revealBody(tok(1), tok(2), tok(3))); status != 200 {
+	if status, out, _ := post(t, c, "/v1/reveal/detokenize", runB, revealBody(tok(1), tok(2))); status != 403 || out["reason"] != "bulk" {
+		t.Fatalf("c, the grant's bulk_above across replicas: %d %v", status, out)
+	}
+	if status, out, _ := post(t, c, "/v1/reveal/detokenize", runB, revealBody(tok(1))); status != 200 {
 		t.Fatalf("c: %d %v", status, out)
 	}
-	// 6 of 6 spent across three replicas.
+	// 4 of 4 in the clear across three replicas, whatever the run.
 	runC := identityTokenForRun(t, "payments/recon", "run-c")
-	if status, out, _ := post(t, b, "/v1/reveal/detokenize", runC, revealBody(tok(9))); status != 403 || out["reason"] != "volume" {
-		t.Fatalf("b, volume across replicas: %d %v", status, out)
+	if status, out, _ := post(t, b, "/v1/reveal/detokenize", runC, revealBody(tok(9))); status != 403 || out["reason"] != "bulk" {
+		t.Fatalf("b, the grant's bulk_above spent elsewhere: %d %v", status, out)
 	}
 }

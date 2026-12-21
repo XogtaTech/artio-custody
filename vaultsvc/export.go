@@ -71,7 +71,9 @@ var DefaultExportPolicy = ExportPolicy{
 type ExportRequest struct {
 	Tokens []token.Token
 
-	// RecipientName identifies the key, for the manifest and the audit.
+	// RecipientName is the caller's label for the key, logged as
+	// recipient_label. The manifest and the log name the recipient by the
+	// key's fingerprint, which nothing can mislabel.
 	RecipientName string
 
 	// RecipientKey is the public key the output is sealed to. The platform
@@ -130,7 +132,7 @@ func (v *Vault) Export(ctx context.Context, principal string, policy ExportPolic
 	stats.ExpiresAt = expiresAt
 
 	manifest := envelope.Manifest{
-		Recipient: req.RecipientName,
+		Recipient: RecipientFingerprint(req.RecipientKey),
 		Requester: principal,
 		RequestID: reqid.FromContext(ctx),
 		CreatedAt: start.UTC(),
@@ -189,7 +191,8 @@ func (v *Vault) Export(ctx context.Context, principal string, policy ExportPolic
 
 	v.log.Warn("bulk export written — this artifact is live cardholder data",
 		"principal", principal,
-		"recipient", req.RecipientName,
+		"recipient", manifest.Recipient,
+		"recipient_label", req.RecipientName,
 		"rows", stats.Rows,
 		"missing", stats.Missing,
 		"bytes", stats.Bytes,

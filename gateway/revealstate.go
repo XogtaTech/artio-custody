@@ -14,9 +14,10 @@ import (
 )
 
 // vaultRevealState keeps the reveal policy's grant counters in vaultsvc's
-// database, through POST /v1/reveal/state/charge and /used. The gateway holds
-// no database connection of its own, by design; vaultsvc already has one, and
-// the gateway already calls vaultsvc with its own credential. Every replica of
+// database, through POST /v1/reveal/state/charge, /refund and /used. The
+// gateway holds no database connection of its own, by design; vaultsvc
+// already has one, and the gateway already calls vaultsvc with its own
+// credential. Every replica of
 // the gateway charges the same rows, so a ceiling is one ceiling, and a
 // restart of the gateway resets nothing.
 //
@@ -58,9 +59,12 @@ func (s *vaultRevealState) Charge(ctx context.Context, c reveal.Charge) (reveal.
 	var out struct {
 		Refused      string `json:"refused"`
 		RetryAfterUS int64  `json:"retry_after_us"`
+		Slot         int64  `json:"slot"`
 	}
 	body := map[string]any{
 		"grant": c.Grant, "rows": c.Rows, "max": c.Max, "window_us": c.Window.Microseconds(),
+		"export": c.Export, "clear_max": c.ClearMax, "export_approved": c.ExportApproved,
+		"export_max": c.ExportMax, "max_failed": c.MaxFailed,
 		"rate": c.Rate, "burst": c.Burst, "bulk_above": c.BulkAbove, "now": c.Now.UTC(),
 	}
 	if c.Run != "" {
@@ -70,11 +74,25 @@ func (s *vaultRevealState) Charge(ctx context.Context, c reveal.Charge) (reveal.
 		return reveal.Outcome{}, err
 	}
 	switch out.Refused {
-	case "", reveal.RefusedVolume, reveal.RefusedRate, reveal.RefusedBulk:
+	case "", reveal.RefusedVolume, reveal.RefusedRate, reveal.RefusedBulk, reveal.RefusedApproval, reveal.RefusedFailures:
 	default:
 		return reveal.Outcome{}, fmt.Errorf("vaultsvc reveal state refused %q", out.Refused)
 	}
-	return reveal.Outcome{Refused: out.Refused, RetryAfter: time.Duration(out.RetryAfterUS) * time.Microsecond}, nil
+	return reveal.Outcome{Refused: out.Refused, RetryAfter: time.Duration(out.RetryAfterUS) * time.Microsecond, Slot: out.Slot}, nil
+}
+
+func (s *vaultRevealState) Refund(ctx context.Context, r reveal.Refund) error {
+	var out struct {
+		Refunded bool `json:"refunded"`
+	}
+	body := map[string]any{
+		"grant": r.Grant, "window_us": r.Window.Microseconds(), "slot": r.Slot, "rows": r.Rows,
+		"export": r.Export, "failed": r.Failed, "now": r.Now.UTC(),
+	}
+	if r.Run != "" {
+		body["run"] = r.Run
+	}
+	return s.call(ctx, "/v1/reveal/state/refund", body, &out)
 }
 
 func (s *vaultRevealState) Used(ctx context.Context, grant string, window time.Duration, now time.Time) (int64, error) {
