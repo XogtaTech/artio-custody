@@ -40,6 +40,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xogtatech/artio-custody/core/keys"
+	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/rotatesvc"
 	"github.com/xogtatech/artio-keyring/core/hygiene"
 )
@@ -140,11 +141,16 @@ func run() error {
 			keys.AllowEnvSecretsUsage)
 		vaultCACert = fs.String("vault-ca-cert", os.Getenv("VAULT_CACERT"),
 			"CA bundle that signed Vault's certificate; chain and host name are always verified")
-		yes = fs.Bool("yes", false, "skip the confirmation prompt for destructive phases")
+		allowLoopbackHTTP = fs.Bool(tlsconf.AllowLoopbackHTTPFlag, false, tlsconf.AllowLoopbackHTTPUsage)
+		yes               = fs.Bool("yes", false, "skip the confirmation prompt for destructive phases")
 	)
 	fs.Parse(os.Args[2:])
 	// Refused before anything is opened: Vault's certificate is always verified.
 	if err := keys.CheckVaultSkipVerifyEnv(); err != nil {
+		return err
+	}
+	loopbackHTTP, err := tlsconf.LoopbackHTTPAllowed(*allowLoopbackHTTP)
+	if err != nil {
 		return err
 	}
 
@@ -226,6 +232,7 @@ func run() error {
 		Token:                     *vaultToken,
 		TokenFile:                 *vaultTokenFile,
 		VaultCACertFile:           *vaultCACert,
+		AllowLoopbackHTTP:         loopbackHTTP,
 		KeyFile:                   *keyFile,
 		AllowInsecureKeyFilePerms: *devInsecureKeyPerms,
 		RequireSecretFiles:        strict,

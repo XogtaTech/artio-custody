@@ -75,26 +75,26 @@ docker run --rm -v "$PWD":/src -w /src -v tok-b-shards:/shards golang:1.26-alpin
 docker run --rm -v tok-b-shards:/s alpine chown -R 65532:65532 /s >/dev/null
 site_secrets; site_b_secrets   # site B's DSN files name the standby
 
-docker run -d --name tok-b-hmac --network tok-secrets \
+docker run -d --name tok-b-hmac "${CA_MOUNT[@]}" --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-b-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \
-  xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock -vault-addr http://tok-vault:8200 \
+  xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock "${VAULT_LINK[@]}" \
   -vault-role-id "$HMAC_RID" "${HMAC_SECRETS[@]}" >/dev/null
 
-docker create --name tok-b-vaultsvc --network tok-app \
+docker create --name tok-b-vaultsvc "${TLS_MOUNT[@]}" --network tok-app \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-conf:/etc/tok:ro -v tok-b-cred-vaultsvc:/run/secrets:ro \
-  xogtatech/artio-custody-vaultsvc -addr 0.0.0.0:8443 \
-  -vault-addr http://tok-vault:8200 \
+  xogtatech/artio-custody-vaultsvc -addr 0.0.0.0:8443 $(serve_tls tok-b-vaultsvc) \
+  "${VAULT_LINK[@]}" \
   -vault-role-id "$VAULT_RID" "${VAULTSVC_SECRETS[@]}" \
   -principals /etc/tok/vault-principals.json >/dev/null
 docker network connect tok-data tok-b-vaultsvc
 docker network connect tok-secrets tok-b-vaultsvc
 docker start tok-b-vaultsvc >/dev/null
 
-docker create --name tok-b-gateway --network tok-edge \
+docker create --name tok-b-gateway "${CA_MOUNT[@]}" --network tok-edge \
   -v tok-conf:/etc/tok:ro -p "${GB_PORT}:8080" \
   xogtatech/artio-custody-gateway -addr 0.0.0.0:8080 \
-  -tokenize-upstream http://tok-b-tokenize:8081 \
-  -vault-upstream http://tok-b-vaultsvc:8443 \
+  -tokenize-upstream https://tok-b-tokenize:8081 \
+  -vault-upstream https://tok-b-vaultsvc:8443 -upstream-ca "$TLS_CA" \
   -principals /etc/tok/gw-principals.json \
   -upstream-credentials /etc/tok/gw-upstream.json \
   -tokenize-floor 100ms -dev-allow-plaintext >/dev/null
@@ -162,12 +162,12 @@ say "does the warm site take over without a restart?"
 # read-only database and rebuilt its delta when it started — so it may be
 # missing anything site A assigned since. This checks rather than assumes.
 docker rm -f tok-b-tokenize >/dev/null 2>&1
-docker create --name tok-b-tokenize --network tok-app \
+docker create --name tok-b-tokenize "${TLS_MOUNT[@]}" --network tok-app \
   -v tok-b-run:/run/tok -v tok-b-shards:/var/lib/tokenization/shards \
   -v tok-b-cred-tokenize:/run/secrets:ro \
-  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 "${TOKENIZE_SECRETS[@]}" \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 $(serve_tls tok-b-tokenize) "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
-  -partitions "$PARTITIONS" -vault-endpoint http://tok-b-vaultsvc:8443 \
+  -partitions "$PARTITIONS" -vault-endpoint https://tok-b-vaultsvc:8443 -vault-ca "$TLS_CA" \
   -dev-allow-unreplicated >/dev/null
 docker network connect tok-data tok-b-tokenize
 docker start tok-b-tokenize >/dev/null

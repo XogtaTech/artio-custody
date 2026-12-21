@@ -133,6 +133,13 @@ type StaticAuthenticator struct {
 // same reason vaultsvc does: section 13 makes it definitional that an
 // application receiving detokenized data is CDE, so granting it to an unattested
 // caller is a scope leak, and startup is the right time to catch that.
+// knownCapabilities are the capabilities a principal may name; any other
+// is a typo and refused at startup rather than silently granting nothing.
+var knownCapabilities = map[Capability]bool{
+	CapLookup: true, CapTokenize: true, CapBatchTokenize: true, CapDetokenize: true,
+	CapAttributes: true, CapAttributesBIN: true, CapReveal: true,
+}
+
 func NewStaticAuthenticator(principals map[string]Principal) (*StaticAuthenticator, error) {
 	byCred := make(map[string]Principal, len(principals))
 	for cred, p := range principals {
@@ -144,6 +151,11 @@ func NewStaticAuthenticator(principals map[string]Principal) (*StaticAuthenticat
 		}
 		if p.Name == "" {
 			return nil, errors.New("gateway: principal with no name")
+		}
+		for _, c := range p.Capabilities {
+			if !knownCapabilities[c] {
+				return nil, fmt.Errorf("gateway: %s names an unknown capability %q", p.Name, c)
+			}
 		}
 		if p.Has(CapDetokenize) && !p.CDEAttested {
 			return nil, fmt.Errorf("gateway: %s holds detokenize without CDE attestation; "+

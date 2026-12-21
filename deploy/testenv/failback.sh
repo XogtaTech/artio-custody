@@ -145,29 +145,29 @@ done
 # Bring site A's platform back up against it.
 docker rm -f tok-hmac tok-vaultsvc tok-tokenize tok-gateway >/dev/null 2>&1
 site_secrets   # site A's DSN files name tok-pg
-docker run -d --name tok-hmac --network tok-secrets \
+docker run -d --name tok-hmac "${CA_MOUNT[@]}" --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \
-  xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock -vault-addr http://tok-vault:8200 \
+  xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock "${VAULT_LINK[@]}" \
   -vault-role-id "$HMAC_RID" "${HMAC_SECRETS[@]}" >/dev/null
-docker create --name tok-vaultsvc --network tok-app \
+docker create --name tok-vaultsvc "${TLS_MOUNT[@]}" --network tok-app \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-conf:/etc/tok:ro -v tok-cred-vaultsvc:/run/secrets:ro \
-  xogtatech/artio-custody-vaultsvc -addr 0.0.0.0:8443 \
-  -vault-addr http://tok-vault:8200 \
+  xogtatech/artio-custody-vaultsvc -addr 0.0.0.0:8443 $(serve_tls tok-vaultsvc) \
+  "${VAULT_LINK[@]}" \
   -vault-role-id "$VAULT_RID" "${VAULTSVC_SECRETS[@]}" \
   -principals /etc/tok/vault-principals.json >/dev/null
 docker network connect tok-data tok-vaultsvc; docker network connect tok-secrets tok-vaultsvc
 docker start tok-vaultsvc >/dev/null
-docker create --name tok-tokenize --network tok-app \
+docker create --name tok-tokenize "${TLS_MOUNT[@]}" --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -v tok-cred-tokenize:/run/secrets:ro \
-  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 "${TOKENIZE_SECRETS[@]}" \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 $(serve_tls tok-tokenize) "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
-  -partitions "$PARTITIONS" -vault-endpoint http://tok-vaultsvc:8443 \
+  -partitions "$PARTITIONS" -vault-endpoint https://tok-vaultsvc:8443 -vault-ca "$TLS_CA" \
   -dev-allow-unreplicated >/dev/null
 docker network connect tok-data tok-tokenize; docker start tok-tokenize >/dev/null
-docker create --name tok-gateway --network tok-edge -v tok-conf:/etc/tok:ro \
+docker create --name tok-gateway "${CA_MOUNT[@]}" --network tok-edge -v tok-conf:/etc/tok:ro \
   -p "${GATEWAY_PORT}:8080" xogtatech/artio-custody-gateway -addr 0.0.0.0:8080 \
-  -tokenize-upstream http://tok-tokenize:8081 -vault-upstream http://tok-vaultsvc:8443 \
+  -tokenize-upstream https://tok-tokenize:8081 -vault-upstream https://tok-vaultsvc:8443 -upstream-ca "$TLS_CA" \
   -principals /etc/tok/gw-principals.json -upstream-credentials /etc/tok/gw-upstream.json \
   -tokenize-floor 100ms -dev-allow-plaintext >/dev/null
 docker network connect tok-app tok-gateway; docker start tok-gateway >/dev/null

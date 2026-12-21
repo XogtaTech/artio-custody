@@ -146,14 +146,26 @@ Authorization: Bearer <workload identity token>
   requested, keyed by the identity token's `run_id` (or its `jti`, or its
   `sub` when it has neither), and keeps the count until the token expires. A
   request that would take the run above it is refused **403** `bulk`,
-  "card numbers above 10000 per run leave only through the sealed export
+  "values above 10000 per run leave only through the sealed export
   (POST /v1/reveal/export)", and nothing is fetched.
+- **Counters are shared and durable.** The grant's volume window, its rate
+  bucket and each run's `bulk_above` count are rows in vaultsvc's Postgres
+  (`reveal_grant_window`, `reveal_grant_rate`, `reveal_run_count`), reached
+  through vaultsvc's `POST /v1/reveal/state/charge` and `/used` with the
+  gateway's vault credential. Every gateway replica charges the same rows, a
+  restarted gateway resumes them, and each increment checks its ceiling in the
+  statement that makes it, so two replicas racing for the last of a ceiling
+  cannot both pass. A request refused by one ceiling charges none. If the
+  counters cannot be reached the request is refused **503** `state` and
+  nothing is fetched. Replicas need synchronised clocks, as they already do
+  for identity-token expiry.
 - **Refusals** name the term that failed, in `reason`, and the closest grant
   in `grant`: `identity` (401), `no-grant`, `purpose`, `column`, `class`,
-  `expired`, `request-limit`, `volume`, `bulk` (403), `rate` (429 with
-  `Retry-After`), `malformed` (400). A token the vault does not hold is
-  **422** with no values at all, and a vaultsvc that cannot be reached is
-  **502**: there is never a partial answer.
+  `expired`, `request-limit`, `volume`, `bulk`, `recipient`, `approval`
+  (403), `rate` (429 with `Retry-After`), `malformed` (400). A token the vault
+  does not hold is **422** with no values at all; grant counters that cannot
+  be reached are **503** `state`, and a vaultsvc fetch that fails is **502**:
+  there is never a partial answer.
 - **Audit.** Every request, allowed or refused, is one `"msg":"reveal"` line on
   the gateway's log with `op` (`detokenize`, `check` or `export`), `outcome`,
   `reason`, `principal`, `issuer`, `purpose`, `column`, `class`, `grant`,
@@ -207,7 +219,13 @@ Trailer: X-Rows, X-Missing-Count
 
 - **Grant.** The grant must cover the purpose, column and class and be within
   its lifetime, and its volume window is charged with every token in the
-  export. The per-request ceiling, the rate and the run's `bulk_above` do not
+  export.
+- **Recipient bound to the grant.** The grant names the keys its exports may
+  be sealed to, in `recipients`: each a hex MLKEM768-X25519 public key or its
+  fingerprint, `sha256:` and the hex SHA-256 of the key's bytes. An export
+  whose `recipient_key` is not one of them is refused **403** `recipient`
+  before anything is charged or fetched, and a grant naming no recipients
+  cannot export. The per-request ceiling, the rate and the run's `bulk_above` do not
   apply: an export is one request, bounded by the grant's volume and by
   approvals.
 - **Approvals.** Above `bulk_above` tokens the grant must name two approvers
@@ -259,7 +277,8 @@ The policy is a JSON file the gateway loads with `-reveal-policy`:
     "purposes": ["chargeback"], "columns": ["raw.card_txn.card_number"], "classes": ["pci"],
     "max_rows_per_request": 10000, "max_rows": 500000, "window": "24h",
     "rate_per_second": 20000, "not_after": "2027-01-01T00:00:00Z",
-    "approved_by": ["risk-officer", "ciso"], "cde_attested": true
+    "approved_by": ["risk-officer", "ciso"], "cde_attested": true,
+    "recipients": ["sha256:3f6c...e1"]
   }],
   "bulk_above": 10000
 }
@@ -272,8 +291,10 @@ whose `max_rows` exceeds `dual_approval_above` must name two approvers, neither
 of them the principal. A policy that breaks any of these stops the gateway at
 startup. `bulk_above` (optional, default 10,000) is the per-run limit on
 `/v1/reveal/detokenize` and the export size above which a grant needs two
-approvers; Artio Keyring reads the same file and does not apply it. The volume
-window and the per-run counts are kept per gateway process. The design, and how
+approvers; Artio Keyring applies it the same way on `/v1/reveal/decrypt`. The
+policy file is decoded strictly: an unknown key is refused at startup, naming
+it. The counters live in vaultsvc's database (above), so the gateway's vault
+principal needs `vault:reveal-state` there as well. The design, and how
 the same grants serve Artio Keyring, is
 [artio-ingest ADR 0004](https://github.com/xogtatech/artio-ingest/blob/main/docs/adr/0004-the-reverse-path.md).
 
@@ -316,7 +337,7 @@ The PAN column is replaced by a token column; all other columns are preserved.
 
 ```
 filetokenize -in cards.parquet -out cards.tokenized.parquet \
-  -endpoint http://tokenize:8081 -pan-column pan -token-column token \
+  -endpoint https://tokenize:8081 -pan-column pan -token-column token \
   -credential-file ~/.config/artio/batch-credential
 ```
 
@@ -347,7 +368,7 @@ Bulk detokenize does **not** produce a plaintext file. It produces an artifact
 
 ```
 fileexport -in tokens.parquet -out pans.sealed \
-  -endpoint http://vaultsvc:8443 -token-column token \
+  -endpoint https://vaultsvc:8443 -token-column token \
   -recipient-key recipient.pub -recipient-name your-team \
   -approvals alice,bob \
   -credential-file ~/.config/artio/export-credential

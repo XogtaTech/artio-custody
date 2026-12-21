@@ -34,6 +34,10 @@ type ProviderConfig struct {
 	// chain and host name are always verified; there is no skip option.
 	VaultCACertFile string
 
+	// AllowLoopbackHTTP accepts an http VaultAddress to a loopback host, for
+	// development; see VaultConfig.AllowLoopbackHTTP.
+	AllowLoopbackHTTP bool
+
 	// KeyFile selects the development file provider. Ignored when a Vault
 	// address is set.
 	KeyFile                   string
@@ -100,6 +104,9 @@ func NewProvider(ctx context.Context, cfg ProviderConfig) (Provider, error) {
 		RoleID:     cfg.RoleID,
 		SecretID:   secretID,
 		CACertFile: cfg.VaultCACertFile,
+
+		AllowLoopbackHTTP: cfg.AllowLoopbackHTTP,
+		Logger:            log,
 	})
 	if err != nil {
 		return nil, err

@@ -17,6 +17,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,6 +39,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/vaultsvc"
+	"github.com/xogtatech/artio-custody/vaultsvc/revealstate"
 	"github.com/xogtatech/artio-custody/vaultsvc/vaultstore"
 	"github.com/xogtatech/artio-ingest/artio-obs"
 	"github.com/xogtatech/artio-keyring/core/hygiene"
@@ -100,7 +102,8 @@ func run() error {
 			keys.AllowEnvSecretsUsage)
 		vaultCACert = flag.String("vault-ca-cert", os.Getenv("VAULT_CACERT"),
 			"CA bundle that signed Vault's certificate; chain and host name are always verified")
-		certFile = flag.String("tls-cert", "",
+		allowLoopbackHTTP = flag.Bool(tlsconf.AllowLoopbackHTTPFlag, false, tlsconf.AllowLoopbackHTTPUsage)
+		certFile          = flag.String("tls-cert", "",
 			"server certificate. Required unless -dev-allow-plaintext: this service "+
 				"answers with sealed card numbers and holds the DEK that opens them")
 		tlsKeyFile = flag.String("tls-key", "", "server private key for -tls-cert")
@@ -137,6 +140,10 @@ func run() error {
 	}
 	// Refused before anything is opened: Vault's certificate is always verified.
 	if err := keys.CheckVaultSkipVerifyEnv(); err != nil {
+		return err
+	}
+	loopbackHTTP, err := tlsconf.LoopbackHTTPAllowed(*allowLoopbackHTTP)
+	if err != nil {
 		return err
 	}
 
@@ -180,6 +187,7 @@ func run() error {
 		Token:                     *vaultToken,
 		TokenFile:                 *vaultTokenFile,
 		VaultCACertFile:           *vaultCACert,
+		AllowLoopbackHTTP:         loopbackHTTP,
 		KeyFile:                   *keyFile,
 		AllowInsecureKeyFilePerms: *devInsecureKeyPerms,
 		RequireSecretFiles:        strict,
@@ -293,6 +301,17 @@ func run() error {
 		return err
 	}
 	handler.Observe(rt.Options())
+	// The gateway's reveal grant counters live in this database, so its
+	// replicas share one set and a restart keeps them. A schema without the
+	// tables is refused here rather than at the first reveal.
+	revealState, err := revealstate.New(pool)
+	if err != nil {
+		return err
+	}
+	if err := revealState.Ping(ctx); err != nil {
+		return err
+	}
+	handler.SetRevealState(revealState)
 
 	// Readiness: the database must answer, and a DEK must be loaded. The
 	// report names components, not versions — which DEK generations are
@@ -442,9 +461,16 @@ func loadPrincipals(path string) (vaultsvc.Authorizer, error) {
 	}
 	defer clear(raw)
 
+	// Strict: a misspelt key is an error naming it, never a field silently
+	// left at its zero value.
 	var table map[string]vaultsvc.Principal
-	if err := json.Unmarshal(raw, &table); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&table); err != nil {
 		return nil, fmt.Errorf("parsing principals: %w", err)
+	}
+	if dec.More() {
+		return nil, errors.New("parsing principals: trailing data after the JSON document")
 	}
 	return vaultsvc.NewStaticAuthorizer(table)
 }

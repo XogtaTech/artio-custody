@@ -21,6 +21,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 . .testenv/approle.env
+# shellcheck source=deploy/testenv/tls.sh
+. ./deploy/testenv/tls.sh
 # shellcheck source=deploy/testenv/secrets.sh
 . ./deploy/testenv/secrets.sh
 site_secrets   # idempotent: the same files up.sh wrote
@@ -54,12 +56,12 @@ by_version() {
 # The vault service, as up.sh starts it, with the DEK versions given.
 vaultsvc_with() {
   docker rm -f tok-vaultsvc >/dev/null
-  docker create --name tok-vaultsvc --network tok-app \
+  docker create --name tok-vaultsvc "${TLS_MOUNT[@]}" --network tok-app \
     --cap-add IPC_LOCK --ulimit memlock=-1 \
     -v tok-conf:/etc/tok:ro -v tok-cred-vaultsvc:/run/secrets:ro \
     xogtatech/artio-custody-vaultsvc \
-    -addr 0.0.0.0:8443 -admin-addr 0.0.0.0:9464 -dev-allow-plaintext \
-    -vault-addr http://tok-vault:8200 \
+    -addr 0.0.0.0:8443 -admin-addr 0.0.0.0:9464 $(serve_tls tok-vaultsvc) \
+    "${VAULT_LINK[@]}" \
     -vault-role-id "$VAULT_RID" "${VAULTSVC_SECRETS[@]}" \
     -principals /etc/tok/vault-principals.json "$@" >/dev/null
   docker network connect tok-data tok-vaultsvc
@@ -106,10 +108,10 @@ say "write the next DEK to Vault: a new KV version is the new key"
 # there too.
 . .testenv/keys.env
 new_dek=$(openssl rand -hex 32)
-docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault \
+docker exec -e VAULT_ADDR=http://127.0.0.1:8210 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault \
   vault kv put secret/tokenization/dek key="$new_dek" >/dev/null
 printf 'DEK_KEYS="%s %s"\n' "${DEK_KEYS:-$DEK_KEY}" "$new_dek" >> .testenv/keys.env
-OLD=$(docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault \
+OLD=$(docker exec -e VAULT_ADDR=http://127.0.0.1:8210 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault \
   vault kv metadata get -format=json secret/tokenization/dek | python3 -c 'import json,sys;print(json.load(sys.stdin)["data"]["current_version"])')
 NEW=$OLD; OLD=$((NEW - 1))
 ok "dek is now at v$NEW; the running service still seals under v$OLD"
@@ -123,10 +125,10 @@ ok "vault rows by DEK version: $(by_version)"
 
 say "rotate: vaultsvc -rotate-dek re-encrypts the v$OLD rows under v$NEW, online"
 name="dek-rot-$$"
-docker create --name "$name" --network tok-data \
+docker create --name "$name" "${CA_MOUNT[@]}" --network tok-data \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-cred-vaultsvc:/run/secrets:ro \
   xogtatech/artio-custody-vaultsvc \
-  -vault-addr http://tok-vault:8200 -vault-role-id "$VAULT_RID" "${VAULTSVC_SECRETS[@]}" \
+  "${VAULT_LINK[@]}" -vault-role-id "$VAULT_RID" "${VAULTSVC_SECRETS[@]}" \
   -dek-versions "$OLD,$NEW" -rotate-dek -rotate-from "$OLD" -rotate-operator "${ROTATE_OPERATOR:-testenv-rehearsal}" \
   -rotate-verify 200 >/dev/null
 docker network connect tok-secrets "$name"

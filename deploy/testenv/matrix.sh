@@ -12,6 +12,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 . .testenv/approle.env
+# shellcheck source=deploy/testenv/tls.sh
+. ./deploy/testenv/tls.sh
 
 G="http://127.0.0.1:${GATEWAY_PORT}"
 PASS=0; FAIL=0; ROWS=0
@@ -90,9 +92,9 @@ done
 say "vault service: identity × endpoint (8 cells)"
 vpost() {
   _args "$2"
-  printf '%s' "$3" | docker run --rm -i --network tok-app curlimages/curl:latest \
-    -s -o /dev/null -w '%{http_code}' \
-    -X POST "http://tok-vaultsvc:8443$1" "${ARGS[@]}" --data-binary @- 2>/dev/null
+  printf '%s' "$3" | docker run --rm -i --network tok-app "${CA_MOUNT[@]}" curlimages/curl:latest \
+    -s -o /dev/null -w '%{http_code}' --cacert "$TLS_CA" \
+    -X POST "https://tok-vaultsvc:8443$1" "${ARGS[@]}" --data-binary @- 2>/dev/null
 }
 TOKENIZE_CRED='tokenize-service-store-credential-01'
 GW_CRED='gateway-to-vault-credential-000001'
@@ -121,7 +123,7 @@ chk "gateway -> attributes with BIN" 200 "$(vpost /v1/attributes "$GW_CRED" "$BI
 
 # ======================================================= Vault approle × path =
 say "Vault: AppRole × key path (6 cells)"
-V="docker exec -e VAULT_ADDR=http://127.0.0.1:8200 tok-vault"
+V="docker exec -e VAULT_ADDR=http://127.0.0.1:8210 tok-vault"
 vread() {
   local tok; tok=$($V vault write -field=token auth/approle/login \
     role_id="$1" secret_id="$2" 2>/dev/null | tr -d '\r')
@@ -156,8 +158,8 @@ for c in reversed(body):
     s+=x; d=not d
 print(body+str((10-s%10)%10))")
   t=$(postbody /v1/tokenize "$CHECKOUT" "{\"pans\":[\"$pan\"]}" | sed 's/.*\["\([^"]*\)".*/\1/')
-  back=$(docker run --rm --network tok-app curlimages/curl:latest -s \
-    -X POST "http://tok-vaultsvc:8443/v1/fetch" -H "Authorization: Bearer $GW_CRED" \
+  back=$(docker run --rm --network tok-app "${CA_MOUNT[@]}" curlimages/curl:latest -s --cacert "$TLS_CA" \
+    -X POST "https://tok-vaultsvc:8443/v1/fetch" -H "Authorization: Bearer $GW_CRED" \
     -H 'Content-Type: application/json' -d "{\"tokens\":[\"$t\"]}" 2>/dev/null \
     | sed 's/.*"pan":"\([0-9]*\)".*/\1/')
   chk "$n-digit PAN round trip" "$pan" "$back"

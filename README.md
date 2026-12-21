@@ -56,9 +56,9 @@ The current release is v1.4.0 ([CHANGELOG.md](CHANGELOG.md)).
 | DEK rotation | done — `vaultsvc -rotate-dek` re-encrypts the vault online and resumably, opens a sample under the new DEK, and fails while rows remain under the old one; rehearsed by `deploy/testenv/rotate-dek.sh`. Detail below |
 | `k_index` rotation | done — `rotatesvc/cmd/rotate` covers the section 10.1 runbook; dual-write in hmacsvc and tokenize; 12 tests. Detail below |
 | Gateway (`gateway`) | done — TLS, authn, authz, rate limits, fixed-floor timing padding, audit; 26 tests |
-| Authorised reads (`POST /v1/reveal/detokenize`) | done — engines present a workload identity token (RS256, the issuer's JWKS) instead of a credential; a grant names principal, purpose, column, class, per-request and per-window ceilings, rate and expiry, and bulk grants need two approvers; one run reveals at most `bulk_above` card numbers (default 10,000); one audit line per request, allowed or refused, without values, with `op` naming the route. [User guide §3](docs/user-guide.md#reveal--authorised-reads-for-engines) |
+| Authorised reads (`POST /v1/reveal/detokenize`) | done — engines present a workload identity token (RS256, the issuer's JWKS) instead of a credential; a grant names principal, purpose, column, class, per-request and per-window ceilings, rate and expiry, and bulk grants need two approvers; one run reveals at most `bulk_above` card numbers (default 10,000); ceilings, rate and per-run counts are kept in vaultsvc's Postgres, so gateway replicas share them and a restart keeps them; one audit line per request, allowed or refused, without values, with `op` naming the route. [User guide §3](docs/user-guide.md#reveal--authorised-reads-for-engines) |
 | Grant check (`POST /v1/reveal/check`) | done — answers whether a grant covers a principal, purpose, column and class, with its expiry, ceilings, remaining volume and approver count; charges nothing; audited |
-| Sealed export under a grant (`POST /v1/reveal/export`) | done — the gateway authorises the export against the grant (volume charged; approvals from the grant's `approved_by`), calls vaultsvc's `/v1/export` with its own credential and streams the HPKE-sealed artifact back with `X-Rows`/`X-Missing-Count` trailers. The recipient opens it with `envtool -open` |
+| Sealed export under a grant (`POST /v1/reveal/export`) | done — the gateway authorises the export against the grant (volume charged; approvals from the grant's `approved_by`), refuses any recipient key the grant does not name, calls vaultsvc's `/v1/export` with its own credential and streams the HPKE-sealed artifact back with `X-Rows`/`X-Missing-Count` trailers. The recipient opens it with `envtool -open` |
 | Cross-service audit correlation | done — one request id joins the gateway and service trails |
 | HashiCorp Vault key provider | done — KV v2, AppRole, stdlib HTTP only |
 | TLS between services | supported — TLS 1.3 via `core/tlsconf` (`-tls-cert`, `-tls-key`, `-client-ca`); the test environment runs plaintext |
@@ -174,7 +174,8 @@ the main exclusions are these.
   reaches the Go heap in three places the hygiene does not cover
   ([deviations §5](docs/deviations.md)).
 - **The test environment** runs Vault in dev mode (in memory, auto-unsealed,
-  known root token) and has no TLS between services.
+  known root token); its service links are TLS with a CA made fresh by
+  `up.sh`.
 - **Not run in CI:** the containerised environment under `deploy/testenv` (its
   checks, drills, failback and rotation rehearsal), the load rig
   (`ARTIO_CUSTODY_LOAD`), and HashiCorp Vault itself, which the tests reach

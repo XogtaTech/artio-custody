@@ -23,7 +23,7 @@ G="http://127.0.0.1:${GATEWAY_PORT}"
 CHECKOUT='checkout-app-credential-0000000001'
 
 rotate() {
-  docker run --rm --network tok-data \
+  docker run --rm --network tok-data "${CA_MOUNT[@]}" \
     --cap-add IPC_LOCK --ulimit memlock=-1 \
     -v tok-shards:/shards -v tok-cred-rotate:/run/secrets:ro \
     --network-alias rotate-tmp \
@@ -34,7 +34,7 @@ rotate() {
 # network (Vault), so it is created rather than run.
 rotate_net() {
   local name="rot-$$-$RANDOM"
-  docker create --name "$name" --network tok-data \
+  docker create --name "$name" "${CA_MOUNT[@]}" --network tok-data \
     --cap-add IPC_LOCK --ulimit memlock=-1 \
     -v tok-shards:/shards -v tok-cred-rotate:/run/secrets:ro \
     "${ROTATE_SECRETS[@]}" \
@@ -45,7 +45,7 @@ rotate_net() {
   docker rm -f "$name" >/dev/null 2>&1
   return $code
 }
-VAULT_ARGS=(-vault-addr http://tok-vault:8200
+VAULT_ARGS=("${VAULT_LINK[@]}"
             -vault-role-id "$ROTATE_RID"
             -partitions "$PARTITIONS" -shard-dir /shards)
 
@@ -82,25 +82,25 @@ say "generate k2 in Vault — a new KV version IS the new generation"
 # reseed.sh restores every k_index version listed there, in order.
 . .testenv/keys.env
 k2=$(openssl rand -hex 32)
-docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault \
+docker exec -e VAULT_ADDR=http://127.0.0.1:8210 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault \
   vault kv put secret/tokenization/k_index key="$k2" >/dev/null
 printf 'K_INDEX_KEYS="%s %s"\n' "${K_INDEX_KEYS:-$K_INDEX_KEY}" "$k2" >> .testenv/keys.env
 ok "k_index now has 2 versions; the live service is still pinned to v1"
 
 say "A2: enable dual-write"
 docker rm -f tok-hmac tok-tokenize >/dev/null
-docker run -d --name tok-hmac --network tok-secrets \
+docker run -d --name tok-hmac "${CA_MOUNT[@]}" --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \
   xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock \
-  -vault-addr http://tok-vault:8200 \
+  "${VAULT_LINK[@]}" \
   -vault-role-id "$HMAC_RID" "${HMAC_SECRETS[@]}" \
   -key-version 1 -dual-write-versions 2 >/dev/null
-docker create --name tok-tokenize --network tok-app \
+docker create --name tok-tokenize "${TLS_MOUNT[@]}" --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -v tok-cred-tokenize:/run/secrets:ro \
-  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 "${TOKENIZE_SECRETS[@]}" \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 $(serve_tls tok-tokenize) "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
-  -partitions "$PARTITIONS" -vault-endpoint http://tok-vaultsvc:8443 \
+  -partitions "$PARTITIONS" -vault-endpoint https://tok-vaultsvc:8443 -vault-ca "$TLS_CA" \
   -dual-write-table pan_index_v2 -dual-write-key-version 2 >/dev/null
 docker network connect tok-data tok-tokenize
 docker start tok-tokenize >/dev/null
@@ -148,18 +148,18 @@ rotate_net smoke "${VAULT_ARGS[@]}" -k2-version 2 -sample 50 2>&1 \
 
 say "restart the live stack under k2 alone — as after C5 destroys k1"
 docker rm -f tok-hmac tok-tokenize >/dev/null
-docker run -d --name tok-hmac --network tok-secrets \
+docker run -d --name tok-hmac "${CA_MOUNT[@]}" --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \
   xogtatech/artio-custody-hmacsvc -socket /run/tok/hmac.sock \
-  -vault-addr http://tok-vault:8200 \
+  "${VAULT_LINK[@]}" \
   -vault-role-id "$HMAC_RID" "${HMAC_SECRETS[@]}" \
   -key-version 2 >/dev/null
-docker create --name tok-tokenize --network tok-app \
+docker create --name tok-tokenize "${TLS_MOUNT[@]}" --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -v tok-cred-tokenize:/run/secrets:ro \
-  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 "${TOKENIZE_SECRETS[@]}" \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 $(serve_tls tok-tokenize) "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
-  -partitions "$PARTITIONS" -vault-endpoint http://tok-vaultsvc:8443 >/dev/null
+  -partitions "$PARTITIONS" -vault-endpoint https://tok-vaultsvc:8443 -vault-ca "$TLS_CA" >/dev/null
 docker network connect tok-data tok-tokenize
 docker start tok-tokenize >/dev/null
 sleep 6

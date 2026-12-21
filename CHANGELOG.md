@@ -5,6 +5,45 @@ Earlier releases are described on the GitHub releases page.
 ## Unreleased
 
 ### Security
+- Artio's own links are https only. `-vault-addr`/`VAULT_ADDR` (hmacsvc,
+  vaultsvc, rotate), the tokenize service's `-vault-endpoint`, the gateway's
+  `-tokenize-upstream` and `-vault-upstream`, and the file tools' `-endpoint`
+  are refused at startup when they are plain http, before any connection. The
+  one exception is development: http to a loopback address (127.0.0.0/8,
+  `::1`, `localhost`) is accepted under `-allow-loopback-http` or
+  `ARTIO_ALLOW_LOOPBACK_HTTP=1`, with a `PLAINTEXT LINK` warning; http to any
+  other host is refused either way. The Vault client follows no redirect from
+  https to http. The upstream and endpoint flags no longer default to
+  `http://127.0.0.1:...`; they are required. Tests cover remote http refused,
+  loopback http refused without the flag and accepted and warned with it, and
+  https accepted.
+- Reveal grant counters are persisted and shared. The volume window, the rate
+  bucket and each run's `bulk_above` count were kept in the gateway's memory,
+  so a restart reset them and every replica granted the full ceiling again.
+  They are now rows in vaultsvc's Postgres (`reveal_grant_window`,
+  `reveal_grant_rate`, `reveal_run_count`, in the generated schema), reached
+  through vaultsvc's new `POST /v1/reveal/state/charge` and `/used` with the
+  gateway's vault credential and the new capability `vault:reveal-state`; the
+  gateway still holds no database connection. Each increment checks its
+  ceiling in the statement that makes it and one request's increments commit
+  together, so racing replicas cannot both take the last of a ceiling and a
+  refused request charges nothing. Counters that cannot be reached refuse the
+  reveal with 503 `state`. vaultsvc refuses to start on a schema without the
+  tables. Tests against Postgres: a restart keeps the counts, two instances
+  share one ceiling under concurrency, the bulk boundary holds across
+  instances, and three gateway replicas share one ceiling and one run count.
+- A sealed export's recipient is bound to its grant. A grant names the keys
+  its exports may be sealed to in `recipients` (a hex MLKEM768-X25519 key or
+  `sha256:<hex>` of it); `POST /v1/reveal/export` to any other key is refused
+  403 `recipient` before anything is charged or fetched, and a grant naming no
+  recipients cannot export.
+- Strict config: the gateway's principal and upstream-credential files and
+  vaultsvc's principal table refuse unknown keys and unknown capabilities,
+  naming them, instead of leaving a misspelt setting at its zero value. (The
+  reveal policy was already strict.)
+- `deploy/testenv` runs every service link over TLS: `core/cmd/testcerts`
+  makes an estate CA and per-service certificates at `up.sh` time, into Docker
+  volumes only; Vault listens with its certificate.
 - The vault store refuses a DEK version outside 1..2147483647 (the range of
   the `dek_version` column) on write, rewrite and rotation scan, instead of
   letting it wrap into a different version and record ciphertext no key could

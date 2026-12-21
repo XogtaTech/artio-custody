@@ -219,9 +219,9 @@ including Postgres with synchronous replication to a standby.
 
 ### Key flags per service
 
-- **gateway**: `-tokenize-upstream`, `-vault-upstream`, `-principals`,
-  `-upstream-credentials`, `-tokenize-floor 100ms`, `-tls-cert`/`-tls-key` (prod)
-  or `-dev-allow-plaintext` (dev).
+- **gateway**: `-tokenize-upstream`, `-vault-upstream` (both https, with
+  `-upstream-ca`), `-principals`, `-upstream-credentials`, `-tokenize-floor
+  100ms`, `-tls-cert`/`-tls-key` (prod) or `-dev-allow-plaintext` (dev).
 - **tokenizesvc**: `-dsn-file` (or `-dsn`), `-hmac-socket`, `-shard-dir`, `-partitions`,
   `-vault-endpoint`, `VAULT_CREDENTIAL_FILE` (or `VAULT_CREDENTIAL`),
   `-dev-allow-unreplicated` (initial load only), `-allow-env-secrets` (only where a file cannot be used).
@@ -229,6 +229,17 @@ including Postgres with synchronous replication to a standby.
   `-principals`, `-dek-versions`, `-current-dek`, `-allow-env-secrets` (only where a file cannot be used).
 - **hmacsvc**: `-socket`, `-vault-addr`, `-vault-role-id`, `-vault-secret-id-file`,
   `-key-version`, `-allow-env-secrets` (only where a file cannot be used).
+
+**Artio's own links are https.** `-vault-addr`/`VAULT_ADDR`, the tokenize
+service's `-vault-endpoint`, the gateway's two upstreams and the file tools'
+`-endpoint` are refused at startup when they are plain http, with the
+certificate chain and host name always verified on https. The one exception is
+development: http to a loopback address (127.0.0.0/8, `::1`, `localhost`) is
+accepted under `-allow-loopback-http` or `ARTIO_ALLOW_LOOPBACK_HTTP=1`, and the
+service logs a `PLAINTEXT LINK` warning. http to any other host is refused
+either way, and no redirect is followed from https to http. The principal and
+upstream-credential files are decoded strictly: an unknown key or an unknown
+capability is refused, naming it.
 
 ---
 
@@ -245,7 +256,7 @@ docker run --rm --network tok-app -v /feeds:/data \
   -v /run/secrets/batch-credential:/run/secrets/credential:ro \
   xogtatech/artio-custody-filetokenize \
   -in /data/cards.parquet -out /data/cards.tokenized.parquet \
-  -endpoint http://tok-tokenize:8081 -pan-column pan -token-column token \
+  -endpoint https://tok-tokenize:8081 -pan-column pan -token-column token \
   -credential-file /run/secrets/credential \
   -client-cert ... -client-key ... -ca-cert ...   # mTLS in prod
 ```
@@ -262,7 +273,7 @@ column. Output is written to a `.partial` file renamed on success.
 docker run --rm --network tok-app -v /feeds:/data \
   -v /run/secrets/export-credential:/run/secrets/credential:ro \
   xogtatech/artio-custody-fileexport \
-  -in /data/tokens.parquet -out /data/pans.sealed -endpoint http://tok-vaultsvc:8443 \
+  -in /data/tokens.parquet -out /data/pans.sealed -endpoint https://tok-vaultsvc:8443 \
   -token-column token -recipient-key /data/recipient.pub -recipient-name analytics \
   -approvals alice,bob -credential-file /run/secrets/credential
 ```

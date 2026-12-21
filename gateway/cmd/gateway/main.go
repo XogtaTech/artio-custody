@@ -12,6 +12,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -23,7 +24,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -57,15 +57,17 @@ func run() error {
 		clientCA = flag.String("client-ca", "",
 			"CA bundle for mTLS; when set, a client certificate is required")
 
-		tokenizeUpstream = flag.String("tokenize-upstream", "http://127.0.0.1:8081",
-			"tokenize service base URL")
-		vaultUpstream = flag.String("vault-upstream", "http://127.0.0.1:8443",
-			"vault service base URL")
+		tokenizeUpstream = flag.String("tokenize-upstream", "",
+			"tokenize service base URL, https (plain http only to a loopback address under -"+
+				tlsconf.AllowLoopbackHTTPFlag+")")
+		vaultUpstream = flag.String("vault-upstream", "",
+			"vault service base URL, https (plain http only to a loopback address under -"+
+				tlsconf.AllowLoopbackHTTPFlag+")")
+		allowLoopbackHTTP = flag.Bool(tlsconf.AllowLoopbackHTTPFlag, false, tlsconf.AllowLoopbackHTTPUsage)
 
 		upstreamCA = flag.String("upstream-ca", "",
-			"CA the gateway verifies its two backends against. Required when an "+
-				"upstream URL is https, which it is whenever the backends are not "+
-				"on this host")
+			"CA the gateway verifies its two backends against. Required: the "+
+				"upstreams are https unless both are loopback under -allow-loopback-http")
 		upstreamCert = flag.String("upstream-client-cert", "",
 			"certificate the gateway presents to its backends")
 		upstreamKey    = flag.String("upstream-client-key", "", "private key for -upstream-client-cert")
@@ -129,9 +131,17 @@ func run() error {
 		return err
 	}
 
-	upstreamTLS, err := upstreamTLSConfig(*tokenizeUpstream, *vaultUpstream, *upstreamCA, *upstreamCert, *upstreamKey)
+	loopbackHTTP, err := tlsconf.LoopbackHTTPAllowed(*allowLoopbackHTTP)
 	if err != nil {
 		return err
+	}
+	upstreamTLS, err := upstreamTLSConfig(*tokenizeUpstream, *vaultUpstream, *upstreamCA, *upstreamCert, *upstreamKey, loopbackHTTP)
+	if err != nil {
+		return err
+	}
+	if upstreamTLS == nil {
+		log.Warn(tlsconf.LinkWarning("the gateway's upstreams, which carry card numbers,"),
+			"tokenize_upstream", *tokenizeUpstream, "vault_upstream", *vaultUpstream)
 	}
 
 	var policy *reveal.Policy
@@ -334,25 +344,40 @@ func readJSONFile[T any](path string) (T, error) {
 	}
 	defer clear(raw)
 
+	// Strict: a misspelt key is an error naming it, never a setting
+	// silently left at its zero value.
 	var out T
-	if err := json.Unmarshal(raw, &out); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out); err != nil {
 		return zero, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	if dec.More() {
+		return zero, fmt.Errorf("parsing %s: trailing data after the JSON document", path)
 	}
 	return out, nil
 }
 
 // upstreamTLSConfig is how the gateway reaches its backends, or nil when both
-// are plaintext.
+// are plaintext, which tlsconf.CheckLink allows only to a loopback address
+// under -allow-loopback-http: the upstreams carry card numbers.
 //
 // Mixing the two is refused. A gateway that speaks TLS to the vault and
 // plaintext to the tokenize service protects the sealed card number and
 // publishes the one that is still a card number.
-func upstreamTLSConfig(tokenize, vault, ca, cert, key string) (*tls.Config, error) {
-	secure := func(u string) bool { return strings.HasPrefix(strings.TrimSpace(u), "https://") }
+func upstreamTLSConfig(tokenize, vault, ca, cert, key string, allowLoopbackHTTP bool) (*tls.Config, error) {
+	tokPlain, err := tlsconf.CheckLink("-tokenize-upstream", tokenize, allowLoopbackHTTP)
+	if err != nil {
+		return nil, err
+	}
+	vaultPlain, err := tlsconf.CheckLink("-vault-upstream", vault, allowLoopbackHTTP)
+	if err != nil {
+		return nil, err
+	}
 	switch {
-	case secure(tokenize) != secure(vault):
+	case tokPlain != vaultPlain:
 		return nil, fmt.Errorf("upstreams disagree about TLS: tokenize %q, vault %q", tokenize, vault)
-	case !secure(tokenize):
+	case tokPlain:
 		if ca != "" || cert != "" || key != "" {
 			return nil, errors.New("upstreams are plaintext, but upstream TLS flags were given")
 		}

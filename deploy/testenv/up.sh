@@ -31,9 +31,11 @@
 # Credentials are files: each service mounts its own credential volume, and an
 # inline credential is refused by default (deploy/testenv/secrets.sh lists them).
 #
-# There is also no TLS between services. The gateway's TLS is exercised
-# elsewhere; here the interesting properties are the segmentation and the Vault
-# policy enforcement, and a CA in every container would obscure both.
+# Every link between services is https with the certificate and host name
+# verified, as Artio requires of its own links: a CA made fresh by this script
+# signs a certificate per service (deploy/testenv/tls.sh). The gateway's own
+# listener, which the scripts call from the host, stays plain http
+# (-dev-allow-plaintext) on 127.0.0.1.
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -58,14 +60,23 @@ for n in tok-edge tok-app tok-data tok-secrets; do
   docker network create "$n" >/dev/null; ok "$n"
 done
 
+# --------------------------------------------------------------------- tls --
+say "tls"
+# shellcheck source=deploy/testenv/tls.sh
+. ./deploy/testenv/tls.sh
+tls_init
+ok "estate CA and certificates for: $TLS_HOSTS (volume tok-tls)"
+
 # ------------------------------------------------------------------- vault --
 say "vault"
 docker run -d --name tok-vault --network tok-secrets --cap-add IPC_LOCK \
   -e VAULT_DEV_ROOT_TOKEN_ID="$ROOT_TOKEN" \
-  -e VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200 \
-  -p "127.0.0.1:${VAULT_PORT}:8200" hashicorp/vault:latest >/dev/null
+  -e VAULT_DEV_LISTEN_ADDRESS=127.0.0.1:8210 \
+  -v tok-tls:/etc/tok-tls:ro \
+  -p "127.0.0.1:${VAULT_PORT}:8200" hashicorp/vault:latest \
+  server -dev -config="$TLS_DIR/vault.hcl" >/dev/null
 
-v() { docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault "$@"; }
+v() { docker exec -e VAULT_ADDR="$VAULT_CLI_ADDR" -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault "$@"; }
 for _ in $(seq 1 60); do v vault status >/dev/null 2>&1 && break; sleep 1; done
 ok "unsealed and serving (dev mode — see the header)"
 
@@ -206,7 +217,8 @@ cat > "$STATE/vault-principals.json" <<'EOF'
   },
   "gateway-to-vault-credential-000001": {
     "Name": "gateway",
-    "Capabilities": ["vault:fetch", "vault:fetch:bulk", "vault:attributes", "vault:attributes:bin"],
+    "Capabilities": ["vault:fetch", "vault:fetch:bulk", "vault:attributes", "vault:attributes:bin",
+                     "vault:reveal-state"],
     "MaxRows": 1000, "MaxRowsBulk": 1000000, "CDEAttested": true
   },
   "vault-export-credential-00000001": {
@@ -243,7 +255,10 @@ EOF
 #     -iss https://testenv.artio.local/identity -aud artio-custody -sub etl/reveal-demo
 # Two grants: a working one, and a capped one whose ceiling a test can spend.
 # The working one names two approvers, so it can also export above 10,000 rows
-# through POST /v1/reveal/export; the gateway's vault principal holds
+# through POST /v1/reveal/export once a recipient key is added to its
+# "recipients" (an export is sealed only to a key its grant names). The grant
+# counters live in vaultsvc's database, behind vault:reveal-state, which the
+# gateway's vault principal holds; it also holds
 # vault:fetch:bulk with MaxRowsBulk for that call, and keeps MaxRows 1000 for
 # the fetches behind /v1/reveal/detokenize.
 gorun golang:1.26-alpine go run ./core/cmd/revealtoken -keygen \
@@ -301,10 +316,10 @@ say "services"
 
 docker run -d --name tok-hmac --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 \
-  -v tok-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \
+  -v tok-run:/run/tok -v tok-cred-hmac:/run/secrets:ro "${CA_MOUNT[@]}" \
   xogtatech/artio-custody-hmacsvc \
   -socket /run/tok/hmac.sock \
-  -vault-addr http://tok-vault:8200 \
+  "${VAULT_LINK[@]}" \
   -vault-role-id "$HMAC_RID" "${HMAC_SECRETS[@]}" \
   -key-version 1 >/dev/null
 ok "tok-hmac       [secrets]"
@@ -314,10 +329,10 @@ ok "tok-hmac       [secrets]"
 # second `network connect` lands, and dies on a DNS failure.
 docker create --name tok-vaultsvc --network tok-app \
   --cap-add IPC_LOCK --ulimit memlock=-1 \
-  -v tok-conf:/etc/tok:ro -v tok-cred-vaultsvc:/run/secrets:ro \
+  -v tok-conf:/etc/tok:ro -v tok-cred-vaultsvc:/run/secrets:ro "${TLS_MOUNT[@]}" \
   xogtatech/artio-custody-vaultsvc \
-  -addr 0.0.0.0:8443 -admin-addr 0.0.0.0:9464 -dev-allow-plaintext \
-  -vault-addr http://tok-vault:8200 \
+  -addr 0.0.0.0:8443 -admin-addr 0.0.0.0:9464 $(serve_tls tok-vaultsvc) \
+  "${VAULT_LINK[@]}" \
   -vault-role-id "$VAULT_RID" "${VAULTSVC_SECRETS[@]}" \
   -principals /etc/tok/vault-principals.json >/dev/null
 docker network connect tok-data tok-vaultsvc
@@ -334,24 +349,24 @@ done
 
 docker create --name tok-tokenize --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
-  -v tok-cred-tokenize:/run/secrets:ro \
+  -v tok-cred-tokenize:/run/secrets:ro "${TLS_MOUNT[@]}" \
   xogtatech/artio-custody-tokenize \
-  -addr 0.0.0.0:8081 -admin-addr 0.0.0.0:9464 -dev-allow-plaintext \
+  -addr 0.0.0.0:8081 -admin-addr 0.0.0.0:9464 $(serve_tls tok-tokenize) \
   "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock \
   -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" \
-  -vault-endpoint http://tok-vaultsvc:8443 >/dev/null
+  -vault-endpoint https://tok-vaultsvc:8443 -vault-ca "$TLS_CA" >/dev/null
 docker network connect tok-data tok-tokenize
 docker start tok-tokenize >/dev/null
 ok "tok-tokenize   [app data]"
 
 docker create --name tok-gateway --network tok-edge \
-  -v tok-conf:/etc/tok:ro -p "127.0.0.1:${GATEWAY_PORT}:8080" -p "127.0.0.1:${ADMIN_PORT}:9464" \
+  -v tok-conf:/etc/tok:ro "${CA_MOUNT[@]}" -p "127.0.0.1:${GATEWAY_PORT}:8080" -p "127.0.0.1:${ADMIN_PORT}:9464" \
   xogtatech/artio-custody-gateway \
   -addr 0.0.0.0:8080 -admin-addr 0.0.0.0:9464 \
-  -tokenize-upstream http://tok-tokenize:8081 \
-  -vault-upstream http://tok-vaultsvc:8443 \
+  -tokenize-upstream https://tok-tokenize:8081 \
+  -vault-upstream https://tok-vaultsvc:8443 -upstream-ca "$TLS_CA" \
   -principals /etc/tok/gw-principals.json \
   -upstream-credentials /etc/tok/gw-upstream.json \
   -reveal-policy /etc/tok/reveal-policy.json \
@@ -365,7 +380,7 @@ say "status"
 docker ps --filter 'name=tok-' --format '   {{.Names}}\t{{.Status}}' | sort
 
 echo
-echo "Vault    http://127.0.0.1:${VAULT_PORT}   root token in ${STATE}/approle.env"
+echo "Vault    https://127.0.0.1:${VAULT_PORT}  (CA in the tok-tls volume) root token in ${STATE}/approle.env"
 echo "Gateway  http://127.0.0.1:${GATEWAY_PORT}"
 echo "Admin    http://127.0.0.1:${ADMIN_PORT}/metrics  /live  /ready   (gateway; the others are on :9464 inside tok-app)"
 echo

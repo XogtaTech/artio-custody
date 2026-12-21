@@ -105,6 +105,13 @@ type Config struct {
 	// RevealUpstreamConcurrency is how many of those fetches run at once for
 	// one request. Zero is DefaultRevealUpstreamConcurrency.
 	RevealUpstreamConcurrency int
+
+	// RevealState keeps the reveal policy's grant counters. Nil keeps them
+	// in vaultsvc's database through its /v1/reveal/state routes, with the
+	// gateway's vault credential (which needs vault:reveal-state), so every
+	// replica of the gateway shares them and a restart keeps them. Tests
+	// pass a reveal.MemoryState.
+	RevealState reveal.State
 }
 
 func (c *Config) setDefaults() error {
@@ -229,7 +236,7 @@ func New(cfg Config, auth Authenticator, audit Auditor) (*Gateway, error) {
 	// traceparent, so one trace spans gateway and backend the way the request
 	// id already joins their audits.
 	transport := trace.Transport(cfg.Tracer, upstreamTransport(cfg.UpstreamTLS))
-	return &Gateway{
+	g := &Gateway{
 		cfg:  cfg,
 		auth: auth,
 		rate: newRateLimiter(),
@@ -242,7 +249,15 @@ func New(cfg Config, auth Authenticator, audit Auditor) (*Gateway, error) {
 		log:    cfg.Logger,
 		audit:  audit,
 		m:      newGatewayMetrics(cfg.Metrics),
-	}, nil
+	}
+	if cfg.Reveal != nil {
+		st := cfg.RevealState
+		if st == nil {
+			st = &vaultRevealState{g: g}
+		}
+		cfg.Reveal.UseState(st)
+	}
+	return g, nil
 }
 
 // Routes returns the mux with the timing floor applied where it belongs.

@@ -23,7 +23,7 @@ STATE=".testenv"
 
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()  { printf '   %s\n' "$*"; }
-v() { docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault "$@"; }
+v() { docker exec -e VAULT_ADDR=http://127.0.0.1:8210 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault "$@"; }
 
 say "vault"
 docker start tok-vault >/dev/null 2>&1 || true
