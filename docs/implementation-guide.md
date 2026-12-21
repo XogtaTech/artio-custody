@@ -248,6 +248,29 @@ would replay `X-Vault-Token` or a request body there. The principal and
 upstream-credential files are decoded strictly: an unknown key or an unknown
 capability is refused, naming it.
 
+**Outbound proxies.** Every outbound HTTP(S) client — the Vault link, the
+tokenize service's vault client, the gateway's upstreams and the file tools,
+with or without `-cert`/`-key`/`-ca-cert` — honours `HTTPS_PROXY`,
+`HTTP_PROXY` and `NO_PROXY` (or their lower-case forms). An https destination
+is reached through an HTTP CONNECT tunnel; TLS runs end to end inside it and
+the certificate is verified against the destination's name with the
+configured CA (`VAULT_CACERT`, `-ca-cert`, the upstream TLS), never against
+the proxy. Some destinations are always direct, whatever the variables say:
+loopback, link-local and cloud metadata (169.254.0.0/16, fe80::/10,
+`metadata.google.internal`, `fd00:ec2::254`) and the in-cluster Kubernetes
+API (`KUBERNETES_SERVICE_HOST`, `kubernetes.default.svc`). `NO_PROXY` takes
+host names (matching subdomains too; a leading `.` matches only subdomains),
+`host:port`, IP addresses, CIDR ranges and `*`. A proxy variable that is not a
+usable proxy URL (bad port, a path, a scheme other than http, https or socks5)
+is refused at startup with the variable named; its value is not echoed, as it
+may carry a password. Each service and file tool logs its proxy configuration
+once at startup: a warning naming the proxy with any credentials replaced by
+`REDACTED`, the `NO_PROXY` value, and that the address actually connected to
+is chosen by the proxy; or an info line with `proxy=<nil>` when none is set.
+Custody writes no per-run evidence file, so that startup line is the record.
+In Kubernetes, put the in-cluster service names (for example `.svc`) in
+`NO_PROXY` unless the upstreams really are meant to go through the proxy.
+
 ---
 
 ## 7. The file paths

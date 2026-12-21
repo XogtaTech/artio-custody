@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/pan"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
@@ -96,13 +97,17 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 30 * time.Second
 	}
+	tr, err := transportFor(cfg.TLS)
+	if err != nil {
+		return nil, err
+	}
 	return &Client{
 		endpoint:   cfg.Endpoint,
 		credential: cfg.Credential,
 		maxBatch:   cfg.MaxBatch,
 		http: &http.Client{
 			Timeout:   cfg.Timeout,
-			Transport: transportFor(cfg.TLS),
+			Transport: tr,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return fmt.Errorf("vaultclient: redirects are not permitted")
 			},
@@ -128,17 +133,22 @@ func New(cfg Config) (*Client, error) {
 // failures from 21,536 to 4,908 but did not remove them.
 const IdleConnsPerHost = 4096
 
-// transportFor starts from the default transport, so the timeouts and proxy
-// rules are the standard ones, and raises the per-host idle pool to match how
-// this client is actually used. TLS is added when the estate has any.
-func transportFor(cfg *tls.Config) http.RoundTripper {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+// transportFor starts from the default transport's timeouts with the estate's
+// proxy rule (netproxy: HTTPS_PROXY/NO_PROXY honoured, host-local addresses
+// always direct, a malformed proxy refused), and raises the per-host idle
+// pool to match how this client is actually used. TLS is added when the
+// estate has any.
+func transportFor(cfg *tls.Config) (*http.Transport, error) {
+	tr, err := netproxy.Transport()
+	if err != nil {
+		return nil, fmt.Errorf("vaultclient: %w", err)
+	}
 	tr.MaxIdleConnsPerHost = IdleConnsPerHost
 	tr.MaxIdleConns = IdleConnsPerHost * 2
 	if cfg != nil {
 		tr.TLSClientConfig = cfg
 	}
-	return tr
+	return tr, nil
 }
 
 var _ batch.VaultWriter = (*Client)(nil)

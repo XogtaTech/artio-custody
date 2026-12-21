@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 )
 
@@ -197,13 +198,21 @@ func NewVaultProvider(ctx context.Context, cfg VaultConfig) (*VaultProvider, err
 		}
 		tlsCfg.RootCAs = pool
 	}
+	// HTTPS_PROXY/NO_PROXY are honoured (a malformed value is refused); the
+	// TLS above is end to end through the tunnel and verified against the
+	// Vault's name, never the proxy's.
+	tr, err := netproxy.Transport()
+	if err != nil {
+		return nil, fmt.Errorf("keys: %w", err)
+	}
+	tr.TLSClientConfig = tlsCfg
 	p := &VaultProvider{
 		addr:   cfg.Address,
 		mount:  cfg.Mount,
 		prefix: cfg.Prefix,
 		client: &http.Client{
 			Timeout:   cfg.Timeout,
-			Transport: &http.Transport{TLSClientConfig: tlsCfg},
+			Transport: tr,
 			// A redirect is followed only to the same scheme, host and port: never
 			// off TLS, and never to another host with the X-Vault-Token header.
 			CheckRedirect: tlsconf.SameOriginRedirect,

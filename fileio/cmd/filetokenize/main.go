@@ -25,12 +25,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/fileio"
 )
 
@@ -98,6 +100,11 @@ func run() error {
 		return fmt.Errorf("input is %s but output %q is not", inFmt, *out)
 	}
 
+	// Refuses a malformed HTTPS_PROXY before any connection, and records on
+	// stderr which proxy (redacted) the run used, or that it used none.
+	if _, err := netproxy.Startup(slog.New(slog.NewTextHandler(os.Stderr, nil))); err != nil {
+		return err
+	}
 	client, err := buildClient(*timeout, *clientCert, *clientKey, *caCert)
 	if err != nil {
 		return err
@@ -230,8 +237,16 @@ func buildClient(timeout time.Duration, certFile, keyFile, caFile string) (*http
 	refuseRedirect := func(*http.Request, []*http.Request) error {
 		return errors.New("filetokenize: endpoint redirects are not permitted")
 	}
+	// The same proxy rule with and without TLS flags: HTTPS_PROXY/NO_PROXY
+	// honoured, host-local addresses always direct, a malformed proxy
+	// refused. TLS runs end to end through the tunnel and is verified against
+	// the endpoint's name, never the proxy's.
+	tr, err := netproxy.Transport()
+	if err != nil {
+		return nil, err
+	}
 	if certFile == "" && keyFile == "" && caFile == "" {
-		return &http.Client{Timeout: timeout, CheckRedirect: refuseRedirect}, nil
+		return &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: refuseRedirect}, nil
 	}
 	// TLS 1.3, the version the Custody services require: it carries the
 	// hybrid post-quantum key exchange.
@@ -254,9 +269,10 @@ func buildClient(timeout time.Duration, certFile, keyFile, caFile string) (*http
 		}
 		tlsCfg.RootCAs = pool
 	}
+	tr.TLSClientConfig = tlsCfg
 	return &http.Client{
 		Timeout:       timeout,
-		Transport:     &http.Transport{TLSClientConfig: tlsCfg},
+		Transport:     tr,
 		CheckRedirect: refuseRedirect,
 	}, nil
 }
