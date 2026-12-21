@@ -94,6 +94,7 @@ func newGateway(t *testing.T, u *upstreams, floor time.Duration, principals map[
 		t.Fatal(err)
 	}
 	gw, err := gateway.New(gateway.Config{
+		AllowLoopbackHTTP:  true, // httptest upstreams are http on 127.0.0.1
 		TokenizeUpstream:   u.tokenizeSrv.URL,
 		VaultUpstream:      u.vaultSrv.URL,
 		TokenizeCredential: tokenizeCred,
@@ -669,9 +670,10 @@ func TestAuditRecordsRowCountsAndNoPANs(t *testing.T) {
 		t.Fatal(err)
 	}
 	gw, err := gateway.New(gateway.Config{
-		TokenizeUpstream: u.tokenizeSrv.URL,
-		VaultUpstream:    u.vaultSrv.URL,
-		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		AllowLoopbackHTTP: true, // httptest upstreams are http on 127.0.0.1
+		TokenizeUpstream:  u.tokenizeSrv.URL,
+		VaultUpstream:     u.vaultSrv.URL,
+		Logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}, auth, auditFunc(func(ev gateway.AuditEvent) {
 		mu.Lock()
 		events = append(events, ev)

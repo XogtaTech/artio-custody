@@ -1,6 +1,7 @@
 package tlsconf
 
 import (
+	"crypto/tls"
 	"errors"
 	"net/http"
 	"net/url"
@@ -65,7 +66,7 @@ func TestLoopbackHTTPAllowed(t *testing.T) {
 	}
 }
 
-func TestNoDowngradeRedirect(t *testing.T) {
+func TestSameOriginRedirect(t *testing.T) {
 	req := func(s string) *http.Request {
 		u, err := url.Parse(s)
 		if err != nil {
@@ -73,19 +74,58 @@ func TestNoDowngradeRedirect(t *testing.T) {
 		}
 		return &http.Request{URL: u}
 	}
-	if err := NoDowngradeRedirect(req("http://vault:8200/x"), []*http.Request{req("https://vault:8200/")}); !errors.Is(err, ErrRedirectDowngrade) {
-		t.Fatalf("https to http allowed: %v", err)
+	via := func(s string) []*http.Request { return []*http.Request{req(s)} }
+	refused := []struct{ name, to, from string }{
+		{"https to http", "http://vault:8200/x", "https://vault:8200/"},
+		{"https to loopback http", "http://127.0.0.1/x", "https://vault:8200/"},
+		// The review's case: https to https on another host replays
+		// X-Vault-Token and a 307/308 body there.
+		{"https to another host", "https://vault2:8200/x", "https://vault:8200/"},
+		{"https to another port", "https://vault:8201/x", "https://vault:8200/"},
+		{"https default port to another", "https://vault:8443/x", "https://vault/"},
+		{"loopback to another loopback port", "http://127.0.0.1:9/x", "http://127.0.0.1:8/"},
+		{"loopback http to remote http", "http://remote:9/x", "http://127.0.0.1:8/"},
+		{"loopback http to https", "https://127.0.0.1:8/x", "http://127.0.0.1:8/"},
 	}
-	if err := NoDowngradeRedirect(req("http://127.0.0.1/x"), []*http.Request{req("https://vault:8200/")}); !errors.Is(err, ErrRedirectDowngrade) {
-		t.Fatalf("https to loopback http allowed: %v", err)
+	for _, c := range refused {
+		if err := SameOriginRedirect(req(c.to), via(c.from)); !errors.Is(err, ErrRedirectOffOrigin) {
+			t.Errorf("%s: %s -> %s allowed: %v", c.name, c.from, c.to, err)
+		}
 	}
-	if err := NoDowngradeRedirect(req("https://vault2:8200/x"), []*http.Request{req("https://vault:8200/")}); err != nil {
-		t.Fatalf("https to https refused: %v", err)
+	allowed := []struct{ name, to, from string }{
+		{"same origin", "https://vault:8200/v1/y", "https://vault:8200/v1/x"},
+		{"explicit default port", "https://VAULT:443/y", "https://vault/x"},
+		{"loopback same origin", "http://127.0.0.1:8/y", "http://127.0.0.1:8/x"},
 	}
-	if err := NoDowngradeRedirect(req("http://127.0.0.1:9/x"), []*http.Request{req("http://127.0.0.1:8/")}); err != nil {
-		t.Fatalf("loopback to loopback refused: %v", err)
+	for _, c := range allowed {
+		if err := SameOriginRedirect(req(c.to), via(c.from)); err != nil {
+			t.Errorf("%s: %s -> %s refused: %v", c.name, c.from, c.to, err)
+		}
 	}
-	if err := NoDowngradeRedirect(req("http://remote:9/x"), []*http.Request{req("http://127.0.0.1:8/")}); !errors.Is(err, ErrRedirectDowngrade) {
-		t.Fatalf("loopback http to remote http allowed: %v", err)
+	// Each hop is measured against where the request started, not the
+	// previous hop.
+	chain := []*http.Request{req("https://vault:8200/a"), req("https://vault:8200/b")}
+	if err := SameOriginRedirect(req("https://other:8200/c"), chain); !errors.Is(err, ErrRedirectOffOrigin) {
+		t.Fatalf("second hop off origin allowed: %v", err)
+	}
+	long := make([]*http.Request, 10)
+	for i := range long {
+		long[i] = req("https://vault:8200/")
+	}
+	if err := SameOriginRedirect(req("https://vault:8200/"), long); err == nil {
+		t.Fatal("an eleventh redirect was followed")
+	}
+}
+
+func TestCheckClientTLS(t *testing.T) {
+	if err := CheckClientTLS("x", nil); err != nil {
+		t.Fatalf("nil refused: %v", err)
+	}
+	if err := CheckClientTLS("x", &tls.Config{MinVersion: tls.VersionTLS13}); err != nil {
+		t.Fatalf("verifying config refused: %v", err)
+	}
+	// nosemgrep: go.lang.security.audit.crypto.missing-ssl-minversion.missing-ssl-minversion,problem-based-packs.insecure-transport.go-stdlib.bypass-tls-verification.bypass-tls-verification -- _test.go only: proves skip-verify is refused
+	if err := CheckClientTLS("x", &tls.Config{InsecureSkipVerify: true}); !errors.Is(err, ErrSkipVerify) { // #nosec G402 -- test proves it is refused
+		t.Fatalf("skip-verify accepted: %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 package tlsconf
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -109,27 +110,60 @@ func IsLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// ErrRedirectDowngrade is a redirect from https to http.
-var ErrRedirectDowngrade = errors.New("tlsconf: a redirect from https to plain http is refused")
+// ErrRedirectOffOrigin is a redirect to another scheme, host or port.
+var ErrRedirectOffOrigin = errors.New("tlsconf: a redirect to another scheme, host or port is refused")
 
-// NoDowngradeRedirect is an http.Client CheckRedirect that never lets a
-// redirect leave TLS: from an https link only to https, and from an accepted
-// loopback http link only to https or to loopback http. It also stops after
+// SameOriginRedirect is an http.Client CheckRedirect for Artio's own links. It
+// follows a redirect only to the same scheme, host and port as the link the
+// request started on, and refuses everything else: https to http is a
+// downgrade, and https to another host would replay the request's custom
+// headers (X-Vault-Token, which Go does not strip as it does Authorization)
+// and, on a 307 or 308, its body to a host nobody configured. An endpoint
+// changes by configuration, never by a Location header. It also stops after
 // ten hops, as the default does.
-func NoDowngradeRedirect(req *http.Request, via []*http.Request) error {
+func SameOriginRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("tlsconf: stopped after 10 redirects")
 	}
-	if strings.EqualFold(req.URL.Scheme, "https") {
-		return nil
+	if len(via) == 0 || !SameOrigin(via[0].URL, req.URL) {
+		return ErrRedirectOffOrigin
 	}
-	for _, v := range via {
-		if !strings.EqualFold(v.URL.Scheme, "http") || !IsLoopbackHost(v.URL.Hostname()) {
-			return ErrRedirectDowngrade
+	return nil
+}
+
+// SameOrigin is true when a and b have the same scheme, host and port, with
+// the scheme's default port filled in and case ignored.
+func SameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	as, bs := strings.ToLower(a.Scheme), strings.ToLower(b.Scheme)
+	return as == bs && originHostPort(as, a) == originHostPort(bs, b)
+}
+
+func originHostPort(scheme string, u *url.URL) string {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
 		}
 	}
-	if len(via) > 0 && strings.EqualFold(req.URL.Scheme, "http") && IsLoopbackHost(req.URL.Hostname()) {
-		return nil
+	return net.JoinHostPort(host, port)
+}
+
+// ErrSkipVerify is a TLS configuration that does not verify the peer.
+var ErrSkipVerify = errors.New("tlsconf: a TLS configuration that skips certificate verification is refused")
+
+// CheckClientTLS refuses a client TLS configuration, for one of Artio's own
+// links, that does not verify the server: InsecureSkipVerify. Nil is accepted;
+// it means the transport's default, which verifies against the system roots.
+func CheckClientTLS(what string, cfg *tls.Config) error {
+	if cfg != nil && cfg.InsecureSkipVerify {
+		return fmt.Errorf("%w: %s; Artio's own links verify the chain and the host name", ErrSkipVerify, what)
 	}
-	return ErrRedirectDowngrade
+	return nil
 }

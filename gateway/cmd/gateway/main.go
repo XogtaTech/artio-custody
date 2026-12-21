@@ -139,10 +139,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if upstreamTLS == nil {
-		log.Warn(tlsconf.LinkWarning("the gateway's upstreams, which carry card numbers,"),
-			"tokenize_upstream", *tokenizeUpstream, "vault_upstream", *vaultUpstream)
-	}
 
 	var policy *reveal.Policy
 	if *revealPolicy != "" {
@@ -169,6 +165,7 @@ func run() error {
 		TokenizeFloor:             *tokenizeFloor,
 		UpstreamTimeout:           *upstreamTimeout,
 		UpstreamTLS:               upstreamTLS,
+		AllowLoopbackHTTP:         loopbackHTTP,
 		Logger:                    log,
 		Metrics:                   rt.Metrics,
 		Tracer:                    rt.Tracer,

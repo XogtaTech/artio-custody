@@ -45,6 +45,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/gateway/reveal"
 	"github.com/xogtatech/artio-ingest/artio-obs"
 	"github.com/xogtatech/artio-ingest/artio-obs/metrics"
@@ -78,10 +79,18 @@ type Config struct {
 	UpstreamTimeout time.Duration
 
 	// UpstreamTLS verifies the backends and presents the gateway's own
-	// certificate to them. Nil is plaintext, which is the single-host test
-	// environment; when the backends are on another host this is the hop the
-	// card number travels on.
+	// certificate to them. When the backends are on another host this is the
+	// hop the card number travels on. Nil verifies an https upstream against
+	// the system roots. A configuration with InsecureSkipVerify is refused.
 	UpstreamTLS *tls.Config
+
+	// AllowLoopbackHTTP accepts plain http upstreams when both are a loopback
+	// address (127.0.0.0/8, ::1, localhost), for development, with a warning:
+	// the -allow-loopback-http flag or ARTIO_ALLOW_LOOPBACK_HTTP=1, as
+	// tlsconf.LoopbackHTTPAllowed resolves them. Without it, and to any other
+	// host regardless, New refuses http. Upstream URLs carrying credentials
+	// are refused too.
+	AllowLoopbackHTTP bool
 
 	Logger *slog.Logger
 
@@ -118,14 +127,47 @@ func (c *Config) setDefaults() error {
 	if c.TokenizeUpstream == "" || c.VaultUpstream == "" {
 		return errors.New("gateway: both upstreams must be configured")
 	}
-	if c.UpstreamTimeout <= 0 {
-		c.UpstreamTimeout = 30 * time.Second
-	}
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
+	if err := c.checkUpstreams(); err != nil {
+		return err
+	}
+	if c.UpstreamTimeout <= 0 {
+		c.UpstreamTimeout = 30 * time.Second
+	}
 	if c.Metrics == nil {
 		c.Metrics = metrics.Default
+	}
+	return nil
+}
+
+// checkUpstreams applies the own-link rule to both upstreams here, in the
+// constructor, so every caller of New gets it and not only cmd/gateway: https
+// with the chain and host name verified; plain http only to a loopback address
+// under AllowLoopbackHTTP, with a warning; no credentials in the URL; no
+// InsecureSkipVerify. Mixing the two is refused: a gateway that speaks TLS to
+// the vault and plaintext to the tokenize service protects the sealed card
+// number and publishes the one that is still a card number.
+func (c *Config) checkUpstreams() error {
+	tokPlain, err := tlsconf.CheckLink("the tokenize upstream", c.TokenizeUpstream, c.AllowLoopbackHTTP)
+	if err != nil {
+		return fmt.Errorf("gateway: %w", err)
+	}
+	vaultPlain, err := tlsconf.CheckLink("the vault upstream", c.VaultUpstream, c.AllowLoopbackHTTP)
+	if err != nil {
+		return fmt.Errorf("gateway: %w", err)
+	}
+	if tokPlain != vaultPlain {
+		return fmt.Errorf("gateway: upstreams disagree about TLS: tokenize %q, vault %q",
+			c.TokenizeUpstream, c.VaultUpstream)
+	}
+	if err := tlsconf.CheckClientTLS("the gateway's UpstreamTLS", c.UpstreamTLS); err != nil {
+		return fmt.Errorf("gateway: %w", err)
+	}
+	if tokPlain {
+		c.Logger.Warn(tlsconf.LinkWarning("the gateway's upstreams, which carry card numbers,"),
+			"tokenize_upstream", c.TokenizeUpstream, "vault_upstream", c.VaultUpstream)
 	}
 	return nil
 }

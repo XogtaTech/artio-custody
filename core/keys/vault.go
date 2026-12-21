@@ -204,8 +204,9 @@ func NewVaultProvider(ctx context.Context, cfg VaultConfig) (*VaultProvider, err
 		client: &http.Client{
 			Timeout:   cfg.Timeout,
 			Transport: &http.Transport{TLSClientConfig: tlsCfg},
-			// A redirect never takes a key request off TLS.
-			CheckRedirect: tlsconf.NoDowngradeRedirect,
+			// A redirect is followed only to the same scheme, host and port: never
+			// off TLS, and never to another host with the X-Vault-Token header.
+			CheckRedirect: tlsconf.SameOriginRedirect,
 		},
 	}
 
