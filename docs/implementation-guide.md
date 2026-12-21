@@ -237,7 +237,14 @@ certificate chain and host name always verified on https. The one exception is
 development: http to a loopback address (127.0.0.0/8, `::1`, `localhost`) is
 accepted under `-allow-loopback-http` or `ARTIO_ALLOW_LOOPBACK_HTTP=1`, and the
 service logs a `PLAINTEXT LINK` warning. http to any other host is refused
-either way, and no redirect is followed from https to http. The principal and
+either way, as is a URL carrying credentials or a client TLS configuration that
+skips verification. The rule is enforced by the library constructors
+(`gateway.New`, `vaultclient.New`, `keys.NewVaultProvider`), not only by the
+commands, so any program built on them gets it; their `AllowLoopbackHTTP`
+field is the flag. A redirect is followed only to the same scheme, host and
+port (the Vault client) or not at all (the gateway, the tokenize service's
+vault client, the file tools): never off TLS, and never to another host, which
+would replay `X-Vault-Token` or a request body there. The principal and
 upstream-credential files are decoded strictly: an unknown key or an unknown
 capability is refused, naming it.
 

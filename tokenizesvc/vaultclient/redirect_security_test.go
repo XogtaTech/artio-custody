@@ -20,7 +20,7 @@ func TestStoreRedirectCannotForwardPANs(t *testing.T) {
 		http.Redirect(w, r, sink.URL, http.StatusTemporaryRedirect)
 	}))
 	defer vault.Close()
-	c, err := New(Config{Endpoint: vault.URL, Credential: "synthetic-secret"})
+	c, err := New(Config{Endpoint: vault.URL, Credential: "synthetic-secret", AllowLoopbackHTTP: true})
 	if err != nil {
 		t.Fatal(err)
 	}

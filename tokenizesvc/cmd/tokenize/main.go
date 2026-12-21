@@ -264,13 +264,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if vaultTLS == nil {
-		log.Warn(tlsconf.LinkWarning("-vault-endpoint"), "endpoint", *vaultEndpoint)
-	}
 	vault, err := vaultclient.New(vaultclient.Config{
-		Endpoint:   *vaultEndpoint,
-		Credential: credential,
-		TLS:        vaultTLS,
+		Endpoint:          *vaultEndpoint,
+		Credential:        credential,
+		TLS:               vaultTLS,
+		AllowLoopbackHTTP: loopbackHTTP,
+		Logger:            log,
 	})
 	if err != nil {
 		return err

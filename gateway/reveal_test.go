@@ -230,7 +230,8 @@ func newRevealGatewayWith(t *testing.T, pol *reveal.Policy, upstreamBatch int, e
 	mu := &sync.Mutex{}
 	log := slog.New(slog.NewJSONHandler(lockedWriter{mu, &buf}, nil))
 	gw, err := gateway.New(gateway.Config{
-		TokenizeUpstream: u.tokenizeSrv.URL, VaultUpstream: v.srv.URL,
+		AllowLoopbackHTTP: true, // httptest upstreams are http on 127.0.0.1
+		TokenizeUpstream:  u.tokenizeSrv.URL, VaultUpstream: v.srv.URL,
 		VaultCredential: vaultCred, Logger: log,
 		Reveal: pol, RevealUpstreamBatch: upstreamBatch,
 	}, auth, gateway.NewSlogAuditor(slog.New(slog.NewTextHandler(io.Discard, nil))))
@@ -410,7 +411,8 @@ func TestRevealCountersAreSharedAcrossGateways(t *testing.T) {
 		}
 		u := newUpstreams(t)
 		gw, err := gateway.New(gateway.Config{
-			TokenizeUpstream: u.tokenizeSrv.URL, VaultUpstream: v.srv.URL, VaultCredential: vaultCred,
+			AllowLoopbackHTTP: true, // httptest upstreams are http on 127.0.0.1
+			TokenizeUpstream:  u.tokenizeSrv.URL, VaultUpstream: v.srv.URL, VaultCredential: vaultCred,
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 			Reveal: revealPolicyWith(t, map[string]any{"bulk_above": 4}, g),
 		}, auth, gateway.NewSlogAuditor(slog.New(slog.NewTextHandler(io.Discard, nil))))

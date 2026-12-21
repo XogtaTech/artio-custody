@@ -286,10 +286,41 @@ func TestVaultRedirectDowngradeRefused(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	err := connect(srv.URL, ca.file)
-	if !errors.Is(err, tlsconf.ErrRedirectDowngrade) {
-		t.Fatalf("want ErrRedirectDowngrade, got %v", err)
+	if !errors.Is(err, tlsconf.ErrRedirectOffOrigin) {
+		t.Fatalf("want ErrRedirectOffOrigin, got %v", err)
 	}
 	if plainHits.Load() != 0 {
 		t.Fatal("the AppRole login followed a redirect to plain http")
+	}
+}
+
+// A redirect from the https Vault to another https host is not followed
+// either: a 307 there would replay the AppRole secret_id in the body, and any
+// redirect the X-Vault-Token header, which Go forwards to other hosts.
+func TestVaultRedirectCrossHostRefused(t *testing.T) {
+	t.Setenv(VaultSkipVerifyEnv, "")
+	ca := newTestCA(t, "vault-ca")
+	cert := ca.leaf(t, nil, []net.IP{net.IPv4(127, 0, 0, 1)})
+	var otherHits atomic.Int32
+	other := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherHits.Add(1)
+	}))
+	other.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	other.StartTLS()
+	t.Cleanup(other.Close)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// nosemgrep: go.lang.security.injection.open-redirect.open-redirect -- _test.go only: the target is the test's own loopback server, to prove a cross-host redirect is refused
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	err := connect(srv.URL, ca.file)
+	if !errors.Is(err, tlsconf.ErrRedirectOffOrigin) {
+		t.Fatalf("want ErrRedirectOffOrigin, got %v", err)
+	}
+	if otherHits.Load() != 0 {
+		t.Fatal("the AppRole login followed a redirect to another https host")
 	}
 }

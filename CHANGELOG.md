@@ -5,6 +5,24 @@ Earlier releases are described on the GitHub releases page.
 ## Unreleased
 
 ### Security
+- The own-link rule is enforced in the library constructors, not only in the
+  commands. `gateway.New` and `vaultclient.New` now refuse plain http to any
+  non-loopback host, loopback http without the new `AllowLoopbackHTTP` config
+  field, credentials in the URL, and a TLS configuration with
+  `InsecureSkipVerify` (`keys.NewVaultProvider` already applied the scheme
+  check); `gateway.New` also refuses one plaintext and one TLS upstream. The
+  commands pass the resolved `-allow-loopback-http` into those fields, and the
+  `PLAINTEXT LINK` warning now comes from the constructor. Tests call the
+  constructors directly with each refused case.
+- Redirects on the Vault link follow only the same scheme, host and port.
+  `tlsconf.NoDowngradeRedirect` let an https Vault redirect to another https
+  host, which replays the `X-Vault-Token` header (Go strips `Authorization` on
+  a cross-host redirect, not custom headers) and, on a 307 or 308, the AppRole
+  login body with its `secret_id`. It is replaced by
+  `tlsconf.SameOriginRedirect` (`ErrRedirectOffOrigin`); the gateway, the
+  tokenize service's vault client and the file tools still follow no redirect
+  at all. A test redirects the AppRole login to a second https server signed
+  by the same CA and checks it is never reached.
 - Artio's own links are https only. `-vault-addr`/`VAULT_ADDR` (hmacsvc,
   vaultsvc, rotate), the tokenize service's `-vault-endpoint`, the gateway's
   `-tokenize-upstream` and `-vault-upstream`, and the file tools' `-endpoint`

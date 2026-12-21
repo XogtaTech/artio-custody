@@ -18,10 +18,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/xogtatech/artio-custody/core/pan"
+	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
 )
 
@@ -46,10 +48,20 @@ type Config struct {
 	MaxBatch int
 
 	// TLS verifies the vault service and presents this service's own
-	// certificate to it. Nil serves the single-host test environment, where
-	// the endpoint is a loopback address; across hosts this carries the
-	// sealed PAN and must be set.
+	// certificate to it; across hosts this carries the sealed PAN. Nil
+	// verifies an https endpoint against the system roots. A configuration
+	// with InsecureSkipVerify is refused.
 	TLS *tls.Config
+
+	// AllowLoopbackHTTP accepts a plain http Endpoint to a loopback address
+	// (127.0.0.0/8, ::1, localhost), for development, with a warning: the
+	// -allow-loopback-http flag or ARTIO_ALLOW_LOOPBACK_HTTP=1, as
+	// tlsconf.LoopbackHTTPAllowed resolves them. http to any other host, and
+	// an Endpoint carrying credentials, are refused regardless.
+	AllowLoopbackHTTP bool
+
+	// Logger receives the plaintext-link warning; nil means slog.Default.
+	Logger *slog.Logger
 
 	Timeout time.Duration
 }
@@ -61,6 +73,22 @@ func New(cfg Config) (*Client, error) {
 	}
 	if cfg.Credential == "" {
 		return nil, fmt.Errorf("vaultclient: no credential configured")
+	}
+	// The own-link rule, here so every caller gets it and not only
+	// cmd/tokenize.
+	plaintext, err := tlsconf.CheckLink("the vault endpoint", cfg.Endpoint, cfg.AllowLoopbackHTTP)
+	if err != nil {
+		return nil, fmt.Errorf("vaultclient: %w", err)
+	}
+	if err := tlsconf.CheckClientTLS("the vault client's TLS", cfg.TLS); err != nil {
+		return nil, fmt.Errorf("vaultclient: %w", err)
+	}
+	if plaintext {
+		log := cfg.Logger
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn(tlsconf.LinkWarning("the vault endpoint"), "endpoint", cfg.Endpoint)
 	}
 	if cfg.MaxBatch <= 0 {
 		cfg.MaxBatch = 20000

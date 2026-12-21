@@ -51,7 +51,8 @@ func TestGatewayCarriesTheTraceToUpstreamsAndCountsRows(t *testing.T) {
 	auth, _ := gateway.NewStaticAuthenticator(fullPrincipals())
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	gw, err := gateway.New(gateway.Config{
-		TokenizeUpstream: up.URL, VaultUpstream: up.URL,
+		AllowLoopbackHTTP: true, // httptest upstreams are http on 127.0.0.1
+		TokenizeUpstream:  up.URL, VaultUpstream: up.URL,
 		TokenizeCredential: tokenizeCred, VaultCredential: vaultCred,
 		Logger: quiet, Metrics: reg, Tracer: tp,
 	}, auth, gateway.NewSlogAuditor(quiet))
@@ -115,7 +116,8 @@ func TestReadinessNamesADownUpstreamWithoutSayingWhy(t *testing.T) {
 
 	auth, _ := gateway.NewStaticAuthenticator(fullPrincipals())
 	gw, err := gateway.New(gateway.Config{
-		TokenizeUpstream: alive.URL, VaultUpstream: dead.URL,
+		AllowLoopbackHTTP: true, // httptest upstreams are http on 127.0.0.1
+		TokenizeUpstream:  alive.URL, VaultUpstream: dead.URL,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}, auth, nil)
 	if err != nil {
