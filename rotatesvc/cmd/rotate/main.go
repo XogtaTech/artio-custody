@@ -40,6 +40,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xogtatech/artio-custody/core/keys"
+	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/rotatesvc"
 	"github.com/xogtatech/artio-keyring/core/hygiene"
@@ -156,6 +157,11 @@ func run() error {
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
+	// Before any connection: a malformed HTTPS_PROXY is refused, and the
+	// startup log records the proxy in use (redacted) or proxy=null.
+	if _, err := netproxy.Startup(log); err != nil {
+		return err
+	}
 
 	strict, err := keys.SecretFilesRequired(*requireSecretFiles, *allowEnvSecrets)
 	if err != nil {

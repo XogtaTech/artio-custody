@@ -5,6 +5,21 @@ Earlier releases are described on the GitHub releases page.
 ## Unreleased
 
 ### Security
+- Outbound HTTP(S) honours `HTTPS_PROXY`/`NO_PROXY` everywhere, through one
+  helper (`core/netproxy`). The Vault link (`keys.NewVaultProvider`) and the
+  file tools when given `-cert`, `-key` or `-ca-cert` built their own
+  transport with no proxy and always connected directly; the gateway and the
+  tokenize service's vault client honoured the variables but had no host-local
+  exemptions. Now every client tunnels https through the proxy with TLS
+  verified against the destination, never the proxy; loopback, link-local and
+  cloud metadata addresses and the in-cluster Kubernetes API are always
+  direct; a malformed proxy variable is refused at startup naming the
+  variable (its value, which may hold a password, is not echoed); and each
+  binary logs its proxy configuration once at startup, credentials redacted,
+  or `proxy=<nil>` when there is none. Tests run the Vault login and the file
+  tools through a CONNECT proxy, check `NO_PROXY` and the always-direct
+  hosts bypass it, a certificate for another name is refused inside the
+  tunnel, and a malformed or credentialed proxy is refused or redacted.
 - The own-link rule is enforced in the library constructors, not only in the
   commands. `gateway.New` and `vaultclient.New` now refuse plain http to any
   non-loopback host, loopback http without the new `AllowLoopbackHTTP` config

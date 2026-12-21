@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/xogtatech/artio-custody/core/keys"
+	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/hmacsvc"
 	"github.com/xogtatech/artio-keyring/core/hygiene"
@@ -108,6 +109,11 @@ func run() error {
 
 	log := newLogger(*logLevel)
 	slog.SetDefault(log)
+	// Before any connection: a malformed HTTPS_PROXY is refused, and the
+	// startup log records the proxy in use (redacted) or proxy=null.
+	if _, err := netproxy.Startup(log); err != nil {
+		return err
+	}
 
 	// 1. Hygiene first, before any key material exists in the process.
 	report, err := hygiene.MustApply(*devUnprotected)

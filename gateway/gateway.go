@@ -45,6 +45,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/gateway/reveal"
 	"github.com/xogtatech/artio-ingest/artio-obs"
@@ -181,16 +182,19 @@ func (c *Config) checkUpstreams() error {
 const UpstreamIdleConnsPerHost = 512
 
 // upstreamTransport is the transport under the tracing one: the standard
-// transport's timeouts, a pool sized for a proxy rather than a browser, and
-// the estate's TLS when it is configured.
-func upstreamTransport(cfg *tls.Config) http.RoundTripper {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+// transport's timeouts, the estate's proxy rule (netproxy), a pool sized for
+// a proxy rather than a browser, and the estate's TLS when it is configured.
+func upstreamTransport(cfg *tls.Config) (*http.Transport, error) {
+	tr, err := netproxy.Transport()
+	if err != nil {
+		return nil, fmt.Errorf("gateway: %w", err)
+	}
 	tr.MaxIdleConnsPerHost = UpstreamIdleConnsPerHost
 	tr.MaxIdleConns = UpstreamIdleConnsPerHost * 2
 	if cfg != nil {
 		tr.TLSClientConfig = cfg
 	}
-	return tr
+	return tr, nil
 }
 
 // Gateway routes authenticated requests to the two backends.
@@ -277,7 +281,11 @@ func New(cfg Config, auth Authenticator, audit Auditor) (*Gateway, error) {
 	// Every upstream call is a client span in the caller's trace and carries
 	// traceparent, so one trace spans gateway and backend the way the request
 	// id already joins their audits.
-	transport := trace.Transport(cfg.Tracer, upstreamTransport(cfg.UpstreamTLS))
+	upstream, err := upstreamTransport(cfg.UpstreamTLS)
+	if err != nil {
+		return nil, err
+	}
+	transport := trace.Transport(cfg.Tracer, upstream)
 	g := &Gateway{
 		cfg:  cfg,
 		auth: auth,

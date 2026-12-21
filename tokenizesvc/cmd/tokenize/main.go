@@ -40,6 +40,7 @@ import (
 
 	"github.com/xogtatech/artio-custody/core/hmacwire"
 	"github.com/xogtatech/artio-custody/core/keys"
+	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/shard"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/tokenizesvc/api"
@@ -144,6 +145,11 @@ func run() error {
 	})
 	log := rt.Log
 	slog.SetDefault(log)
+	// Before any connection: a malformed HTTPS_PROXY is refused, and the
+	// startup log records the proxy in use (redacted) or proxy=null.
+	if _, err := netproxy.Startup(log); err != nil {
+		return err
+	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
