@@ -240,6 +240,10 @@ make test-hygiene     # memory hygiene with and without CAP_IPC_LOCK
 `ci/check.sh` needs network access to the Go module proxy (the modules
 `go.mod` pins, and the toolchain it names if the local Go is older); for an
 air-gapped run, fill the module cache first and run it with `GOPROXY=off`.
+It also reads artio-ingest's `docs/proxy-conformance.json` from
+raw.githubusercontent.com to compare
+`core/netproxy/testdata/proxy-conformance.json` against; without that
+access the step fails rather than passes.
 
 Against live Postgres:
 
