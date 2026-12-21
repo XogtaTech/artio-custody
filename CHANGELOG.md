@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.5.0
 
 ### Security
 - Outbound HTTP(S) honours `HTTPS_PROXY`/`NO_PROXY` everywhere, through one
@@ -111,6 +111,13 @@ Earlier releases are described on the GitHub releases page.
 - The `govulncheck` CI job now fails on any reachable vulnerability; it no
   longer only warns about one without a fixed release. SECURITY.md and the
   `fileio` Avro comment describe the fork instead of "no fix".
+
+### Changed
+- Dependencies on tagged releases: artio-obs v1.2.1 (with artio-secrets
+  v1.5.0; tokenize, vaultsvc and the gateway read an OTLP header that
+  carries a credential from `OTEL_EXPORTER_OTLP_HEADERS_FILE` under the
+  strict-secrets rule), artio-keyring core v1.5.0 (hmacsvc, rotate,
+  vaultsvc) and avroguard v0.1.1 (fileio).
 
 ### Fixed
 - A shard file whose header claims more records than the file holds is
