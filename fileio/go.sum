@@ -49,8 +49,8 @@ github.com/xogtatech/artio-custody/core v1.2.0 h1:tztjHSJzvupSQdug5xSPxnC9pQ56RB
 github.com/xogtatech/artio-custody/core v1.2.0/go.mod h1:ObuY+7RXYp7MPF1iWxufOuchrI9SFlFg/6JQ2vfqtv8=
 github.com/xogtatech/avro/v2 v2.31.0-artio.2 h1:5l62ppsf99WF7iaupy8AEuBVeNkwrH0OOVirhqmrSZA=
 github.com/xogtatech/avro/v2 v2.31.0-artio.2/go.mod h1:5l5EUuAqb1nYKfXcHqMTf3EsPiWqEsHf1dg0r3RBx/c=
-github.com/xogtatech/avroguard v0.1.0 h1:6xxY6ezlejlJD80O5CGHEYaRr/gKs4nlQin7KviagCU=
-github.com/xogtatech/avroguard v0.1.0/go.mod h1:sl8T2N+QajkJPI5wOVpASjA8EIJQpUTu+V24rpC52rs=
+github.com/xogtatech/avroguard v0.1.1 h1:9QEpGYoQ35LvQGNDZIIfdeMxPHckTJj04m3pN/j0YZg=
+github.com/xogtatech/avroguard v0.1.1/go.mod h1:Ig4Kf2oPz6+CZeErTKHMyz/5C2swRB+JxaaEIotALSs=
 github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=
 github.com/xyproto/randomstring v1.0.5/go.mod h1:rgmS5DeNXLivK7YprL0pY+lTuhNQW3iGxZ18UQApw/E=
 golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
