@@ -51,6 +51,17 @@ const (
 	// reveal policy but holds no database connection of its own. It reveals
 	// nothing: the counters hold grant ids, counts and hashed run keys.
 	CapRevealState Capability = "vault:reveal-state"
+
+	// CapExportApprove permits recording an approval of one sealed export
+	// (POST /v1/export/approvals). The approver is the authenticated
+	// principal, and an approval for its own export is refused.
+	CapExportApprove Capability = "vault:export:approve"
+
+	// CapExportGrantApprovals lets a principal name an export's approvers
+	// itself, as Custody's gateway does from the reveal grant that
+	// authorised it (the grant file is that path's reviewed approval
+	// record). Every other principal names approval records by id.
+	CapExportGrantApprovals Capability = "vault:export:grant-approvals"
 )
 
 var (
@@ -78,6 +89,11 @@ type Principal struct {
 	// an application pulling 10 PANs a day for chargebacks and one pulling 10M
 	// rows into a file are treated as the different problems they are.
 	MaxRows int
+
+	// UnlimitedRows says, explicitly, that MaxRows is not a ceiling. A
+	// principal with a capability that moves rows and neither a MaxRows
+	// nor this is refused at startup: zero is never "no limit" by default.
+	UnlimitedRows bool
 
 	// MaxRowsBulk applies when the caller also holds CapFetchBulk: to a fetch,
 	// when it is the larger ceiling, and to a sealed export whenever it is
@@ -123,7 +139,12 @@ func (p Principal) Authorize(c Capability, rows int) error {
 	if c == CapFetchBulk && p.MaxRowsBulk > 0 {
 		limit = p.MaxRowsBulk
 	}
-	if limit > 0 && rows > limit {
+	// Zero is a ceiling of zero, not "no ceiling", unless the principal says
+	// UnlimitedRows in so many words.
+	if limit == 0 && p.UnlimitedRows {
+		return nil
+	}
+	if rows > limit {
 		return fmt.Errorf("%w: %s requested %d rows, ceiling is %d",
 			ErrRowLimit, p.Name, rows, limit)
 	}
@@ -155,7 +176,11 @@ type StaticAuthorizer struct {
 var knownCapabilities = map[Capability]bool{
 	CapStore: true, CapFetch: true, CapFetchBulk: true, CapAttributes: true,
 	CapAttributesBIN: true, CapRotate: true, CapRevealState: true,
+	CapExportApprove: true, CapExportGrantApprovals: true,
 }
+
+// rowCapabilities move rows, and a principal holding one needs a ceiling.
+var rowCapabilities = []Capability{CapStore, CapFetch, CapFetchBulk, CapAttributes, CapAttributesBIN}
 
 // NewStaticAuthorizer builds an authorizer from credential to principal.
 //
@@ -181,6 +206,18 @@ func NewStaticAuthorizer(principals map[string]Principal) (*StaticAuthorizer, er
 			return nil, fmt.Errorf("vaultsvc: %s holds fetch without CDE attestation; "+
 				"an application receiving detokenized data is CDE by definition (section 13)",
 				p.Name)
+		}
+		for _, c := range rowCapabilities {
+			if p.Has(c) && p.MaxRows <= 0 && !p.UnlimitedRows {
+				return nil, fmt.Errorf("vaultsvc: %s holds %s with no MaxRows; set a row ceiling, "+
+					"or UnlimitedRows to say there is none", p.Name, c)
+			}
+		}
+		if p.MaxRows < 0 || p.MaxRowsBulk < 0 {
+			return nil, fmt.Errorf("vaultsvc: %s has a negative row ceiling", p.Name)
+		}
+		if p.UnlimitedRows && p.MaxRows > 0 {
+			return nil, fmt.Errorf("vaultsvc: %s sets both MaxRows and UnlimitedRows", p.Name)
 		}
 		// The combination the design exists to prevent.
 		if p.Has(CapStore) && p.Has(CapFetch) {

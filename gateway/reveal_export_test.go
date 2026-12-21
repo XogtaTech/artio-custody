@@ -101,15 +101,16 @@ func TestRevealBulkAboveIsPerRun(t *testing.T) {
 	before := len(s.vault.batches)
 	status, out, _ := post(t, s.srv, "/v1/reveal/detokenize", runA, revealBody(tok(5)))
 	if status != http.StatusForbidden || out["reason"] != "bulk" ||
-		!strings.Contains(out["error"].(string), "values above 5 per run leave only through the sealed export (POST /v1/reveal/export)") {
+		!strings.Contains(out["error"].(string), "values above 5 per run, or per grant in its 24h0m0s window, leave only through the sealed export (POST /v1/reveal/export)") {
 		t.Fatalf("above the threshold: %d %v", status, out)
 	}
 	if len(s.vault.batches) != before {
 		t.Fatal("a bulk refusal reached the vault")
 	}
-	// Another run is counted on its own.
+	// Another run does not start again: bulk_above is also the grant's, per
+	// window (TestRevealBulkAboveIsPerGrantAcrossRuns).
 	runB := identityTokenForRun(t, "payments/recon", "run-b")
-	if status, out, _ := post(t, s.srv, "/v1/reveal/detokenize", runB, revealBody(tok(1), tok(2), tok(3), tok(4), tok(5))); status != 200 {
+	if status, out, _ := post(t, s.srv, "/v1/reveal/detokenize", runB, revealBody(tok(1))); status != http.StatusForbidden || out["reason"] != "bulk" {
 		t.Fatalf("second run: %d %v", status, out)
 	}
 	lines := s.auditLines(t)
@@ -281,7 +282,7 @@ func TestRevealExportStreamsUnderTheGrant(t *testing.T) {
 	lines := s.auditLines(t)
 	l := lines[0]
 	for k, v := range map[string]any{
-		"op": "export", "outcome": "allowed", "grant": "chargebacks", "recipient": "acquirer-settlement",
+		"op": "export", "outcome": "allowed", "grant": "chargebacks", "recipient": reveal.RecipientFingerprint(grantRecipient), "recipient_label": "acquirer-settlement",
 		"requested": 30.0, "returned": 30.0, "query_id": "settle-1", "run_id": "run-42", "status": 200.0,
 	} {
 		if l[k] != v {

@@ -175,6 +175,9 @@ assumption — definitional".
 
 - a principal holding both `vault:store` and `vault:fetch`
 - a principal holding fetch without `CDEAttested`
+- a principal holding a capability that moves rows (store, fetch, bulk,
+  attributes) with no `MaxRows`: zero is a ceiling of zero, and a principal
+  with no ceiling says `"UnlimitedRows": true` in so many words
 
 Both are policy statements in the design that the code could have left to
 configuration review. Enforcing them at startup means a scope leak fails a

@@ -32,6 +32,46 @@ Earlier releases are described on the GitHub releases page.
   values is refused; a name entry no longer matches an IP-literal
   destination; a proxy without a port is recorded with the scheme's
   default port.
+- Reveal grant ceilings hold in aggregate (gateway reveal policy, vaultsvc
+  reveal state; the same change is in Artio Keyring):
+  - `bulk_above` is the grant's per window as well as the run's: splitting
+    a reveal across runs or tokens no longer takes more than `bulk_above`
+    card numbers out of `/v1/reveal/detokenize` in the clear; the rest
+    leave through the sealed export.
+  - A grant without two approvers may export at most `bulk_above` tokens
+    per window in all: exports at or under the threshold, repeated, are
+    refused `approval` once they add up past it.
+  - A reveal or export that reveals nothing (tokens the vault does not
+    hold, a vaultsvc failure) is refunded atomically, so bogus tokens no
+    longer spend a grant's volume; values that failed because of the
+    request count toward a new `max_failed_rows` per window (default
+    `max_rows_per_request`), past which the grant is refused `failures`.
+  - The volume window slides (64 slots per window) instead of resetting,
+    so a grant can no longer take twice its `max_rows` across a window
+    boundary.
+  - The counters are `reveal_grant_slot` (replacing
+    `reveal_grant_window`), charged under a per-grant transaction lock;
+    vaultsvc adds `POST /v1/reveal/state/refund`. A charge with a ceiling
+    of zero is refused, never read as "no ceiling".
+- vaultsvc export approvals are authenticated: an approver records an
+  approval of one export (requester, recipient key, token-list digest,
+  rows; at most 24 hours; single use) with their own credential and
+  `vault:export:approve` at `POST /v1/export/approvals`, and the export
+  names the records in `approval_ids`. Approver names typed into a request
+  are refused, except from a principal holding
+  `vault:export:grant-approvals` (Custody's gateway, which sends the
+  reviewed reveal grant's `approved_by`). `fileexport` takes
+  `-approval-ids` and prints an export's digest with `-print-digest`;
+  `-approvals` is gone.
+- An export's manifest and log name the recipient by its key's
+  fingerprint (`sha256:...`); `recipient_name` is an optional label,
+  logged as `recipient_label`, and decides nothing.
+- vaultsvc refuses at startup a principal with a capability that moves
+  rows and no `MaxRows`; zero is no longer "unlimited". A principal with no
+  ceiling says `"UnlimitedRows": true`.
+- Reveal caller strings are bounded: `column` up to 256 bytes, `query_id`
+  and `recipient_name` up to 128, printable text only (400 `malformed`
+  otherwise), and every string on a `reveal` audit line is capped.
 
 ## v1.5.1
 

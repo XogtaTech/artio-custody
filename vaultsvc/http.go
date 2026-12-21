@@ -41,11 +41,12 @@ const MaxExportRequestBytes = 128 << 20
 
 // Handler serves the vault API.
 type Handler struct {
-	vault  *Vault
-	auth   Authorizer
-	log    *slog.Logger
-	obs    obs.Options
-	reveal RevealState
+	vault     *Vault
+	auth      Authorizer
+	log       *slog.Logger
+	obs       obs.Options
+	reveal    RevealState
+	approvals ExportApprovals
 }
 
 // Observe sets the metrics and tracer the routes record against. Without
@@ -77,8 +78,12 @@ func (h *Handler) Routes() *http.ServeMux {
 	// re-sealed here, on the node that holds the DEK, and only ciphertext leaves.
 	// The parser never sees a PAN.
 	mux.HandleFunc("POST /v1/export", h.handleExport)
+	// An approver's approval of one export, with the approver's own
+	// credential; see approvals.go.
+	mux.HandleFunc("POST /v1/export/approvals", h.handleExportApprove)
 	// The gateway's reveal grant counters; see revealstate_http.go.
 	mux.HandleFunc("POST /v1/reveal/state/charge", h.handleRevealCharge)
+	mux.HandleFunc("POST /v1/reveal/state/refund", h.handleRevealRefund)
 	mux.HandleFunc("POST /v1/reveal/state/used", h.handleRevealUsed)
 	mux.HandleFunc("GET /health", h.handleHealth)
 	// Liveness on the API listener, so the gateway's readiness can ask
@@ -286,8 +291,12 @@ type exportRequestJSON struct {
 	Tokens        []string `json:"tokens"`
 	RecipientKey  string   `json:"recipient_key"` // hex MLKEM768-X25519 public key
 	RecipientName string   `json:"recipient_name"`
-	Approvals     []string `json:"approvals"`
-	TTLSeconds    int      `json:"ttl_seconds"`
+	// Approvals are approver names, accepted only from a principal holding
+	// CapExportGrantApprovals (the gateway, from the reveal grant).
+	Approvals []string `json:"approvals"`
+	// ApprovalIDs name approval records made with POST /v1/export/approvals.
+	ApprovalIDs []string `json:"approval_ids"`
+	TTLSeconds  int      `json:"ttl_seconds"`
 }
 
 // deferredResponse holds back the 200 until the first byte is written, so a
@@ -337,6 +346,14 @@ func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request) {
 		h.respond(w, http.StatusBadRequest, map[string]any{"error": "invalid recipient key"})
 		return
 	}
+	if len(req.RecipientName) > 128 || len(req.ApprovalIDs) > 16 || len(req.Approvals) > 16 {
+		h.respond(w, http.StatusBadRequest, map[string]any{"error": "recipient_name or approvals too long"})
+		return
+	}
+	approvals, ok := h.exportApprovals(w, r, principal, req, pub)
+	if !ok {
+		return
+	}
 
 	// Trailers carry the row/missing counts, which are only known once the whole
 	// stream has been produced.
@@ -349,7 +366,7 @@ func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request) {
 		Tokens:        tokens,
 		RecipientName: req.RecipientName,
 		RecipientKey:  pub,
-		Approvals:     req.Approvals,
+		Approvals:     approvals,
 		TTL:           time.Duration(req.TTLSeconds) * time.Second,
 	}, dw)
 

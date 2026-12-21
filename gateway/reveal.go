@@ -149,8 +149,16 @@ func (g *Gateway) handleReveal(w http.ResponseWriter, r *http.Request) {
 		g.revealFail(w, http.StatusBadRequest, "malformed request body", reveal.ReasonMalformed)
 		return
 	}
-	ev.Purpose, ev.Column, ev.Class, ev.QueryID = req.Purpose, req.Column, req.Class, req.QueryID
 	ev.Requested = len(req.Tokens)
+	if !reveal.CallerText(req.Column, reveal.MaxColumnLength) ||
+		(req.QueryID != "" && !reveal.CallerText(req.QueryID, reveal.MaxLabelLength)) {
+		done(http.StatusBadRequest, reveal.OutcomeRefused, reveal.ReasonMalformed)
+		g.revealFail(w, http.StatusBadRequest, fmt.Sprintf(
+			"column (up to %d bytes) and query_id (up to %d) are printable text", reveal.MaxColumnLength, reveal.MaxLabelLength),
+			reveal.ReasonMalformed)
+		return
+	}
+	ev.Purpose, ev.Column, ev.Class, ev.QueryID = req.Purpose, req.Column, req.Class, req.QueryID
 
 	// Every token must be one before anything is charged: a malformed token is
 	// the caller's mistake and must not spend its grant.
@@ -176,7 +184,7 @@ func (g *Gateway) handleReveal(w http.ResponseWriter, r *http.Request) {
 
 	// CountRun holds the run to the policy's bulk_above: beyond it, card
 	// numbers leave only through the sealed export.
-	grant, err := g.cfg.Reveal.Authorize(r.Context(), id, reveal.Request{
+	spend, err := g.cfg.Reveal.AuthorizeSpend(r.Context(), id, reveal.Request{
 		Purpose: req.Purpose, Column: req.Column, Class: req.Class, Rows: len(req.Tokens),
 		CountRun: true,
 	})
@@ -184,9 +192,17 @@ func (g *Gateway) handleReveal(w http.ResponseWriter, r *http.Request) {
 		a.refused(w, err)
 		return
 	}
-	ev.Grant = grant
+	ev.Grant = spend.Grant
 
+	// A request that reveals nothing spends nothing: what failed is
+	// refunded, and a failure the caller's tokens caused counts toward the
+	// grant's max_failed_rows.
 	pans, missing, err := g.fetchForReveal(r.Context(), distinct)
+	if err != nil || missing > 0 {
+		if rerr := g.cfg.Reveal.Refund(r.Context(), spend, len(req.Tokens), err == nil); rerr != nil {
+			g.log.Error("reveal refund failed; the grant stays charged", "error", rerr, "request_id", ev.RequestID)
+		}
+	}
 	switch {
 	case err != nil:
 		g.log.Error("reveal fetch failed", "error", err, "request_id", ev.RequestID)
@@ -231,7 +247,7 @@ func (g *Gateway) handleRevealCheck(w http.ResponseWriter, r *http.Request) {
 	var req revealCheckRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := dec.Decode(&req); err != nil || !reveal.CallerText(req.Column, reveal.MaxColumnLength) {
 		a.done(http.StatusBadRequest, reveal.OutcomeRefused, reveal.ReasonMalformed)
 		g.revealFail(w, http.StatusBadRequest, "malformed request body", reveal.ReasonMalformed)
 		return

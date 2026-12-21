@@ -318,6 +318,16 @@ func run() error {
 		return err
 	}
 	handler.SetRevealState(revealState)
+	// Export approvals are records approvers make with their own
+	// credentials, in this database, used up by the export that names them.
+	approvals, err := vaultsvc.NewApprovalStore(pool)
+	if err != nil {
+		return err
+	}
+	if err := approvals.Ping(ctx); err != nil {
+		return err
+	}
+	handler.SetExportApprovals(approvals)
 
 	// Readiness: the database must answer, and a DEK must be loaded. The
 	// report names components, not versions — which DEK generations are
