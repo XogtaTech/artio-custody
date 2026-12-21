@@ -7,6 +7,22 @@ Earlier releases are described on the GitHub releases page.
 - The README says what `ci/check.sh` needs from the network, and how to run
   it air-gapped.
 
+### Security
+- `core/netproxy` passes the estate's proxy test vectors
+  (`core/netproxy/testdata/proxy-conformance.json`, a copy of artio-ingest's
+  `docs/proxy-conformance.json`; `ci/check.sh` fails when the copy differs
+  from artio-ingest's main). Fixed to the vectors: a `NO_PROXY` entry
+  `IP:port` exempts that port only (the port was dropped, widening the
+  exemption to every port); `fd00:ec2::23`, `kubernetes.default.svc.*`,
+  IPv4-mapped loopback and link-local addresses and zoned `fe80::`
+  addresses are always direct; a malformed `NO_PROXY` entry (a URL, a path,
+  a bad or empty port, a CIDR with a port, a misplaced wildcard, `a..b`, a
+  partial address) is refused at startup naming the variable; an
+  upper-case and lower-case spelling of one variable set to different
+  values is refused; a name entry no longer matches an IP-literal
+  destination; a proxy without a port is recorded with the scheme's
+  default port.
+
 ## v1.5.1
 
 ### Fixed
