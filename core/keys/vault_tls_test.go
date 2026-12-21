@@ -278,6 +278,7 @@ func TestVaultRedirectDowngradeRefused(t *testing.T) {
 	t.Cleanup(plain.Close)
 	ca := newTestCA(t, "vault-ca")
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// nosemgrep: go.lang.security.injection.open-redirect.open-redirect -- _test.go only: the target is the test's own loopback server, to prove an https-to-http redirect is refused
 		http.Redirect(w, r, plain.URL+r.URL.Path, http.StatusTemporaryRedirect)
 	}))
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, nil, []net.IP{net.IPv4(127, 0, 0, 1)})}, MinVersion: tls.VersionTLS12}
