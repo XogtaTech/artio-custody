@@ -135,20 +135,20 @@ for _ in $(seq 1 40); do docker exec tok-pg pg_isready -U postgres -q 2>/dev/nul
 until [ "$($PG -c "SELECT count(*) FROM pg_stat_replication WHERE sync_state='sync'")" = "1" ]; do sleep 1; done
 
 # Build a v2 generation from what is there now.
-docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault \
+docker exec -e VAULT_ADDR=http://127.0.0.1:8210 -e VAULT_TOKEN="$ROOT_TOKEN" tok-vault \
   vault kv put secret/tokenization/k_index key="$(openssl rand -hex 32)" >/dev/null
 W=$($PG -c "SELECT coalesce(max(token_id),0) FROM pan_index")
 
 rot() {
   local name="rot-race-$RANDOM"
-  docker create --name "$name" --network tok-data --cap-add IPC_LOCK --ulimit memlock=-1 \
+  docker create --name "$name" "${CA_MOUNT[@]}" --network tok-data --cap-add IPC_LOCK --ulimit memlock=-1 \
     -v tok-shards:/shards -v tok-cred-rotate:/run/secrets:ro "${ROTATE_SECRETS[@]}" \
     xogtatech/artio-custody-rotate "$@" >/dev/null
   docker network connect tok-secrets "$name"
   docker start -a "$name" 2>&1
   docker rm -f "$name" >/dev/null 2>&1
 }
-VA=(-vault-addr http://tok-vault:8200 -vault-role-id "$ROTATE_RID"
+VA=("${VAULT_LINK[@]}" -vault-role-id "$ROTATE_RID"
     -partitions "$PARTITIONS" -shard-dir /shards)
 
 rot build "${VA[@]}" -k2-version 2 -watermark "$W" >/tmp/race-build.log 2>&1

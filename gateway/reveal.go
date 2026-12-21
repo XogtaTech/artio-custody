@@ -103,7 +103,12 @@ func (a *revealAudit) identify(w http.ResponseWriter) (reveal.Identity, bool) {
 func (a *revealAudit) refused(w http.ResponseWriter, err error) {
 	var ref *reveal.Refusal
 	if !errors.As(err, &ref) {
-		ref = &reveal.Refusal{Reason: reveal.ReasonNoGrant}
+		// The grant counters could not be read or charged. A ceiling that
+		// cannot be checked is not one, so nothing is revealed.
+		a.g.log.Error("reveal grant state unavailable", "error", err, "request_id", a.ev.RequestID)
+		a.done(http.StatusServiceUnavailable, reveal.OutcomeFailed, "state")
+		a.g.revealFail(w, http.StatusServiceUnavailable, "reveal grant state unavailable", "state")
+		return
 	}
 	a.ev.Grant = ref.Grant
 	status := http.StatusForbidden
@@ -171,7 +176,7 @@ func (g *Gateway) handleReveal(w http.ResponseWriter, r *http.Request) {
 
 	// CountRun holds the run to the policy's bulk_above: beyond it, card
 	// numbers leave only through the sealed export.
-	grant, err := g.cfg.Reveal.Authorize(id, reveal.Request{
+	grant, err := g.cfg.Reveal.Authorize(r.Context(), id, reveal.Request{
 		Purpose: req.Purpose, Column: req.Column, Class: req.Class, Rows: len(req.Tokens),
 		CountRun: true,
 	})
@@ -232,7 +237,7 @@ func (g *Gateway) handleRevealCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.ev.Purpose, a.ev.Column, a.ev.Class = req.Purpose, req.Column, req.Class
-	info, err := g.cfg.Reveal.Check(id, reveal.Request{Purpose: req.Purpose, Column: req.Column, Class: req.Class})
+	info, err := g.cfg.Reveal.Check(r.Context(), id, reveal.Request{Purpose: req.Purpose, Column: req.Column, Class: req.Class})
 	if err != nil {
 		a.refused(w, err)
 		return

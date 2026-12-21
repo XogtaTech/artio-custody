@@ -15,7 +15,7 @@ say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 pass() { PASS=$((PASS+1)); printf '   \033[32mPASS\033[0m %s\n' "$*"; }
 fail() { FAIL=$((FAIL+1)); printf '   \033[31mFAIL\033[0m %s\n' "$*"; }
 
-V="docker exec -e VAULT_ADDR=http://127.0.0.1:8200 tok-vault"
+V="docker exec -e VAULT_ADDR=http://127.0.0.1:8210 tok-vault"
 G="http://127.0.0.1:${GATEWAY_PORT}"
 # The local test environment's client credentials (seeded by up.sh).
 CHECKOUT='checkout-app-credential-0000000001'

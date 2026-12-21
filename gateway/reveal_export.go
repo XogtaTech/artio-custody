@@ -96,7 +96,8 @@ func (g *Gateway) handleRevealExport(w http.ResponseWriter, r *http.Request) {
 		malformed("recipient_name is required: it names the key on the manifest and the audit line")
 		return
 	}
-	if !validRecipientKey(req.RecipientKey) {
+	recipientKey, ok := parseRecipientKey(req.RecipientKey)
+	if !ok {
 		malformed("recipient_key is not a hex MLKEM768-X25519 public key")
 		return
 	}
@@ -105,9 +106,11 @@ func (g *Gateway) handleRevealExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	grant, err := g.cfg.Reveal.Authorize(id, reveal.Request{
+	// The grant names the keys its exports may be sealed to; any other is
+	// refused before anything is charged or fetched.
+	grant, err := g.cfg.Reveal.Authorize(r.Context(), id, reveal.Request{
 		Purpose: req.Purpose, Column: req.Column, Class: req.Class, Rows: len(req.Tokens),
-		Export: true,
+		Export: true, RecipientKey: recipientKey,
 	})
 	if err != nil {
 		a.refused(w, err)
@@ -220,13 +223,15 @@ func (g *Gateway) exportUpstream(ctx context.Context, req revealExportRequest, a
 	return g.stream.Do(up)
 }
 
-// validRecipientKey accepts what vaultsvc accepts: a hex MLKEM768-X25519
+// parseRecipientKey accepts what vaultsvc accepts: a hex MLKEM768-X25519
 // public key. A classical X25519 key is the wrong length and is refused.
-func validRecipientKey(s string) bool {
+func parseRecipientKey(s string) ([]byte, bool) {
 	b, err := hex.DecodeString(s)
 	if err != nil || len(b) == 0 {
-		return false
+		return nil, false
 	}
-	_, err = hpke.MLKEM768X25519().NewPublicKey(b)
-	return err == nil
+	if _, err = hpke.MLKEM768X25519().NewPublicKey(b); err != nil {
+		return nil, false
+	}
+	return b, true
 }

@@ -7,6 +7,6 @@ docker rm -f tok-vault tok-pg tok-pg-standby tok-hmac tok-vaultsvc tok-tokenize 
 for n in tok-edge tok-app tok-data tok-secrets; do docker network rm "$n" >/dev/null 2>&1; done
 for v in tok-standby tok-run tok-shards tok-conf tok-b-run tok-b-shards \
          tok-cred-hmac tok-cred-vaultsvc tok-cred-tokenize tok-cred-rotate \
-         tok-b-cred-vaultsvc tok-b-cred-tokenize tok-cred-export tok-gomod; do docker volume rm "$v" >/dev/null 2>&1; done
+         tok-b-cred-vaultsvc tok-b-cred-tokenize tok-cred-export tok-gomod tok-tls tok-ca; do docker volume rm "$v" >/dev/null 2>&1; done
 rm -rf .testenv
 echo "test environment removed"

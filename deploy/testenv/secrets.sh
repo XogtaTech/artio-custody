@@ -67,3 +67,7 @@ TOKENIZE_SECRETS=(-vault-credential-file /run/secrets/credential -dsn-file /run/
 # rotate takes them from the environment, so every phase gets them whatever
 # its other flags.
 ROTATE_SECRETS=(-e VAULT_SECRET_ID_FILE=/run/secrets/secret-id -e ROTATE_DSN_FILE=/run/secrets/dsn)
+
+# The TLS layout every script that starts a service needs (tls.sh).
+# shellcheck source=deploy/testenv/tls.sh
+. ./deploy/testenv/tls.sh

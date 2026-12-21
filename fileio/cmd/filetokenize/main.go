@@ -45,7 +45,7 @@ func run() error {
 	var (
 		in             = flag.String("in", "", "input parquet/avro file")
 		out            = flag.String("out", "", "output file; format must match -in")
-		endpoint       = flag.String("endpoint", "", "tokenize service base URL, e.g. http://tok-tokenize:8081")
+		endpoint       = flag.String("endpoint", "", "tokenize service base URL, e.g. https://tok-tokenize:8081")
 		panColumn      = flag.String("pan-column", "pan", "PAN column in the input")
 		tokenColumn    = flag.String("token-column", "token", "token column in the output")
 		batchRows      = flag.Int("batch", fileio.DefaultBatchRows, "rows per request to the engine")
@@ -56,9 +56,10 @@ func run() error {
 		allowEnv       = flag.Bool(fileio.AllowEnvSecretsFlag, false, fileio.AllowEnvSecretsUsage)
 		timeout        = flag.Duration("timeout", 5*time.Minute, "per-request timeout")
 		// mTLS on the PAN hop. Plaintext (http://) is dev only.
-		clientCert = flag.String("client-cert", "", "client certificate for mTLS")
-		clientKey  = flag.String("client-key", "", "client key for mTLS")
-		caCert     = flag.String("ca-cert", "", "CA bundle pinning the engine's certificate")
+		clientCert    = flag.String("client-cert", "", "client certificate for mTLS")
+		clientKey     = flag.String("client-key", "", "client key for mTLS")
+		caCert        = flag.String("ca-cert", "", "CA bundle pinning the engine's certificate")
+		allowLoopback = flag.Bool(fileio.AllowLoopbackHTTPFlag, false, fileio.AllowLoopbackHTTPUsage)
 	)
 	flag.Parse()
 
@@ -77,6 +78,17 @@ func run() error {
 
 	if *in == "" || *out == "" || *endpoint == "" {
 		return errors.New("-in, -out and -endpoint are required")
+	}
+	loopbackHTTP, err := fileio.LoopbackHTTPAllowed(*allowLoopback)
+	if err != nil {
+		return err
+	}
+	plaintext, err := fileio.CheckEndpoint(*endpoint, loopbackHTTP)
+	if err != nil {
+		return err
+	}
+	if plaintext {
+		fmt.Fprintln(os.Stderr, "warning:", fileio.PlaintextWarning)
 	}
 	inFmt := fileio.DetectFormat(*in)
 	if inFmt == fileio.Unknown {

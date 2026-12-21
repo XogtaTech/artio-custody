@@ -41,10 +41,11 @@ const MaxExportRequestBytes = 128 << 20
 
 // Handler serves the vault API.
 type Handler struct {
-	vault *Vault
-	auth  Authorizer
-	log   *slog.Logger
-	obs   obs.Options
+	vault  *Vault
+	auth   Authorizer
+	log    *slog.Logger
+	obs    obs.Options
+	reveal RevealState
 }
 
 // Observe sets the metrics and tracer the routes record against. Without
@@ -76,6 +77,9 @@ func (h *Handler) Routes() *http.ServeMux {
 	// re-sealed here, on the node that holds the DEK, and only ciphertext leaves.
 	// The parser never sees a PAN.
 	mux.HandleFunc("POST /v1/export", h.handleExport)
+	// The gateway's reveal grant counters; see revealstate_http.go.
+	mux.HandleFunc("POST /v1/reveal/state/charge", h.handleRevealCharge)
+	mux.HandleFunc("POST /v1/reveal/state/used", h.handleRevealUsed)
 	mux.HandleFunc("GET /health", h.handleHealth)
 	// Liveness on the API listener, so the gateway's readiness can ask
 	// whether this process is up without holding a credential for it.

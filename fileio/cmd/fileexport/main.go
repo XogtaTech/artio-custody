@@ -45,7 +45,7 @@ func run() error {
 	var (
 		in             = flag.String("in", "", "input parquet/avro file with a token column")
 		out            = flag.String("out", "", "write the sealed export here")
-		endpoint       = flag.String("endpoint", "", "vault service base URL, e.g. http://tok-vaultsvc:8443")
+		endpoint       = flag.String("endpoint", "", "vault service base URL, e.g. https://tok-vaultsvc:8443")
 		tokenColumn    = flag.String("token-column", "token", "token column in the input")
 		recipientFile  = flag.String("recipient-key", "", "recipient MLKEM768-X25519 public key file (1,216 raw bytes or hex)")
 		recipientName  = flag.String("recipient-name", "", "recipient identity for the manifest")
@@ -60,6 +60,7 @@ func run() error {
 		clientCert     = flag.String("client-cert", "", "client certificate for mTLS")
 		clientKey      = flag.String("client-key", "", "client key for mTLS")
 		caCert         = flag.String("ca-cert", "", "CA bundle pinning the vault service certificate")
+		allowLoopback  = flag.Bool(fileio.AllowLoopbackHTTPFlag, false, fileio.AllowLoopbackHTTPUsage)
 	)
 	flag.Parse()
 
@@ -78,6 +79,17 @@ func run() error {
 
 	if *in == "" || *out == "" || *endpoint == "" || *recipientFile == "" {
 		return errors.New("-in, -out, -endpoint and -recipient-key are required")
+	}
+	loopbackHTTP, err := fileio.LoopbackHTTPAllowed(*allowLoopback)
+	if err != nil {
+		return err
+	}
+	plaintext, err := fileio.CheckEndpoint(*endpoint, loopbackHTTP)
+	if err != nil {
+		return err
+	}
+	if plaintext {
+		fmt.Fprintln(os.Stderr, "warning:", fileio.PlaintextWarning)
 	}
 
 	recipientHex, err := loadRecipientHex(*recipientFile)

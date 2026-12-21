@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -105,6 +106,15 @@ type VaultConfig struct {
 	// machine-in-the-middle away from being the whole compromise.
 	CACertFile string
 
+	// AllowLoopbackHTTP accepts an http Address to a loopback host, for
+	// development, with a warning (-allow-loopback-http,
+	// ARTIO_ALLOW_LOOPBACK_HTTP). Any other http address is refused: the
+	// certificate check above means nothing on a link that may be plaintext.
+	AllowLoopbackHTTP bool
+
+	// Logger receives the plaintext-link warning; nil is slog.Default.
+	Logger *slog.Logger
+
 	Timeout time.Duration
 }
 
@@ -147,6 +157,17 @@ func NewVaultProvider(ctx context.Context, cfg VaultConfig) (*VaultProvider, err
 	if _, err := url.Parse(cfg.Address); err != nil {
 		return nil, fmt.Errorf("keys: bad Vault address: %w", err)
 	}
+	plaintext, err := tlsconf.CheckLink("the Vault address (-vault-addr, VAULT_ADDR)", cfg.Address, cfg.AllowLoopbackHTTP)
+	if err != nil {
+		return nil, fmt.Errorf("keys: %w", err)
+	}
+	if plaintext {
+		log := cfg.Logger
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn(tlsconf.LinkWarning("the Vault address"), "address", cfg.Address)
+	}
 	if cfg.Mount == "" {
 		cfg.Mount = "secret"
 	}
@@ -183,6 +204,8 @@ func NewVaultProvider(ctx context.Context, cfg VaultConfig) (*VaultProvider, err
 		client: &http.Client{
 			Timeout:   cfg.Timeout,
 			Transport: &http.Transport{TLSClientConfig: tlsCfg},
+			// A redirect never takes a key request off TLS.
+			CheckRedirect: tlsconf.NoDowngradeRedirect,
 		},
 	}
 

@@ -21,8 +21,8 @@ cd "$(dirname "$0")/../.." || exit 1
 G="http://127.0.0.1:${GATEWAY_PORT}"
 # The local test environment's client credentials (seeded by up.sh).
 SETTLE='settlement-credential-00000000001'
-TOKENIZE_URL="http://tok-tokenize:8081"
-VAULT_URL="http://tok-vaultsvc:8443"
+TOKENIZE_URL="https://tok-tokenize:8081"
+VAULT_URL="https://tok-vaultsvc:8443"
 
 WORK="$(mktemp -d "${HOME}/.tok-filepath.XXXXXX")"
 trap 'rm -rf "$WORK"; docker rm -f tok-filejob tok-exportjob >/dev/null 2>&1' EXIT
@@ -49,8 +49,9 @@ run_parser() { # image name -- <args...>
   local cred=()
   if [ -n "${PARSER_CRED_VOLUME:-}" ]; then cred=(-v "$PARSER_CRED_VOLUME":/run/secrets:ro); fi
   docker rm -f tok-filejob >/dev/null 2>&1
-  docker run --rm --name tok-filejob --network tok-app \
-    -v "$WORK":/data ${cred[@]+"${cred[@]}"} "$image" "$@" >"$WORK/.job.out" 2>&1
+  # The CA certificate, and nothing else, so the parser verifies the engine.
+  docker run --rm --name tok-filejob --network tok-app "${CA_MOUNT[@]}" \
+    -v "$WORK":/data ${cred[@]+"${cred[@]}"} "$image" "$@" -ca-cert "$TLS_CA" >"$WORK/.job.out" 2>&1
   echo $?
 }
 

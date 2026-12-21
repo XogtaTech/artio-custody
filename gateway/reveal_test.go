@@ -106,19 +106,25 @@ type fakeVault struct {
 	cards   map[string]string
 	batches []int
 	srv     *httptest.Server
+	// state serves /v1/reveal/state/*, as vaultsvc does from its database.
+	state *reveal.MemoryState
 }
 
 func newFakeVault(t *testing.T) *fakeVault { return newFakeVaultWith(t, nil) }
 
 // newFakeVaultWith also serves /v1/export with the given handler.
 func newFakeVaultWith(t *testing.T, export http.HandlerFunc) *fakeVault {
-	f := &fakeVault{cards: map[string]string{}}
+	f := &fakeVault{cards: map[string]string{}, state: reveal.NewMemoryState()}
 	for i := 1; i <= 50; i++ {
 		f.cards[fmt.Sprintf("%016x", i)] = fmt.Sprintf("41111111111%05d", i)
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if export != nil && r.URL.Path == "/v1/export" {
 			export(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/v1/reveal/state/") {
+			f.serveRevealState(t, w, r)
 			return
 		}
 		if r.URL.Path != "/v1/fetch" || r.Header.Get("Authorization") != "Bearer "+vaultCred {
@@ -157,11 +163,52 @@ func newFakeVaultWith(t *testing.T, export http.HandlerFunc) *fakeVault {
 	return f
 }
 
+// serveRevealState answers the gateway's reveal state calls the way vaultsvc
+// does: the same request fields, decoded as strictly, the same answer.
+func (f *fakeVault) serveRevealState(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer "+vaultCred {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	var req struct {
+		Grant      string    `json:"grant"`
+		Rows       int64     `json:"rows"`
+		Max        int64     `json:"max"`
+		WindowUS   int64     `json:"window_us"`
+		Rate       float64   `json:"rate"`
+		Burst      float64   `json:"burst"`
+		Run        string    `json:"run"`
+		RunExpires time.Time `json:"run_expires"`
+		BulkAbove  int64     `json:"bulk_above"`
+		Now        time.Time `json:"now"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || req.Grant == "" || req.WindowUS <= 0 || req.Now.IsZero() {
+		t.Errorf("reveal state request %s: %v", r.URL.Path, err)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	win := time.Duration(req.WindowUS) * time.Microsecond
+	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/v1/reveal/state/used" {
+		n, _ := f.state.Used(r.Context(), req.Grant, win, req.Now)
+		json.NewEncoder(w).Encode(map[string]any{"used": n})
+		return
+	}
+	out, _ := f.state.Charge(r.Context(), reveal.Charge{
+		Grant: req.Grant, Rows: req.Rows, Max: req.Max, Window: win, Rate: req.Rate, Burst: req.Burst,
+		Run: req.Run, RunExpires: req.RunExpires, BulkAbove: req.BulkAbove, Now: req.Now,
+	})
+	json.NewEncoder(w).Encode(map[string]any{"refused": out.Refused, "retry_after_us": out.RetryAfter.Microseconds()})
+}
+
 type revealSetup struct {
-	srv   *httptest.Server
-	vault *fakeVault
-	audit *bytes.Buffer
-	mu    *sync.Mutex
+	srv    *httptest.Server
+	vault  *fakeVault
+	audit  *bytes.Buffer
+	mu     *sync.Mutex
+	policy *reveal.Policy
 }
 
 func newRevealGateway(t *testing.T, perRequest, upstreamBatch int) revealSetup {
@@ -192,7 +239,7 @@ func newRevealGatewayWith(t *testing.T, pol *reveal.Policy, upstreamBatch int, e
 	}
 	srv := httptest.NewServer(gw.Routes())
 	t.Cleanup(srv.Close)
-	return revealSetup{srv: srv, vault: v, audit: &buf, mu: mu}
+	return revealSetup{srv: srv, vault: v, audit: &buf, mu: mu, policy: pol}
 }
 
 type lockedWriter struct {
@@ -327,10 +374,11 @@ func TestRevealFailsClosed(t *testing.T) {
 	if status != http.StatusUnprocessableEntity || out["values"] != nil {
 		t.Fatalf("missing token: %d %v", status, out)
 	}
-	// The vault gone: 502, nothing returned.
+	// The vault gone: the grant's counters cannot be charged, so 503 and
+	// nothing returned.
 	s.vault.srv.Close()
 	status, out, _ = post(t, s.srv, "/v1/reveal/detokenize", identityToken(t, "payments/recon"), revealBody(tok(1)))
-	if status != http.StatusBadGateway || out["values"] != nil {
+	if status != http.StatusServiceUnavailable || out["reason"] != "state" || out["values"] != nil {
 		t.Fatalf("vault down: %d %v", status, out)
 	}
 	lines := s.auditLines(t)
@@ -345,5 +393,52 @@ func TestRevealIsNotRoutedWithoutAPolicy(t *testing.T) {
 	status, _, _ := post(t, srv, "/v1/reveal/detokenize", identityToken(t, "payments/recon"), revealBody(tok(1)))
 	if status != http.StatusNotFound && status != http.StatusMethodNotAllowed {
 		t.Fatalf("status %d without a reveal policy", status)
+	}
+}
+
+// Two gateway replicas over one vaultsvc share the grant's counters: the
+// volume ceiling and a run's bulk_above are one ceiling, not one per replica,
+// and a gateway restarted mid-window resumes the count.
+func TestRevealCountersAreSharedAcrossGateways(t *testing.T) {
+	v := newFakeVault(t)
+	g := revealGrant(100)
+	g["max_rows"] = 6
+	gateway := func() *httptest.Server {
+		auth, err := gateway.NewStaticAuthenticator(fullPrincipals())
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := newUpstreams(t)
+		gw, err := gateway.New(gateway.Config{
+			TokenizeUpstream: u.tokenizeSrv.URL, VaultUpstream: v.srv.URL, VaultCredential: vaultCred,
+			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Reveal: revealPolicyWith(t, map[string]any{"bulk_above": 4}, g),
+		}, auth, gateway.NewSlogAuditor(slog.New(slog.NewTextHandler(io.Discard, nil))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(gw.Routes())
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	a, b := gateway(), gateway()
+	runA := identityTokenForRun(t, "payments/recon", "run-a")
+	if status, out, _ := post(t, a, "/v1/reveal/detokenize", runA, revealBody(tok(1), tok(2), tok(3))); status != 200 {
+		t.Fatalf("a: %d %v", status, out)
+	}
+	// run-a is at 3 of 4 on every replica.
+	if status, out, _ := post(t, b, "/v1/reveal/detokenize", runA, revealBody(tok(4), tok(5))); status != 403 || out["reason"] != "bulk" {
+		t.Fatalf("b, bulk_above across replicas: %d %v", status, out)
+	}
+	// A third replica, started after the first charge, sees it.
+	c := gateway()
+	runB := identityTokenForRun(t, "payments/recon", "run-b")
+	if status, out, _ := post(t, c, "/v1/reveal/detokenize", runB, revealBody(tok(1), tok(2), tok(3))); status != 200 {
+		t.Fatalf("c: %d %v", status, out)
+	}
+	// 6 of 6 spent across three replicas.
+	runC := identityTokenForRun(t, "payments/recon", "run-c")
+	if status, out, _ := post(t, b, "/v1/reveal/detokenize", runC, revealBody(tok(9))); status != 403 || out["reason"] != "volume" {
+		t.Fatalf("b, volume across replicas: %d %v", status, out)
 	}
 }

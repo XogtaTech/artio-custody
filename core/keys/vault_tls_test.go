@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -20,6 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/xogtatech/artio-custody/core/tlsconf"
 )
 
 // Vault's certificate chain and host name are always verified. These tests
@@ -218,5 +221,74 @@ func TestCheckVaultSkipVerifyEnv(t *testing.T) {
 		if (err != nil) != c.refused || errors.Is(err, ErrVaultSkipVerify) != c.skipErr {
 			t.Errorf("%q: got %v; want refused %v, skip-verify refusal %v", c.val, err, c.refused, c.skipErr)
 		}
+	}
+}
+
+// The Vault link is https. Plain http is refused before any request, except
+// to a loopback address under AllowLoopbackHTTP, which is accepted and warned.
+func TestVaultPlaintextAddress(t *testing.T) {
+	t.Setenv(VaultSkipVerifyEnv, "")
+	var hits atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"auth":{"client_token":"t","lease_duration":3600}}`))
+	}))
+	t.Cleanup(plain.Close)
+	open := func(addr string, allow bool) (string, error) {
+		var logs strings.Builder
+		_, err := NewVaultProvider(context.Background(), VaultConfig{
+			Address: addr, RoleID: "role", SecretID: "secret", Timeout: 5 * time.Second,
+			AllowLoopbackHTTP: allow,
+			Logger:            slog.New(slog.NewTextHandler(&logs, nil)),
+		})
+		return logs.String(), err
+	}
+
+	for _, allow := range []bool{false, true} {
+		if _, err := open("http://vault.internal:8200", allow); !errors.Is(err, tlsconf.ErrPlaintextLink) {
+			t.Fatalf("remote http, allow=%v: want ErrPlaintextLink, got %v", allow, err)
+		}
+	}
+	if _, err := open(plain.URL, false); !errors.Is(err, tlsconf.ErrPlaintextLink) {
+		t.Fatalf("loopback http without the flag: want ErrPlaintextLink, got %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("a refused address was contacted (%d)", hits.Load())
+	}
+	logs, err := open(plain.URL, true)
+	if err != nil {
+		t.Fatalf("loopback http with the flag: %v", err)
+	}
+	if !strings.Contains(logs, "PLAINTEXT LINK") || !strings.Contains(logs, "level=WARN") {
+		t.Fatalf("loopback http with the flag was not warned about: %q", logs)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("login requests: got %d, want 1", hits.Load())
+	}
+}
+
+// A redirect from the https Vault to plain http is not followed.
+func TestVaultRedirectDowngradeRefused(t *testing.T) {
+	t.Setenv(VaultSkipVerifyEnv, "")
+	var plainHits atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainHits.Add(1)
+	}))
+	t.Cleanup(plain.Close)
+	ca := newTestCA(t, "vault-ca")
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, nil, []net.IP{net.IPv4(127, 0, 0, 1)})}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	err := connect(srv.URL, ca.file)
+	if !errors.Is(err, tlsconf.ErrRedirectDowngrade) {
+		t.Fatalf("want ErrRedirectDowngrade, got %v", err)
+	}
+	if plainHits.Load() != 0 {
+		t.Fatal("the AppRole login followed a redirect to plain http")
 	}
 }

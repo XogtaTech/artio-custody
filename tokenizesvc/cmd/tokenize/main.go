@@ -33,7 +33,6 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
-	"strings"
 	"syscall"
 	"time"
 
@@ -85,9 +84,11 @@ func run() error {
 		workers = flag.Int("workers", 0,
 			"parallelism across every stage; defaults to GOMAXPROCS")
 
-		vaultEndpoint = flag.String("vault-endpoint", "http://127.0.0.1:8443",
-			"vault service base URL")
-		vaultCredential = flag.String("vault-credential", os.Getenv("VAULT_CREDENTIAL"),
+		vaultEndpoint = flag.String("vault-endpoint", "",
+			"vault service base URL, https (plain http only to a loopback address under -"+
+				tlsconf.AllowLoopbackHTTPFlag+")")
+		allowLoopbackHTTP = flag.Bool(tlsconf.AllowLoopbackHTTPFlag, false, tlsconf.AllowLoopbackHTTPUsage)
+		vaultCredential   = flag.String("vault-credential", os.Getenv("VAULT_CREDENTIAL"),
 			"credential for the vault service (provisioned with store only), inline; refused unless -allow-env-secrets: use -vault-credential-file")
 		vaultCredentialFile = flag.String("vault-credential-file", os.Getenv("VAULT_CREDENTIAL_FILE"),
 			"file holding the vault service credential, owner-only; preferred to VAULT_CREDENTIAL")
@@ -255,9 +256,16 @@ func run() error {
 	}
 	defer hmacClient.Close()
 
-	vaultTLS, err := clientTLS(*vaultEndpoint, *vaultCA, *vaultClientCert, *vaultClientKey)
+	loopbackHTTP, err := tlsconf.LoopbackHTTPAllowed(*allowLoopbackHTTP)
 	if err != nil {
 		return err
+	}
+	vaultTLS, err := clientTLS(*vaultEndpoint, *vaultCA, *vaultClientCert, *vaultClientKey, loopbackHTTP)
+	if err != nil {
+		return err
+	}
+	if vaultTLS == nil {
+		log.Warn(tlsconf.LinkWarning("-vault-endpoint"), "endpoint", *vaultEndpoint)
 	}
 	vault, err := vaultclient.New(vaultclient.Config{
 		Endpoint:   *vaultEndpoint,
@@ -462,14 +470,20 @@ func (c *compactor) run(ctx context.Context, reason string) {
 }
 
 // clientTLS is the configuration for reaching the vault service, or nil when
-// the endpoint is plaintext.
+// the endpoint is plaintext, which tlsconf.CheckLink allows only to a loopback
+// address under -allow-loopback-http: the vault service answers with sealed
+// card numbers and the tokenize service sends it the clear ones.
 //
 // An https endpoint with no CA is refused rather than falling back to the
 // system roots: the estate's certificates are signed by the estate's own CA,
 // and a system-root verification would fail later, on the first card, in a
 // message about certificates rather than about configuration.
-func clientTLS(endpoint, ca, cert, key string) (*tls.Config, error) {
-	if !strings.HasPrefix(strings.TrimSpace(endpoint), "https://") {
+func clientTLS(endpoint, ca, cert, key string, allowLoopbackHTTP bool) (*tls.Config, error) {
+	plaintext, err := tlsconf.CheckLink("-vault-endpoint", endpoint, allowLoopbackHTTP)
+	if err != nil {
+		return nil, err
+	}
+	if plaintext {
 		if ca != "" || cert != "" || key != "" {
 			return nil, fmt.Errorf("-vault-endpoint %s is plaintext, but TLS flags were given", endpoint)
 		}

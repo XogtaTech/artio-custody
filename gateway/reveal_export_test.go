@@ -101,7 +101,7 @@ func TestRevealBulkAboveIsPerRun(t *testing.T) {
 	before := len(s.vault.batches)
 	status, out, _ := post(t, s.srv, "/v1/reveal/detokenize", runA, revealBody(tok(5)))
 	if status != http.StatusForbidden || out["reason"] != "bulk" ||
-		!strings.Contains(out["error"].(string), "card numbers above 5 per run leave only through the sealed export (POST /v1/reveal/export)") {
+		!strings.Contains(out["error"].(string), "values above 5 per run leave only through the sealed export (POST /v1/reveal/export)") {
 		t.Fatalf("above the threshold: %d %v", status, out)
 	}
 	if len(s.vault.batches) != before {
@@ -184,13 +184,21 @@ func (f *fakeExport) handle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Missing-Count", strconv.Itoa(missing))
 }
 
-func recipientHex(t *testing.T) string {
-	t.Helper()
+// grantRecipient is the key exportSetup's grants name; otherRecipient is
+// one they do not.
+var grantRecipient, otherRecipient = newRecipient(), newRecipient()
+
+func newRecipient() []byte {
 	k, err := hpke.MLKEM768X25519().GenerateKey()
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
-	return hex.EncodeToString(k.PublicKey().Bytes())
+	return k.PublicKey().Bytes()
+}
+
+func recipientHex(t *testing.T) string {
+	t.Helper()
+	return hex.EncodeToString(grantRecipient)
 }
 
 func exportBody(t *testing.T, n int) map[string]any {
@@ -224,9 +232,11 @@ func exportSetup(t *testing.T) (revealSetup, *fakeExport) {
 	approved := revealGrant(10)
 	approved["approved_by"] = []string{"alice", "payments/recon", "bob", "alice"}
 	approved["max_rows"] = 50
+	approved["recipients"] = []string{reveal.RecipientFingerprint(grantRecipient)}
 	solo := revealGrant(10)
 	solo["id"] = "solo"
 	solo["principal"] = "payments/solo"
+	solo["recipients"] = []string{hex.EncodeToString(grantRecipient)}
 	fe := &fakeExport{}
 	pol := revealPolicyWith(t, map[string]any{"bulk_above": 20}, approved, solo)
 	return newRevealGatewayWith(t, pol, 1000, fe.handle), fe
@@ -303,6 +313,19 @@ func TestRevealExportRefusals(t *testing.T) {
 		t.Fatalf("unapproved grant: %d %v (vault calls %d)", status, out, fe.calls)
 	}
 
+	// An export sealed to a key the grant does not name is refused at the
+	// gateway: nothing asked of vaultsvc, nothing charged.
+	other := exportBody(t, 5)
+	other["recipient_key"] = hex.EncodeToString(otherRecipient)
+	status, out, _ = post(t, s.srv, "/v1/reveal/export", who, other)
+	if status != http.StatusForbidden || out["reason"] != "recipient" || out["grant"] != "chargebacks" || fe.calls != 0 {
+		t.Fatalf("unbound recipient: %d %v (vault calls %d)", status, out, fe.calls)
+	}
+	if info, err := s.policy.Check(t.Context(), reveal.Identity{Subject: "payments/recon"},
+		reveal.Request{Purpose: "chargeback", Column: "raw.card_txn.card_number", Class: "pci"}); err != nil || info.Remaining != 50 {
+		t.Fatalf("a refused export was charged: %v %v", info, err)
+	}
+
 	// vaultsvc's own approval refusal is the caller's 403 approval.
 	fe.set(http.StatusForbidden, 0)
 	status, out, _ = post(t, s.srv, "/v1/reveal/export", who, exportBody(t, 5))
@@ -347,9 +370,9 @@ func TestRevealExportRefusals(t *testing.T) {
 		t.Errorf("no identity: %d", status)
 	}
 
-	// The vault gone: 502.
+	// The vault gone: the grant cannot be charged, so 503.
 	s.vault.srv.Close()
-	if status, out, _ = post(t, s.srv, "/v1/reveal/export", who, exportBody(t, 1)); status != 502 || out["reason"] != "upstream" {
+	if status, out, _ = post(t, s.srv, "/v1/reveal/export", who, exportBody(t, 1)); status != 503 || out["reason"] != "state" {
 		t.Fatalf("vault down: %d %v", status, out)
 	}
 	for _, l := range s.auditLines(t) {

@@ -45,6 +45,12 @@ const (
 
 	// CapRotate permits the online DEK re-encrypt in section 10.
 	CapRotate Capability = "vault:rotate"
+
+	// CapRevealState permits reading and charging the reveal grant counters
+	// (POST /v1/reveal/state/*). Granted to the gateway, which applies the
+	// reveal policy but holds no database connection of its own. It reveals
+	// nothing: the counters hold grant ids, counts and hashed run keys.
+	CapRevealState Capability = "vault:reveal-state"
 )
 
 var (
@@ -144,6 +150,13 @@ type StaticAuthorizer struct {
 	byCred map[string]Principal
 }
 
+// knownCapabilities are the capabilities a principal may name; any other
+// is a typo and refused at startup rather than silently granting nothing.
+var knownCapabilities = map[Capability]bool{
+	CapStore: true, CapFetch: true, CapFetchBulk: true, CapAttributes: true,
+	CapAttributesBIN: true, CapRotate: true, CapRevealState: true,
+}
+
 // NewStaticAuthorizer builds an authorizer from credential to principal.
 //
 // It refuses a principal that holds CapFetch without CDE attestation. Section
@@ -158,6 +171,11 @@ func NewStaticAuthorizer(principals map[string]Principal) (*StaticAuthorizer, er
 		}
 		if p.Name == "" {
 			return nil, errors.New("vaultsvc: principal with no name")
+		}
+		for _, c := range p.Capabilities {
+			if !knownCapabilities[c] {
+				return nil, fmt.Errorf("vaultsvc: %s names an unknown capability %q", p.Name, c)
+			}
 		}
 		if (p.Has(CapFetch) || p.Has(CapFetchBulk)) && !p.CDEAttested {
 			return nil, fmt.Errorf("vaultsvc: %s holds fetch without CDE attestation; "+
