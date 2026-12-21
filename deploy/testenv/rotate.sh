@@ -98,7 +98,7 @@ docker run -d --name tok-hmac "${CA_MOUNT[@]}" --network tok-secrets \
 docker create --name tok-tokenize "${TLS_MOUNT[@]}" --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -v tok-cred-tokenize:/run/secrets:ro \
-  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 $(serve_tls tok-tokenize) "${TOKENIZE_SECRETS[@]}" \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -tls-cert "$TLS_DIR/tok-tokenize.pem" -tls-key "$TLS_DIR/tok-tokenize.key" "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" -vault-endpoint https://tok-vaultsvc:8443 -vault-ca "$TLS_CA" \
   -dual-write-table pan_index_v2 -dual-write-key-version 2 >/dev/null
@@ -157,7 +157,7 @@ docker run -d --name tok-hmac "${CA_MOUNT[@]}" --network tok-secrets \
 docker create --name tok-tokenize "${TLS_MOUNT[@]}" --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -v tok-cred-tokenize:/run/secrets:ro \
-  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 $(serve_tls tok-tokenize) "${TOKENIZE_SECRETS[@]}" \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -tls-cert "$TLS_DIR/tok-tokenize.pem" -tls-key "$TLS_DIR/tok-tokenize.key" "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" -vault-endpoint https://tok-vaultsvc:8443 -vault-ca "$TLS_CA" >/dev/null
 docker network connect tok-data tok-tokenize

@@ -151,7 +151,7 @@ docker run -d --name tok-hmac "${CA_MOUNT[@]}" --network tok-secrets \
   -vault-role-id "$HMAC_RID" "${HMAC_SECRETS[@]}" >/dev/null
 docker create --name tok-vaultsvc "${TLS_MOUNT[@]}" --network tok-app \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-conf:/etc/tok:ro -v tok-cred-vaultsvc:/run/secrets:ro \
-  xogtatech/artio-custody-vaultsvc -addr 0.0.0.0:8443 $(serve_tls tok-vaultsvc) \
+  xogtatech/artio-custody-vaultsvc -addr 0.0.0.0:8443 -tls-cert "$TLS_DIR/tok-vaultsvc.pem" -tls-key "$TLS_DIR/tok-vaultsvc.key" \
   "${VAULT_LINK[@]}" \
   -vault-role-id "$VAULT_RID" "${VAULTSVC_SECRETS[@]}" \
   -principals /etc/tok/vault-principals.json >/dev/null
@@ -160,7 +160,7 @@ docker start tok-vaultsvc >/dev/null
 docker create --name tok-tokenize "${TLS_MOUNT[@]}" --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -v tok-cred-tokenize:/run/secrets:ro \
-  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 $(serve_tls tok-tokenize) "${TOKENIZE_SECRETS[@]}" \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -tls-cert "$TLS_DIR/tok-tokenize.pem" -tls-key "$TLS_DIR/tok-tokenize.key" "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" -vault-endpoint https://tok-vaultsvc:8443 -vault-ca "$TLS_CA" \
   -dev-allow-unreplicated >/dev/null

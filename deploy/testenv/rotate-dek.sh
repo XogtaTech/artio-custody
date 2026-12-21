@@ -60,7 +60,7 @@ vaultsvc_with() {
     --cap-add IPC_LOCK --ulimit memlock=-1 \
     -v tok-conf:/etc/tok:ro -v tok-cred-vaultsvc:/run/secrets:ro \
     xogtatech/artio-custody-vaultsvc \
-    -addr 0.0.0.0:8443 -admin-addr 0.0.0.0:9464 $(serve_tls tok-vaultsvc) \
+    -addr 0.0.0.0:8443 -admin-addr 0.0.0.0:9464 -tls-cert "$TLS_DIR/tok-vaultsvc.pem" -tls-key "$TLS_DIR/tok-vaultsvc.key" \
     "${VAULT_LINK[@]}" \
     -vault-role-id "$VAULT_RID" "${VAULTSVC_SECRETS[@]}" \
     -principals /etc/tok/vault-principals.json "$@" >/dev/null

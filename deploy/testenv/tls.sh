@@ -30,8 +30,8 @@ VAULT_LINK=(-vault-addr https://tok-vault:8200 -vault-ca-cert "$TLS_CA")
 # The address the vault CLI uses inside the tok-vault container.
 VAULT_CLI_ADDR=http://127.0.0.1:8210
 
-# serve_tls <host>: the -tls-cert/-tls-key pair a service listens with.
-serve_tls() { printf '%s\n' -tls-cert "$TLS_DIR/$1.pem" -tls-key "$TLS_DIR/$1.key"; }
+# A service listens with -tls-cert "$TLS_DIR/<host>.pem" -tls-key "$TLS_DIR/<host>.key",
+# spelt out at each call so every path stays one quoted word.
 
 # tls_init makes the tok-tls volume: the CA, a certificate per host and
 # Vault's listener configuration. Readable by every service's uid: it is
