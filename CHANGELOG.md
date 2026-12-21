@@ -2,6 +2,17 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## v1.5.1
+
+### Fixed
+- Every service module (`fileio`, `gateway`, `hmacsvc`, `rotatesvc`,
+  `tokenizesvc`, `vaultsvc`) now requires `artio-custody/core` v1.5.0, the
+  version whose packages it imports; they required core v1.2.0 and built only
+  inside the repository's `go.work`, so `fileio` and others failed with
+  `GOWORK=off` or `go install`. Each service module is now tagged
+  (`<module>/v1.5.1`) with the release, so its binaries install by version:
+  `go install github.com/xogtatech/artio-custody/vaultsvc/cmd/vaultsvc@v1.5.1`.
+
 ## v1.5.0
 
 ### Security
