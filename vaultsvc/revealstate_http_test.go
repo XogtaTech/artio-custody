@@ -3,6 +3,7 @@ package vaultsvc_test
 import (
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -54,13 +55,13 @@ func TestRevealStateRoutesShareOneDatabase(t *testing.T) {
 	if status != 200 || out["refused"] != "" {
 		t.Fatalf("a: %d %v", status, out)
 	}
-	slot := out["slot"]
+	slot, slotLen := out["slot"], out["slot_len"]
 	// A charge that revealed nothing is refunded, on another replica.
 	if status, out := post(t, a, "/v1/reveal/state/charge", "gw-cred", charge(30)); status != 200 || out["refused"] != "" {
 		t.Fatalf("a, second: %d %v", status, out)
 	}
 	if status, out := post(t, b, "/v1/reveal/state/refund", "gw-cred", map[string]any{
-		"grant": "recon", "window_us": time.Hour.Microseconds(), "slot": slot, "rows": 30, "failed": 30, "now": now,
+		"grant": "recon", "window_us": time.Hour.Microseconds(), "slot": slot, "slot_len": slotLen, "rows": 30, "failed": 30, "now": now,
 	}); status != 200 || out["refunded"] != true {
 		t.Fatalf("b, refund: %d %v", status, out)
 	}
@@ -101,5 +102,55 @@ func TestRevealStateRoutesWithoutAStore(t *testing.T) {
 		map[string]any{"grant": "recon", "rows": 1, "max": 1, "window_us": 1, "now": time.Now().Format(time.RFC3339Nano)})
 	if status != http.StatusServiceUnavailable {
 		t.Fatalf("status %d", status)
+	}
+}
+
+// A window_us above revealstate.MaxWindow is refused by name on every route,
+// before it is converted: 18446744073709552 microseconds is 384 ns once
+// multiplied into a time.Duration, and was charged as a window of one slot.
+func TestRevealStateRefusesAnOverlongWindow(t *testing.T) {
+	pool := newPool(t)
+	v := newVault(t, pool)
+	auth, err := vaultsvc.NewStaticAuthorizer(map[string]vaultsvc.Principal{
+		"gw-cred": {Name: "gateway", Capabilities: []vaultsvc.Capability{vaultsvc.CapRevealState}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := vaultsvc.NewHandler(v, auth, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := revealstate.New(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetRevealState(st)
+	a := httptest.NewServer(h.Routes())
+	t.Cleanup(a.Close)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, us := range []int64{revealstate.MaxWindow.Microseconds() + 1, 18446744073709552, math.MaxInt64} {
+		for path, body := range map[string]map[string]any{
+			"/v1/reveal/state/charge": {"grant": "wrap", "rows": 1, "max": 10, "window_us": us, "now": now,
+				"clear_max": 10, "max_failed": 10},
+			"/v1/reveal/state/refund": {"grant": "wrap", "window_us": us, "slot": 1, "slot_len": 1, "rows": 1, "now": now},
+			"/v1/reveal/state/used":   {"grant": "wrap", "window_us": us, "now": now},
+		} {
+			status, out := post(t, a, path, "gw-cred", body)
+			if status != http.StatusBadRequest || out["error"] != revealstate.ErrWindowTooLong.Error() {
+				t.Errorf("%s window_us %d: %d %v; want 400 %q", path, us, status, out, revealstate.ErrWindowTooLong)
+			}
+		}
+	}
+	// MaxWindow itself is a window.
+	status, out := post(t, a, "/v1/reveal/state/charge", "gw-cred", map[string]any{"grant": "wrap", "rows": 1, "max": 10,
+		"window_us": revealstate.MaxWindow.Microseconds(), "now": now, "clear_max": 10, "max_failed": 10})
+	if status != 200 || out["refused"] != "" {
+		t.Fatalf("a window of MaxWindow: %d %v", status, out)
+	}
+	// A refund names the slot its charge was made in.
+	if status, out := post(t, a, "/v1/reveal/state/refund", "gw-cred", map[string]any{"grant": "wrap",
+		"window_us": revealstate.MaxWindow.Microseconds(), "slot": out["slot"], "rows": 1, "now": now}); status != http.StatusBadRequest {
+		t.Fatalf("a refund with no slot_len: %d %v", status, out)
 	}
 }

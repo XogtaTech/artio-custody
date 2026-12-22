@@ -3,6 +3,7 @@ package vaultsvc
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"time"
 
@@ -24,7 +25,9 @@ import (
 // key. They are authorised by CapRevealState and nothing else. A request's
 // "now" is the gateway's clock and is not trusted: the store keeps every
 // window on its database's clock, so a gateway whose clock is skewed can
-// neither prune a grant's window nor charge outside it.
+// neither prune a grant's window nor charge outside it. A window_us above
+// revealstate.MaxWindow is refused (400, revealstate.ErrWindowTooLong)
+// before it is converted, so a value that would wrap is never used.
 
 // RevealState is the counter store the routes use.
 type RevealState interface {
@@ -59,6 +62,7 @@ type revealRefundJSON struct {
 	Grant    string    `json:"grant"`
 	WindowUS int64     `json:"window_us"`
 	Slot     int64     `json:"slot"`
+	SlotLen  int64     `json:"slot_len"`
 	Rows     int64     `json:"rows"`
 	Export   bool      `json:"export"`
 	Run      string    `json:"run"`
@@ -88,6 +92,30 @@ func (h *Handler) revealStatePrincipal(w http.ResponseWriter, r *http.Request) b
 	return true
 }
 
+// window is a request's window_us as a duration, or an answer of 400 when
+// it is not a positive duration of at most revealstate.MaxWindow. It is
+// checked before it is converted: a larger value would wrap.
+func (h *Handler) window(w http.ResponseWriter, us int64) (time.Duration, bool) {
+	if us > revealstate.MaxWindow.Microseconds() {
+		h.respond(w, http.StatusBadRequest, map[string]any{"error": revealstate.ErrWindowTooLong.Error()})
+		return 0, false
+	}
+	if us <= 0 {
+		h.respond(w, http.StatusBadRequest, map[string]any{"error": "window_us is not a positive duration"})
+		return 0, false
+	}
+	return time.Duration(us) * time.Microsecond, true
+}
+
+// invalid answers 400 for a charge or refund the store would refuse.
+func (h *Handler) invalid(w http.ResponseWriter, err error, what string) {
+	msg := what
+	if errors.Is(err, revealstate.ErrWindowTooLong) {
+		msg = err.Error()
+	}
+	h.respond(w, http.StatusBadRequest, map[string]any{"error": msg})
+}
+
 func validGrantID(s string) bool { return s != "" && len(s) <= 256 }
 
 func validRunKey(s string) bool {
@@ -106,19 +134,26 @@ func (h *Handler) handleRevealCharge(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &req) {
 		return
 	}
-	// A ceiling of zero is never "no ceiling": the store refuses one too.
-	if !validGrantID(req.Grant) || req.Rows < 0 || req.Max <= 0 || req.WindowUS <= 0 || req.MaxFailed <= 0 ||
-		(!req.Export && req.ClearMax <= 0) || (req.Export && !req.ExportApproved && req.ExportMax <= 0) ||
-		req.Rate < 0 || req.Burst < 0 || req.BulkAbove < 0 || !validRunKey(req.Run) || req.Now.IsZero() {
-		h.respond(w, http.StatusBadRequest, map[string]any{"error": "malformed charge"})
+	win, ok := h.window(w, req.WindowUS)
+	if !ok {
 		return
 	}
-	out, err := h.reveal.Charge(r.Context(), revealstate.Charge{
-		Grant: req.Grant, Rows: req.Rows, Max: req.Max, Window: time.Duration(req.WindowUS) * time.Microsecond,
+	c := revealstate.Charge{
+		Grant: req.Grant, Rows: req.Rows, Max: req.Max, Window: win,
 		Export: req.Export, ClearMax: req.ClearMax, ExportApproved: req.ExportApproved, ExportMax: req.ExportMax,
 		MaxFailed: req.MaxFailed, Rate: req.Rate, Burst: req.Burst, Run: req.Run, RunExpires: req.RunExpires,
 		BulkAbove: req.BulkAbove, Now: req.Now,
-	})
+	}
+	// A ceiling of zero is never "no ceiling": the store refuses one too.
+	if !validGrantID(req.Grant) || req.Rate < 0 || req.Burst < 0 || req.BulkAbove < 0 || !validRunKey(req.Run) {
+		h.respond(w, http.StatusBadRequest, map[string]any{"error": "malformed charge"})
+		return
+	}
+	if err := revealstate.ValidCharge(c); err != nil {
+		h.invalid(w, err, "malformed charge")
+		return
+	}
+	out, err := h.reveal.Charge(r.Context(), c)
 	if err != nil {
 		h.log.Error("reveal state charge failed", "error", err)
 		h.respond(w, http.StatusServiceUnavailable, map[string]any{"error": "reveal state unavailable"})
@@ -126,6 +161,7 @@ func (h *Handler) handleRevealCharge(w http.ResponseWriter, r *http.Request) {
 	}
 	h.respond(w, http.StatusOK, map[string]any{
 		"refused": out.Refused, "retry_after_us": out.RetryAfter.Microseconds(), "slot": out.Slot,
+		"slot_len": out.SlotLen,
 	})
 }
 
@@ -137,15 +173,23 @@ func (h *Handler) handleRevealRefund(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &req) {
 		return
 	}
-	if !validGrantID(req.Grant) || req.WindowUS <= 0 || req.Rows < 0 || req.Failed < 0 || req.Failed > req.Rows ||
-		!validRunKey(req.Run) || req.Now.IsZero() {
+	win, ok := h.window(w, req.WindowUS)
+	if !ok {
+		return
+	}
+	rf := revealstate.Refund{
+		Grant: req.Grant, Window: win, Slot: req.Slot, SlotLen: req.SlotLen,
+		Rows: req.Rows, Export: req.Export, Run: req.Run, Failed: req.Failed, Now: req.Now,
+	}
+	if !validGrantID(req.Grant) || !validRunKey(req.Run) {
 		h.respond(w, http.StatusBadRequest, map[string]any{"error": "malformed refund"})
 		return
 	}
-	err := h.reveal.Refund(r.Context(), revealstate.Refund{
-		Grant: req.Grant, Window: time.Duration(req.WindowUS) * time.Microsecond, Slot: req.Slot,
-		Rows: req.Rows, Export: req.Export, Run: req.Run, Failed: req.Failed, Now: req.Now,
-	})
+	if err := revealstate.ValidRefund(rf); err != nil {
+		h.invalid(w, err, "malformed refund")
+		return
+	}
+	err := h.reveal.Refund(r.Context(), rf)
 	if err != nil {
 		h.log.Error("reveal state refund failed", "error", err)
 		h.respond(w, http.StatusServiceUnavailable, map[string]any{"error": "reveal state unavailable"})
@@ -162,11 +206,15 @@ func (h *Handler) handleRevealUsed(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &req) {
 		return
 	}
-	if !validGrantID(req.Grant) || req.WindowUS <= 0 || req.Now.IsZero() {
+	win, ok := h.window(w, req.WindowUS)
+	if !ok {
+		return
+	}
+	if !validGrantID(req.Grant) || req.Now.IsZero() {
 		h.respond(w, http.StatusBadRequest, map[string]any{"error": "malformed request"})
 		return
 	}
-	n, err := h.reveal.Used(r.Context(), req.Grant, time.Duration(req.WindowUS)*time.Microsecond, req.Now)
+	n, err := h.reveal.Used(r.Context(), req.Grant, win, req.Now)
 	if err != nil {
 		h.log.Error("reveal state read failed", "error", err)
 		h.respond(w, http.StatusServiceUnavailable, map[string]any{"error": "reveal state unavailable"})

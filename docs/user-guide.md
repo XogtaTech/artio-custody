@@ -165,13 +165,19 @@ Authorization: Bearer <workload identity token>
   make its charges age out early.
 - **A grant's window only lengthens.** The first charge fixes the grant's
   window; a policy that lengthens it lengthens enforcement at once (the
-  values already charged count toward the longer window), and one that
-  shortens it is held to the longer window. Gateways with different
-  policies charging the same grant in turn therefore never reset or prune
-  what it has used. To shorten a grant's window, give the grant a new `id`.
+  values already charged count toward the longer window, and a charge the
+  longer window refuses still lengthens it), and one that shortens it is
+  held to the longer window. Gateways with different policies charging the
+  same grant in turn therefore never reset or prune what it has used. To
+  shorten a grant's window, give the grant a new `id`. A `window` is at
+  most a year and a day (8784h): a longer one is refused when the policy
+  loads (`reveal.ErrWindowTooLong`), and vaultsvc answers **400** to a
+  `window_us` above it.
 - **Failures are refunded, and bounded.** A request that reveals nothing (a
   token the vault does not hold, a vaultsvc failure) is refunded: its
-  values go back to the grant's window, its `bulk_above` counts and its run,
+  values go back to the window slot they were charged in (even if the
+  grant's window has lengthened since, while that slot is in the window),
+  its `bulk_above` counts and its run,
   so bogus tokens cannot spend a grant's volume. The rate bucket is not
   refunded. Values that failed because of the request's tokens are counted
   in the window toward the grant's `max_failed_rows` (default its

@@ -186,6 +186,7 @@ func (f *fakeVault) serveRevealState(t *testing.T, w http.ResponseWriter, r *htt
 		RunExpires     time.Time `json:"run_expires"`
 		BulkAbove      int64     `json:"bulk_above"`
 		Slot           int64     `json:"slot"`
+		SlotLen        int64     `json:"slot_len"`
 		Failed         int64     `json:"failed"`
 		Now            time.Time `json:"now"`
 	}
@@ -205,7 +206,7 @@ func (f *fakeVault) serveRevealState(t *testing.T, w http.ResponseWriter, r *htt
 		return
 	case "/v1/reveal/state/refund":
 		err := f.state.Refund(r.Context(), reveal.Refund{
-			Grant: req.Grant, Window: win, Slot: req.Slot, Rows: req.Rows, Export: req.Export,
+			Grant: req.Grant, Window: win, Slot: req.Slot, SlotLen: req.SlotLen, Rows: req.Rows, Export: req.Export,
 			Run: req.Run, Failed: req.Failed, Now: req.Now,
 		})
 		if err != nil {
@@ -227,7 +228,7 @@ func (f *fakeVault) serveRevealState(t *testing.T, w http.ResponseWriter, r *htt
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"refused": out.Refused, "retry_after_us": out.RetryAfter.Microseconds(), "slot": out.Slot})
+	json.NewEncoder(w).Encode(map[string]any{"refused": out.Refused, "retry_after_us": out.RetryAfter.Microseconds(), "slot": out.Slot, "slot_len": out.SlotLen})
 }
 
 type revealSetup struct {
