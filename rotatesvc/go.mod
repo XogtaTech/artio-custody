@@ -4,8 +4,8 @@ go 1.26.0
 
 require (
 	github.com/jackc/pgx/v5 v5.12.0
-	github.com/xogtatech/artio-custody/core v1.5.0
-	github.com/xogtatech/artio-keyring/core v1.5.0
+	github.com/xogtatech/artio-custody/core v1.6.0
+	github.com/xogtatech/artio-keyring/core v1.6.0
 )
 
 require (

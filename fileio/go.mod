@@ -5,8 +5,8 @@ go 1.26.0
 require (
 	github.com/hamba/avro/v2 v2.31.0
 	github.com/parquet-go/parquet-go v0.30.1
-	github.com/xogtatech/artio-custody/core v1.5.0
-	github.com/xogtatech/avroguard v0.1.1
+	github.com/xogtatech/artio-custody/core v1.6.0
+	github.com/xogtatech/avroguard v0.2.0
 )
 
 require (

@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.6.0
 
 - Proxies (security): an always-direct destination written in a form the
   URL parser does not read as an address was proxied. `2852039166`,
@@ -72,6 +72,15 @@ Earlier releases are described on the GitHub releases page.
 - Reveal caller strings are bounded: `column` up to 256 bytes, `query_id`
   and `recipient_name` up to 128, printable text only (400 `malformed`
   otherwise), and every string on a `reveal` audit line is capped.
+
+### Changed
+- Every module at its release: each service module requires
+  `artio-custody/core` v1.6.0 (tagged at the proxy-conformance, B-07 and
+  reveal-ceiling changes); `hmacsvc`, `rotatesvc` and `vaultsvc` require
+  `artio-keyring/core` v1.6.0; `gateway`, `tokenizesvc` and `vaultsvc`
+  require artio-obs v1.3.0 and artio-secrets v1.6.0; `fileio` requires
+  avroguard v0.2.0 (empty Avro blocks bounded, D-08). The release tags
+  every module at v1.6.0.
 
 ## v1.5.1
 
