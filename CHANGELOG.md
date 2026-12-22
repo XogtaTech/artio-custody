@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.6.3
 
 ### Security
 - Pentest R4-2 (low): a reveal charge's time no longer decides its grant's
@@ -27,6 +27,9 @@ Earlier releases are described on the GitHub releases page.
   `TestWindowChangeCannotResetTheCeiling` (`vaultsvc/revealstate`, against
   Postgres; `gateway/reveal`, no database).
 - The same two changes are in Artio Keyring v1.6.3.
+- `vaultsvc` requires core v1.6.3, whose generated schema carries
+  `reveal_grant_span`, and artio-keyring core v1.6.3. The release tags
+  `core/`, `gateway/`, `vaultsvc/` and `fileio/` at v1.6.3.
 
 ### Fixed
 - `fileio`'s tools install with `go install …@version` (iteration-17 low "avro
