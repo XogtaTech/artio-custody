@@ -157,6 +157,18 @@ Authorization: Bearer <workload identity token>
   no boundary at which a fresh window lets a grant take `max_rows` twice; a
   value stops counting between one window and one window and a slot after it
   was charged.
+- **The window's clock is vaultsvc's database's.** vaultsvc keeps every
+  grant's window, rate bucket and run counts on Postgres's clock, not on the
+  time a gateway sends: a gateway or replica whose clock runs ahead can
+  neither prune values still inside the real window nor charge where the
+  real window does not count them, and one whose clock runs behind cannot
+  make its charges age out early.
+- **A grant's window only lengthens.** The first charge fixes the grant's
+  window; a policy that lengthens it lengthens enforcement at once (the
+  values already charged count toward the longer window), and one that
+  shortens it is held to the longer window. Gateways with different
+  policies charging the same grant in turn therefore never reset or prune
+  what it has used. To shorten a grant's window, give the grant a new `id`.
 - **Failures are refunded, and bounded.** A request that reveals nothing (a
   token the vault does not hold, a vaultsvc failure) is refunded: its
   values go back to the grant's window, its `bulk_above` counts and its run,
@@ -168,7 +180,8 @@ Authorization: Bearer <workload identity token>
   side is refunded without counting.
 - **Counters are shared and durable.** The grant's window, its rate bucket
   and each run's `bulk_above` count are rows in vaultsvc's Postgres
-  (`reveal_grant_slot`, `reveal_grant_rate`, `reveal_run_count`), reached
+  (`reveal_grant_span`, `reveal_grant_slot`, `reveal_grant_rate`,
+  `reveal_run_count`), reached
   through vaultsvc's `POST /v1/reveal/state/charge`, `/refund` and `/used`
   with the gateway's vault credential. Every gateway replica charges the same
   rows and a restarted gateway resumes them. A charge holds a
@@ -177,8 +190,9 @@ Authorization: Bearer <workload identity token>
   cannot both pass; a request refused by one ceiling charges none. A ceiling
   of zero in a charge is refused as malformed, never read as "no ceiling".
   If the counters cannot be reached the request is refused **503** `state`
-  and nothing is fetched. Replicas need synchronised clocks, as they already
-  do for identity-token expiry.
+  and nothing is fetched. Gateway replicas need synchronised clocks for
+  identity-token expiry; the counters themselves are kept on vaultsvc's
+  database clock.
 - **Refusals** name the term that failed, in `reason`, and the closest grant
   in `grant`: `identity` (401), `no-grant`, `purpose`, `column`, `class`,
   `expired`, `request-limit`, `volume`, `bulk`, `recipient`, `approval`,

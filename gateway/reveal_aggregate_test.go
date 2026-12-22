@@ -147,6 +147,9 @@ func TestRevealVolumeWindowSlides(t *testing.T) {
 	t0 := time.Now()
 	clk := &testClock{t: t0}
 	s := newRevealGatewayWith(t, revealPolicyAt(t, clk.now, map[string]any{"bulk_above": 100}, g), 1000, nil)
+	// The window is kept on the vault's clock, as vaultsvc keeps it on its
+	// database's: the fake vault's runs on the test clock too.
+	s.vault.state = reveal.NewMemoryStateOn(clk.now)
 	run := 0
 	reveal := func(toks ...string) (int, map[string]any) {
 		run++
