@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.6.4
 
 ### Fixed
 - Iteration-18 low "refund span lock-in" (pentest round 5 residual "refund
@@ -49,6 +49,8 @@ Earlier releases are described on the GitHub releases page.
   `vaultsvc/revealstate`'s exported API; it is defined in `export_test.go`,
   so no build of vaultsvc can reach it. No behaviour change.
 - The same changes are in Artio Keyring v1.6.4.
+- `vaultsvc` requires artio-keyring core v1.6.4. No schema change. The
+  release tags `core/`, `gateway/`, `vaultsvc/` and `fileio/` at v1.6.4.
 
 ## v1.6.3
 
