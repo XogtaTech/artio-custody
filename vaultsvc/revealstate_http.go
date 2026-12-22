@@ -21,7 +21,10 @@ import (
 // each increment checks its ceiling in the statement that makes it.
 //
 // The routes carry no value: a grant id, counts, durations and a hashed run
-// key. They are authorised by CapRevealState and nothing else.
+// key. They are authorised by CapRevealState and nothing else. A request's
+// "now" is the gateway's clock and is not trusted: the store keeps every
+// window on its database's clock, so a gateway whose clock is skewed can
+// neither prune a grant's window nor charge outside it.
 
 // RevealState is the counter store the routes use.
 type RevealState interface {
