@@ -6,7 +6,7 @@ toolchain go1.26.12
 
 require (
 	github.com/xogtatech/artio-custody/core v1.6.0
-	github.com/xogtatech/artio-ingest/artio-obs v1.3.0
+	github.com/xogtatech/artio-ingest/artio-obs v1.3.1
 )
 
 require (
