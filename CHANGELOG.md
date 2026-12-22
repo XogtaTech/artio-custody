@@ -2,6 +2,18 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## v1.6.2
+
+### Fixed
+- A reveal or export whose client went away mid-request left its grant
+  charged: the gateway's refund ran on the request's context, so a
+  cancelled caller cancelled the refund call to vaultsvc too, and vaultsvc's
+  own refund ran on its request's context in the same way. A refund now runs
+  on its own context, detached from the caller's cancellation and bounded by
+  `reveal.RefundTimeout` (10 s), in `gateway/reveal` and
+  `vaultsvc/revealstate` (the same change is in Artio Keyring v1.6.2). The
+  release tags `gateway/` and `vaultsvc/` at v1.6.2.
+
 ## v1.6.1
 
 ### Security
