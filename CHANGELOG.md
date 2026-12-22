@@ -28,6 +28,13 @@ Earlier releases are described on the GitHub releases page.
   Postgres; `gateway/reveal`, no database).
 - The same two changes are in Artio Keyring v1.6.3.
 
+### Fixed
+- `fileio`'s tools install with `go install …@version` (iteration-17 low "avro
+  replace blocks `go install @version`"); they were checkout-only. `fileio`
+  requires `github.com/xogtatech/avro/v2` v2.32.0, the XogtaTech hamba/avro
+  fork with the GO-2026-5046/5047/5048 fixes under its own module path, and
+  avroguard v0.2.1, in place of a `replace`. The release tags `fileio/`.
+
 ## v1.6.2
 
 ### Fixed

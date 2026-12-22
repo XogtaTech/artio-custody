@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hamba/avro/v2"
-	"github.com/hamba/avro/v2/ocf"
 	"github.com/parquet-go/parquet-go"
+	"github.com/xogtatech/avro/v2"
+	"github.com/xogtatech/avro/v2/ocf"
 
 	"github.com/xogtatech/artio-custody/fileio"
 )
