@@ -2,6 +2,54 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## Unreleased
+
+### Fixed
+- Iteration-18 low "refund span lock-in" (pentest round 5 residual "refund
+  span lock-in/forfeiture"): a refund was lost when its grant's window
+  lengthened between the charge and the refund, because it looked for the
+  charged slot at the window's new slot length. A charge's `Outcome` now
+  names the slot's length (`SlotLen`) as well as its index, `reveal.Spend`
+  keeps both, and a `Refund` credits exactly that slot, whatever the window
+  is now. It credits nothing once that slot has left the window, never takes
+  a count below zero, and a spend is never refunded more than it charged.
+  `revealstate.ValidRefund` and `reveal.ValidRefund` refuse a refund that
+  names no slot. Tests: `TestRefundSurvivesALengthenedWindow`
+  (`gateway/reveal`), `TestStatesAgree/a_refund_survives_a_lengthened_window`
+  and `TestStatesAgree/a_refund_of_a_slot_gone_from_the_window_credits_nothing`
+  (`vaultsvc/revealstate` against Postgres, `gateway/reveal` against
+  `MemoryState`, one table). vaultsvc's charge answers `slot_len` and its
+  refund requires it; the gateway sends it back.
+- Pentest round 5 residual "window_us overflow wrap held to span": a grant's
+  `window` is at most `reveal.MaxWindow`, a year and a day (8784h). A longer
+  one is refused when the policy loads, and by every `State` (`Charge`,
+  `Refund`, `Used`), with the named error `ErrWindowTooLong`
+  (`gateway/reveal` and `vaultsvc/revealstate`). vaultsvc's `POST
+  /v1/reveal/state/charge`, `/refund` and `/used` answer **400** with that
+  error to a `window_us` above it, before converting it, so a value that
+  would wrap is never used. Tests: `TestPolicyRefusesAnOverlongWindow`
+  (`gateway/reveal`), `TestOverlongWindowIsNamed` (`vaultsvc/revealstate`),
+  `TestRevealStateRefusesAnOverlongWindow` (`vaultsvc`).
+- Pentest round 5 residual "PG vs MemoryState divergence (memory stricter)":
+  `MemoryState` recorded a longer window from a charge it refused, and the
+  Postgres store rolled that back, so while a grant sat at its ceiling under
+  a longer window a replica still configured with the shorter one went on
+  charging it. The Postgres store now records the longer window on a refused
+  charge too (the stricter of the two). It also checks the ceilings in
+  `MemoryState`'s order (the window's, then the rate, then the run) instead
+  of refusing some charges before reading the window, so both answer a
+  request refused by more than one ceiling with the same reason, and the
+  rate bucket and run count are charged in a savepoint so a run refusal
+  leaves the bucket. Test: `TestStatesAgree`, one table of sequences, run
+  against Postgres (`vaultsvc/revealstate`) and `MemoryState`
+  (`gateway/reveal`) with the same answers; Artio Keyring's runs the same
+  table against both in one test.
+- Iteration-18 low "`Store.SetClock` exported test hook": the hook that
+  stands a test clock in for the database's is gone from
+  `vaultsvc/revealstate`'s exported API; it is defined in `export_test.go`,
+  so no build of vaultsvc can reach it. No behaviour change.
+- The same changes are in Artio Keyring v1.6.4.
+
 ## v1.6.3
 
 ### Security

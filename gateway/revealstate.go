@@ -60,6 +60,7 @@ func (s *vaultRevealState) Charge(ctx context.Context, c reveal.Charge) (reveal.
 		Refused      string `json:"refused"`
 		RetryAfterUS int64  `json:"retry_after_us"`
 		Slot         int64  `json:"slot"`
+		SlotLen      int64  `json:"slot_len"`
 	}
 	body := map[string]any{
 		"grant": c.Grant, "rows": c.Rows, "max": c.Max, "window_us": c.Window.Microseconds(),
@@ -78,7 +79,8 @@ func (s *vaultRevealState) Charge(ctx context.Context, c reveal.Charge) (reveal.
 	default:
 		return reveal.Outcome{}, fmt.Errorf("vaultsvc reveal state refused %q", out.Refused)
 	}
-	return reveal.Outcome{Refused: out.Refused, RetryAfter: time.Duration(out.RetryAfterUS) * time.Microsecond, Slot: out.Slot}, nil
+	return reveal.Outcome{Refused: out.Refused, RetryAfter: time.Duration(out.RetryAfterUS) * time.Microsecond,
+		Slot: out.Slot, SlotLen: out.SlotLen}, nil
 }
 
 func (s *vaultRevealState) Refund(ctx context.Context, r reveal.Refund) error {
@@ -86,7 +88,7 @@ func (s *vaultRevealState) Refund(ctx context.Context, r reveal.Refund) error {
 		Refunded bool `json:"refunded"`
 	}
 	body := map[string]any{
-		"grant": r.Grant, "window_us": r.Window.Microseconds(), "slot": r.Slot, "rows": r.Rows,
+		"grant": r.Grant, "window_us": r.Window.Microseconds(), "slot": r.Slot, "slot_len": r.SlotLen, "rows": r.Rows,
 		"export": r.Export, "failed": r.Failed, "now": r.Now.UTC(),
 	}
 	if r.Run != "" {
