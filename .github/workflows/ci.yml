@@ -131,8 +131,8 @@ jobs:
   # Modelled on artio-ingest's vulnerability scan, over every module in the
   # repository (found as ci/check.sh finds them, so a new one is covered).
   # Any reachable vulnerability fails the job. GO-2026-5046/5047/5048 in
-  # github.com/hamba/avro/v2 are closed by fileio/go.mod's replace with the
-  # XogtaTech fork (SECURITY.md).
+  # github.com/hamba/avro/v2 are closed by fileio decoding with the XogtaTech
+  # fork, github.com/xogtatech/avro/v2 (SECURITY.md).
   #
   # The newest Go 1.26 patch release rather than go.work's line, so the
   # standard library is scanned with every fix that exists.

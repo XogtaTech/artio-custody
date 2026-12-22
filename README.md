@@ -191,7 +191,7 @@ modified:
 
 | Dependency | Upstream base | Why it is forked | Exit condition |
 |---|---|---|---|
-| `github.com/hamba/avro/v2` → `github.com/xogtatech/avro/v2` v2.31.0-artio.2 (`replace` in `fileio/go.mod`) | hamba/avro v2.31.0 (MIT) | Backported fixes for GO-2026-5046, GO-2026-5047 and GO-2026-5048; upstream is archived with no fixed release | A fixed hamba/avro release |
+| `github.com/xogtatech/avro/v2` v2.32.0 (required by `fileio`, own module path) | hamba/avro v2.31.0 (MIT) | Backported fixes for GO-2026-5046, GO-2026-5047 and GO-2026-5048; upstream is archived with no fixed release | A fixed hamba/avro release |
 | [`core/gcmsiv`](core/gcmsiv/PATCHES.md) | tink-crypto/tink-go v2.7.0, `internal/aead` AES-GCM-SIV and POLYVAL (Apache-2.0) | The vault encrypts each PAN with the token as the GCM-SIV nonce, never stored. No importable Go implementation takes a caller's nonce: the standard library has no GCM-SIV, Tink's public wrapper draws its own nonce and prepends it, and the code underneath is `internal/`. The copy makes the nonce a parameter, matches `cipher.AEAD`, zeroes failed plaintext and derived keys, and cuts allocations; the RFC 8452 primitives are untouched and the Wycheproof suite passes | AES-GCM-SIV with a caller-supplied nonce in the standard library or `x/crypto`. Not proposed upstream; Tink keeps nonce generation internal by design |
 
 [PATCHES.md](core/gcmsiv/PATCHES.md) lists every change and how to re-sync;
@@ -205,9 +205,9 @@ Seven Go modules in one `go.work`: `core`, `hmacsvc`, `tokenizesvc`,
 `core` at a tagged release (`core/vX.Y.Z`) and is tagged itself
 (`<module>/vX.Y.Z`), so it also builds standalone, e.g.
 `go install github.com/xogtatech/artio-custody/vaultsvc/cmd/vaultsvc@latest`.
-`fileio` carries the Avro fork's `replace`, which `go install pkg@version`
-does not apply, so its tools build from a checkout:
-`cd fileio && GOWORK=off go build -o bin/ ./cmd/...`.
+`fileio`'s tools install the same way from `fileio/v1.6.3` on
+(`go install github.com/xogtatech/artio-custody/fileio/cmd/...@v1.6.3`): the
+Avro fork has its own module path and is required like any module.
 
 ```
 core/         shared library, no dependencies outside the standard library
