@@ -90,11 +90,11 @@ docker network connect tok-data tok-b-vaultsvc
 docker network connect tok-secrets tok-b-vaultsvc
 docker start tok-b-vaultsvc >/dev/null
 
-docker create --name tok-b-gateway "${CA_MOUNT[@]}" --network tok-edge \
+docker create --name tok-b-gateway "${CA_MOUNT[@]}" "${GATEWAY_CLIENT_MOUNT[@]}" --network tok-edge \
   -v tok-conf:/etc/tok:ro -p "${GB_PORT}:8080" \
   xogtatech/artio-custody-gateway -addr 0.0.0.0:8080 \
   -tokenize-upstream https://tok-b-tokenize:8081 \
-  -vault-upstream https://tok-b-vaultsvc:8443 -upstream-ca "$TLS_CA" \
+  -vault-upstream https://tok-b-vaultsvc:8443 -upstream-ca "$TLS_CA" "${GATEWAY_CLIENT_CERT[@]}" \
   -principals /etc/tok/gw-principals.json \
   -upstream-credentials /etc/tok/gw-upstream.json \
   -tokenize-floor 100ms -dev-allow-plaintext >/dev/null
@@ -165,7 +165,7 @@ docker rm -f tok-b-tokenize >/dev/null 2>&1
 docker create --name tok-b-tokenize "${TLS_MOUNT[@]}" --network tok-app \
   -v tok-b-run:/run/tok -v tok-b-shards:/var/lib/tokenization/shards \
   -v tok-b-cred-tokenize:/run/secrets:ro \
-  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -tls-cert "$TLS_DIR/tok-b-tokenize.pem" -tls-key "$TLS_DIR/tok-b-tokenize.key" "${TOKENIZE_SECRETS[@]}" \
+  xogtatech/artio-custody-tokenize -addr 0.0.0.0:8081 -tls-cert "$TLS_DIR/tok-b-tokenize.pem" -tls-key "$TLS_DIR/tok-b-tokenize.key" -client-ca "$TLS_CA" "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock -shard-dir /var/lib/tokenization/shards \
   -partitions "$PARTITIONS" -vault-endpoint https://tok-b-vaultsvc:8443 -vault-ca "$TLS_CA" \
   -dev-allow-unreplicated >/dev/null

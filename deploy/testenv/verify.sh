@@ -9,6 +9,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 . .testenv/approle.env
+# shellcheck source=deploy/testenv/tls.sh
+. ./deploy/testenv/tls.sh
 
 PASS=0; FAIL=0
 say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
@@ -153,6 +155,18 @@ docker exec tok-pg psql -U postgres -tA \
   -c "SELECT sync_state FROM pg_stat_replication" | grep -q sync \
   && pass "standby in sync state, synchronous_commit=remote_apply" \
   || fail "no synchronous standby"
+
+say "The tokenize service requires a client certificate"
+# From the app network, where the gateway and the parsers are. Its /health is
+# enough: the certificate is checked before any request is read.
+tokenize_health() { # [curl args...] -> prints the HTTP status, 000 for a refused handshake
+  docker run --rm --network tok-app "${CA_MOUNT[@]}" "${BATCH_CLIENT_MOUNT[@]}" curlimages/curl:latest \
+    -s -o /dev/null -w '%{http_code}' --cacert "$TLS_CA" "$@" https://tok-tokenize:8081/health 2>/dev/null
+}
+c=$(tokenize_health)
+[ "$c" = "000" ] && pass "a caller with no certificate is refused" || fail "no certificate: got $c, want a refused handshake"
+c=$(tokenize_health --cert /etc/tok-client/client.pem --key /etc/tok-client/client.key)
+[ "$c" = "200" ] && pass "a caller with a certificate from the estate CA is served" || fail "valid certificate: got $c, want 200"
 
 say "No PAN in any container log"
 # Herestring, not a pipe: under pipefail a `grep -q` that matches early would

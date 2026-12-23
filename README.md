@@ -61,9 +61,9 @@ The current release is v1.5.0 ([CHANGELOG.md](CHANGELOG.md)).
 | Sealed export under a grant (`POST /v1/reveal/export`) | done — the gateway authorises the export against the grant (volume charged, refunded for tokens the vault does not hold; approvals from the grant's `approved_by`, and a grant without two approvers held to `bulk_above` of exports per window), refuses any recipient key the grant does not name, calls vaultsvc's `/v1/export` with its own credential and streams the HPKE-sealed artifact back with `X-Rows`/`X-Missing-Count` trailers. The recipient opens it with `envtool -open` |
 | Cross-service audit correlation | done — one request id joins the gateway and service trails |
 | HashiCorp Vault key provider | done — KV v2, AppRole, stdlib HTTP only |
-| TLS between services | supported — TLS 1.3 via `core/tlsconf` (`-tls-cert`, `-tls-key`, `-client-ca`); the test environment runs plaintext |
+| TLS between services | supported — TLS 1.3 via `core/tlsconf` (`-tls-cert`, `-tls-key`, `-client-ca`), and the tokenize service refuses to listen beyond loopback without `-client-ca`; the test environment runs it on every link between services |
 | Observability | done — JSON logs with request ids, Prometheus metrics, `/live` and `/ready`, optional OTLP tracing |
-| Containerised test environment (`deploy/testenv`) | done — `verify.sh` runs 22 checks; DR drill, failback, rotation rehearsal |
+| Containerised test environment (`deploy/testenv`) | done — `verify.sh` runs 24 checks; DR drill, failback, rotation rehearsal |
 
 ### `k_index` rotation
 
@@ -266,7 +266,7 @@ service in its own container on segmented networks:
 
 ```sh
 ./deploy/testenv/up.sh
-./deploy/testenv/verify.sh    # 22 checks
+./deploy/testenv/verify.sh    # 24 checks
 ./deploy/testenv/runall.sh    # every suite, drills, failover and failback
 ./deploy/testenv/down.sh
 ```

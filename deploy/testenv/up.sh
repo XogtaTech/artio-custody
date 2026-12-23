@@ -354,7 +354,7 @@ docker create --name tok-tokenize --network tok-app \
   -v tok-run:/run/tok -v tok-shards:/var/lib/tokenization/shards \
   -v tok-cred-tokenize:/run/secrets:ro "${TLS_MOUNT[@]}" \
   xogtatech/artio-custody-tokenize \
-  -addr 0.0.0.0:8081 -admin-addr 0.0.0.0:9464 -tls-cert "$TLS_DIR/tok-tokenize.pem" -tls-key "$TLS_DIR/tok-tokenize.key" \
+  -addr 0.0.0.0:8081 -admin-addr 0.0.0.0:9464 -tls-cert "$TLS_DIR/tok-tokenize.pem" -tls-key "$TLS_DIR/tok-tokenize.key" -client-ca "$TLS_CA" \
   "${TOKENIZE_SECRETS[@]}" \
   -hmac-socket /run/tok/hmac.sock \
   -shard-dir /var/lib/tokenization/shards \
@@ -365,11 +365,11 @@ docker start tok-tokenize >/dev/null
 ok "tok-tokenize   [app data]"
 
 docker create --name tok-gateway --network tok-edge \
-  -v tok-conf:/etc/tok:ro "${CA_MOUNT[@]}" -p "127.0.0.1:${GATEWAY_PORT}:8080" -p "127.0.0.1:${ADMIN_PORT}:9464" \
+  -v tok-conf:/etc/tok:ro "${CA_MOUNT[@]}" "${GATEWAY_CLIENT_MOUNT[@]}" -p "127.0.0.1:${GATEWAY_PORT}:8080" -p "127.0.0.1:${ADMIN_PORT}:9464" \
   xogtatech/artio-custody-gateway \
   -addr 0.0.0.0:8080 -admin-addr 0.0.0.0:9464 \
   -tokenize-upstream https://tok-tokenize:8081 \
-  -vault-upstream https://tok-vaultsvc:8443 -upstream-ca "$TLS_CA" \
+  -vault-upstream https://tok-vaultsvc:8443 -upstream-ca "$TLS_CA" "${GATEWAY_CLIENT_CERT[@]}" \
   -principals /etc/tok/gw-principals.json \
   -upstream-credentials /etc/tok/gw-upstream.json \
   -reveal-policy /etc/tok/reveal-policy.json \
