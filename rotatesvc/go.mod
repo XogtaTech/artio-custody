@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/xogtatech/artio-custody/core v1.6.5-0.20261224215944-026e6300a70d
-	github.com/xogtatech/artio-custody/keycustody v0.0.0-20261224215944-026e6300a70d
+	github.com/xogtatech/artio-custody/keycustody v0.0.0-20261224234951-391afb598a67
 	github.com/xogtatech/artio-keyring/core v1.6.4
 )
 
@@ -21,7 +21,7 @@ require (
 	github.com/jcmturner/gokrb5/v8 v8.4.4 // indirect
 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
 	github.com/xogtatech/artio-ingest/artio-secrets v1.6.0 // indirect
-	github.com/xogtatech/artio-keyring/kms v0.0.0-20261224215558-e3070474965f // indirect
+	github.com/xogtatech/artio-keyring/kms v0.0.0-20261224234223-628343dbfe74 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
