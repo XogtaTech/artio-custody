@@ -23,6 +23,7 @@ PORT_STANDBY=${PORT_STANDBY:-55544}
 VS=${VS:-18581} VS_STANDBY=${VS_STANDBY:-18582} TOK=${TOK:-18583}
 KV=${KV:-artio-custody-kms-test-kv} KV_PORT=${KV_PORT:-18584}
 PARTITIONS=8
+GATEWAY=gateway-to-vault-credential-000001 # a made-up credential, in principals.json below
 
 W=$(mktemp -d)
 umask 077
@@ -39,7 +40,7 @@ KMS_GRANTS=(
   "hmac custody-index open" "vault custody-dek open"
   "rotate custody-index open" "rotate custody-dek open"
 )
-KMSDIR=$(cd keycustody && go list -m -f '{{.Dir}}' github.com/xogtatech/artio-keyring/kms)
+KMSDIR=$(cd keycustody && go mod download && go list -m -f '{{.Dir}}' github.com/xogtatech/artio-keyring/kms)
 # shellcheck source=/dev/null # in the module cache
 . "$KMSDIR/testenv/${KMS:-vault}.sh"
 trap 'stop; kms_stop; docker rm -f "$KV" >/dev/null 2>&1 || true; docker exec "$PRIMARY" dropdb -U postgres --if-exists --force "${DB:-none}" >/dev/null 2>&1 || true; rm -rf "$W"' EXIT
@@ -153,7 +154,7 @@ same_tokens() { # the service still knows every card by the token it had
   [ "$(curl -sf "http://127.0.0.1:$TOK/v1/lookup" -H 'content-type: application/json' -d "$CARDS" | jq -c .tokens)" = "$TOKENS" ] || die "a card has another token, or none"; }
 same_cards() { # same_cards <port>: and every token opens to its card
   local got
-  got=$(curl -sf "http://127.0.0.1:$1/v1/fetch" -H 'authorization: Bearer gateway-to-vault-credential-000001' -H 'content-type: application/json' \
+  got=$(curl -sf "http://127.0.0.1:$1/v1/fetch" -H "authorization: Bearer $GATEWAY" -H 'content-type: application/json' \
     -d "{\"tokens\":$TOKENS}" | jq -c --argjson t "$TOKENS" '(.entries | map({(.token): .pan}) | add) as $m | {pans: [$t[] | $m[.]]}') || die "fetching on :$1"
   [ "$got" = "$(jq -c . <<<"$CARDS")" ] || die "a token on :$1 does not open to its card"; }
 rows() { sql "SELECT md5(string_agg(t.x, ',' ORDER BY t.x)) FROM (SELECT v::text x FROM vault v UNION ALL SELECT p::text FROM pan_index p) t"; }

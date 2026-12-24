@@ -40,6 +40,16 @@ paths = ['''^deploy/testenv/(verify|rotate|filepath)\.sh$''']
 regexTarget = "match"
 regexes = ['''-H 'Authorization: Bearer (checkout-app-credential-0000000001|settlement-credential-00000000001)'$''']
 
+# Key custody test (history only since the script reads it from a variable): the
+# made-up credential of the vault service it starts on loopback for the test.
+[[allowlists]]
+description = "client credential of the local key custody test"
+condition = "AND"
+targetRules = ["curl-auth-header"]
+paths = ['''^deploy/testenv/kms\.sh$''']
+regexTarget = "match"
+regexes = ['''-H 'authorization: Bearer gateway-to-vault-credential-000001'$''']
+
 # User guide: the sample PAN token shown in the API examples (a token is a
 # random reference, not a credential).
 [[allowlists]]
