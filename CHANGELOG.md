@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## v1.6.5 (unreleased)
+## v1.6.5
 
 ### Fixed
 - The tokenize service accepted callers with no credential on a network
