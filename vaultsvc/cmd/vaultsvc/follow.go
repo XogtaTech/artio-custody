@@ -74,11 +74,18 @@ func (d *database) follow(ctx context.Context, dsn, id string, standbyBefore boo
 	return nil
 }
 
-// followOnHangup re-reads the DSN file on SIGHUP and moves to the database it
-// names, with the DEKs this process holds. readDSN reads the file.
-func (d *database) followOnHangup(ctx context.Context, log *slog.Logger, readDSN func() (string, error)) {
+// catchHangup takes SIGHUP from now on: by default the signal ends a process, and
+// one that is still starting would be ended by a failover. A signal that comes
+// before the service serves is acted on once it does.
+func catchHangup() <-chan os.Signal {
 	hangup := make(chan os.Signal, 1)
 	signal.Notify(hangup, syscall.SIGHUP)
+	return hangup
+}
+
+// followOnHangup re-reads the DSN file on SIGHUP and moves to the database it
+// names, with the DEKs this process holds. readDSN reads the file.
+func (d *database) followOnHangup(ctx context.Context, hangup <-chan os.Signal, log *slog.Logger, readDSN func() (string, error)) {
 	var id string
 	var standby bool
 	unknown := d.pool.QueryRow(ctx, whichDatabase).Scan(&id, &standby)

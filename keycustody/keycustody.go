@@ -11,6 +11,7 @@ package keycustody
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"flag"
 	"fmt"
@@ -198,6 +199,22 @@ func (p *Provider) FetchVersion(ctx context.Context, purpose keys.Purpose, versi
 		return nil, fmt.Errorf("opening %s v%d: %w", purpose, version, err)
 	}
 	return material, nil
+}
+
+// Match opens a wrapped key and says whether it is material, which it clears.
+// It is the proof that another copy of the key may be destroyed: what a service
+// opened when it started says nothing of the file as it is now.
+func (p *Provider) Match(ctx context.Context, purpose keys.Purpose, version int, material []byte) error {
+	defer clear(material)
+	got, err := p.FetchVersion(ctx, purpose, version)
+	if err != nil {
+		return err
+	}
+	defer clear(got)
+	if len(got) != keys.Size || subtle.ConstantTimeCompare(got, material) != 1 {
+		return fmt.Errorf("the wrapped %s v%d is not the key it is compared with", purpose, version)
+	}
+	return nil
 }
 
 // Close gives the KMS login back. The keys that were opened stay open.

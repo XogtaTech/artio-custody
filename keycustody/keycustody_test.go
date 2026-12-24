@@ -73,6 +73,33 @@ func TestKeysComeBackByVersion(t *testing.T) {
 	}
 }
 
+// The other copy is destroyed on this answer.
+func TestMatch(t *testing.T) {
+	p, _ := provider(t, vaultA)
+	path := store(t, p, keys.PurposeDEK, 1, one)
+	store(t, p, keys.PurposeDEK, 2, two)
+	if err := p.Match(ctx, keys.PurposeDEK, 1, bytes.Clone(one)); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func(what string, version int, material []byte) {
+		t.Helper()
+		if err := p.Match(ctx, keys.PurposeDEK, version, bytes.Clone(material)); err == nil {
+			t.Errorf("%s: matched", what)
+		}
+	}
+	refuse("another key", 2, one)
+	refuse("a version that was not wrapped", 3, one)
+	refuse("a key cut short", 1, one[:16])
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	refuse("a file that is gone", 1, one)
+	if err := os.WriteFile(path, []byte("garbage"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	refuse("a file that is garbage", 1, one)
+}
+
 func TestSwappedFilesAreRefused(t *testing.T) {
 	p, m := provider(t, vaultA)
 	m.IgnoresAAD = true                             // nothing may rest on the KMS checking

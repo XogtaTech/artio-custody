@@ -160,7 +160,14 @@ same_cards() { # same_cards <port>: and every token opens to its card
 rows() { sql "SELECT md5(string_agg(t.x, ',' ORDER BY t.x)) FROM (SELECT v::text x FROM vault v UNION ALL SELECT p::text FROM pan_index p) t"; }
 
 say "an installed vault, its keys in Vault's KV"
-present; start -- --
+# A failover signals a service that is still starting: here vaultsvc, held at the
+# DEK it asks a Vault for.
+present
+(HMACKEYS=("${KVARGS[@]}"); VAULTKEYS=(-vault-addr "https://192.0.2.1:8200" -vault-token-file "$W/kv-token"); vaultsvc vaultsvc "$VS" "$DSNFILE") & early=$!
+sleep 1.5; pkill -HUP -f "$W/bin/vaultsvc -addr 127.0.0.1:$VS " || die "nothing to signal"
+sleep 1; pgrep -f "$W/bin/vaultsvc -addr 127.0.0.1:$VS " >/dev/null || die "SIGHUP ended a vaultsvc that was starting"
+pkill -f "$W/bin/vaultsvc -addr 127.0.0.1:$VS "; wait "$early" 2>/dev/null || true
+start -- --
 CARDS=$(cards 0 40); TOKENS=$(issue <<<"$CARDS")
 same_tokens; same_cards "$VS"
 stop; before=$(rows)
@@ -169,6 +176,19 @@ say "moved to the KMS"
 FROM=(-from-vault-addr "https://127.0.0.1:$KV_PORT" -from-vault-ca-cert "$W/kv-ca.pem" -from-vault-token-file "$W/kv-token")
 tokkeys move k_index 1 "$KEYS" "${FROM[@]}"
 tokkeys move dek 1 "$KEYS" "${FROM[@]}"
+matches() { # matches <key> <version> <dir> <service>: with the service's own identity
+  local k=(-kms-key-dek "$KDEK"); [ "$1" = dek ] || k=(-kms-key-index "$KIDX")
+  # shellcheck disable=SC2046
+  env $(as "$4") "$W/bin/tok-keys" match -key "$1" -version "$2" -vault-id "$ID" -key-custody "$KMS_NAME" -wrapped-keys "$3" "${k[@]}" \
+    "${DEV[@]}" "${FROM[@]}" 2>>"$W/tok-keys.log"
+}
+matches k_index 1 "$KEYS" hmac | sed 's/^/   /' || die "k_index did not match"
+matches dek 1 "$KEYS" vault | sed 's/^/   /' || die "the DEK did not match"
+CHANGED=$W/changed; mkdir "$CHANGED"; tokkeys new dek 1 "$CHANGED"
+matches dek 1 "$CHANGED" vault && die "matched another key"
+echo garbage > "$CHANGED/k_index.1"; matches k_index 1 "$CHANGED" hmac && die "matched garbage"
+matches dek 2 "$KEYS" vault && die "matched a version there is none of"
+matches k_index 1 "$KEYS" vault && die "vaultsvc's identity opened k_index"
 docker rm -f "$KV" >/dev/null # nothing reads it again
 in_kms; start -- --
 (vaultsvc standby "$VS_STANDBY" "$W/dsn-standby") & PIDS+=($!); up "vault service listening" "$W/standby.log" $!
@@ -227,6 +247,9 @@ stop
 start -- -dek-versions 2 --
 same_tokens; same_cards "$VS"
 stop
+OLD=$W/old; mkdir "$OLD"; cp "$KEYS/dek.1" "$KEYS/k_index.1" "$OLD"; in_kms "$OLD" # dek.2 was not brought
+refuses "a row is recorded under DEK v2, above v1" vaultsvc vaultsvc vaultsvc "$VS" "$DSNFILE"
+in_kms
 echo "   every card opens under DEK v2 alone, by the token it had"
 
 say "k_index rotates online"

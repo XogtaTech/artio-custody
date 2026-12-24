@@ -13,13 +13,18 @@ Earlier releases are described on the GitHub releases page.
   The default, Vault's KV, is unchanged
   ([ADR 0001](docs/adr/0001-keys-wrapped-by-a-kms.md)).
 - `tok-keys` makes such a key, moves one from the present custody, and wraps one
-  again. An installed vault moves with no row and no token changed.
+  again. An installed vault moves with no row and no token changed. `tok-keys
+  match` opens a wrapped key and compares it with the one in Vault's KV, which is
+  what the KV's copy may be deleted on.
 - `tokenize` refuses to start with a `k_index` the index was not built with,
   under any custody. The first start records what it needs for that.
 - `SIGHUP` makes `vaultsvc` move to the database its DSN file names now, so a
   failover needs no restart.
 
 ### Changed
+- `vaultsvc` checks its DEKs against stored rows under every custody: it refuses
+  to start when a DEK opens none of a sample of its rows, or when a row is
+  recorded under a version above all the DEKs it was given.
 - **Upgrade:** a database made before this release gets two small tables from
   `tok-schemagen -key-custody`. Without them everything runs as it did, the check
   of `k_index` logs that it was not made, and `-key-custody` and `SIGHUP` are

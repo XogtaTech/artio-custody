@@ -50,18 +50,29 @@ is served:
 
 - `vaultsvc` tries each DEK on up to five rows recorded under its version, for at
   most two seconds, and refuses to start if it opens none. A version it could not
-  sample is logged as `NOT CHECKED`.
+  sample is logged as `NOT CHECKED`, and one that opens only some of its rows as
+  such. It also refuses when a row is recorded under a version above all it has:
+  the newer DEK is missing, and new cards would be sealed under the one it
+  superseded. There is no index by version, so on a table too large to read in
+  two seconds that second check is logged as not ruled out. Both run under every
+  custody.
 - `tokenize` asks `hmacsvc` for the value of a number that is no card, twelve
   zeros, and compares it with the one the database keeps for that index
   (`index_key_check`). `hmacsvc` cannot do this itself: checking `k_index`
   against real rows takes card numbers, which it never holds. This check runs
   under every custody. With the wrong `k_index` every card looks new, so a
   mismatch refuses to start. The value is recorded by the first start that finds
-  none, and by `rotate build` for a new generation; it belongs to the table and
+  none, and by `rotate build` for a new generation. After that the services need
+  only read the table, and their database role can be left with that; it belongs to the table and
   not to its name, so a swap and a rollback carry it.
 
 `rotate smoke` is the full check of both keys against stored cards. Run it after
 a move.
+
+None of this is enough to destroy the other copy on: it says what a service held
+when it started, and the files may have changed since. `tok-keys match` proves it
+when asked. It opens a wrapped key now, with the service's own identity, reads the
+same version from Vault's KV, and exits 0 only if they are one key.
 
 **No fallback.** A process with `-key-custody` never reads Vault's KV or
 `-key-file`, and says so if it is given both. A KMS that does not answer is tried
@@ -90,12 +101,16 @@ vault id and is promoted, so a database failover needs no restart and no KMS.
    key and changes nothing in Vault.
 5. Restart `hmacsvc` and `vaultsvc` with `-key-custody`. Same tokens, same rows.
 6. `rotate smoke -k2-version N`.
-7. When no `key check` line says `NOT CHECKED`, on every site, delete the keys
-   from Vault's KV with all their versions
+7. Copy the wrapped files somewhere else as well. Without them the KMS opens
+   nothing, and once the KV is empty they are the only form of the keys.
+8. Run `tok-keys match` for every version of both keys in the KV. A soft-deleted
+   version counts: undelete and move it, or destroy it knowingly. Every version
+   that a row of `vault` records must be among those that match. Then delete the
+   keys from Vault's KV with all their versions
    (`vault kv metadata delete secret/tokenization/dek`), and its snapshots that
    hold them. Until then they still are the keys.
 
-Before step 7, going back is the old flags.
+Before step 8, going back is the old flags.
 
 ### Rotation
 
@@ -132,7 +147,7 @@ whether that meets a requirement.
 | 3.6.1.1 (service providers) a description of the cryptographic architecture | This ADR: algorithms, key lengths, what each key is for, where it is | Keeping an inventory, with custodians and crypto-periods |
 | 3.6.1.2 keys stored encrypted under a key-encrypting key at least as strong and stored separately, or in an HSM, or as components | A 256-bit data key seals each; the KMS's key encrypts that data key and is only in the KMS | Choosing a KMS key of 256 bits, and one kept in an HSM if that is the form relied on |
 | 3.6.1.3 fewest custodians | `tok-keys` needs an identity that no service has; no key is shown to whoever runs it | Naming them |
-| 3.6.1.4 fewest locations | One file for each version at each site that uses it. The old copies in Vault are step 7 | Deleting them |
+| 3.6.1.4 fewest locations | One file for each version at each site that uses it. The old copies in Vault are step 8 | Deleting them |
 | 3.7.1 strong keys | `tok-keys new`: 256 bits from the operating system's generator | |
 | 3.7.2, 3.7.3 distribution and storage | Files travel wrapped; an owner-only mode is required | |
 | 3.7.4 change at the end of a crypto-period | DEK online; `k_index` online with a short pause at the swap | Setting the period |

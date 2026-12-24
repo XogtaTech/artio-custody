@@ -29,6 +29,44 @@ func VaultID(ctx context.Context, pool *pgxpool.Pool) (string, error) {
 // the tests.
 var sampleTimeout = 2 * time.Second
 
+// VersionAbove is a DEK version above version that a row records, or zero. ok is
+// false when it could not tell in the time it has: that no row does takes
+// reading them all.
+func (s *Store) VersionAbove(ctx context.Context, version int) (above int, ok bool, err error) {
+	v, err := dekVersion32(version)
+	if err != nil {
+		return 0, false, err
+	}
+	ok, err = s.bounded(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT dek_version FROM %s WHERE dek_version > $1 LIMIT 1`, s.table), v).Scan(&above)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("vaultstore: looking for rows above DEK v%d: %w", version, err)
+	}
+	return above, ok, nil
+}
+
+// bounded runs f in a transaction whose statements the server ends after
+// sampleTimeout, waiting for a lock included. ok is false when it did.
+func (s *Store) bounded(ctx context.Context, f func(pgx.Tx) error) (ok bool, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT set_config('statement_timeout', $1, true)`,
+			strconv.FormatInt(sampleTimeout.Milliseconds(), 10)); err != nil {
+			return err
+		}
+		return f(tx)
+	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "57014" { // query_canceled: the timeout
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // SampleVersion reads up to five rows recorded under a DEK version. ok is false
 // when it could not in the time it has.
 func (s *Store) SampleVersion(ctx context.Context, version int) (rows []Row, ok bool, err error) {
@@ -36,12 +74,7 @@ func (s *Store) SampleVersion(ctx context.Context, version int) (rows []Row, ok 
 	if err != nil {
 		return nil, false, err
 	}
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// The server's own limit, which also covers waiting for a lock.
-		if _, err := tx.Exec(ctx, `SELECT set_config('statement_timeout', $1, true)`,
-			strconv.FormatInt(sampleTimeout.Milliseconds(), 10)); err != nil {
-			return err
-		}
+	ok, err = s.bounded(ctx, func(tx pgx.Tx) error {
 		got, err := tx.Query(ctx, fmt.Sprintf(`SELECT token, pan_ct FROM %s WHERE dek_version = $1 LIMIT 5`, s.table), v)
 		if err != nil {
 			return err
@@ -61,12 +94,11 @@ func (s *Store) SampleVersion(ctx context.Context, version int) (rows []Row, ok 
 		}
 		return got.Err()
 	})
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "57014" { // query_canceled: the timeout
-		return nil, false, nil
-	}
 	if err != nil {
 		return nil, false, fmt.Errorf("vaultstore: sampling DEK v%d: %w", version, err)
+	}
+	if !ok {
+		return nil, false, nil
 	}
 	return rows, true, nil
 }

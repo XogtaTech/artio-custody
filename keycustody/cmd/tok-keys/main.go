@@ -4,10 +4,13 @@
 //
 //	tok-keys new    -key dek -version 2      a new key, made here and wrapped
 //	tok-keys move   -key dek -version 1      the key the present custody holds, wrapped
+//	tok-keys match  -key dek -version 1      whether the wrapped key is the one the present custody holds
 //	tok-keys rewrap -key dek -version 2      wrapped again, after the KMS key rolled over
 //
-// move reads the present custody as the services do: Vault KV with the -vault-*
-// flags, or -key-file. It changes nothing there.
+// move and match read the present custody as the services do: Vault KV with the
+// -from-vault-* flags, or -from-key-file. They change nothing there. match exits 0
+// only if it opened the wrapped key now and it is the same key, which is what a
+// copy may be destroyed on; the identity it needs is the service's own.
 package main
 
 import (
@@ -36,7 +39,7 @@ func main() {
 	}
 }
 
-const usage = "usage: tok-keys new|move|rewrap -key k_index|dek -version N -vault-id ID -key-custody KMS -wrapped-keys DIR -kms-key-index|-kms-key-dek KEY"
+const usage = "usage: tok-keys new|move|match|rewrap -key k_index|dek -version N -vault-id ID -key-custody KMS -wrapped-keys DIR -kms-key-index|-kms-key-dek KEY"
 
 func run(args []string) error {
 	if len(args) == 1 && (args[0] == "-version" || args[0] == "--version") {
@@ -64,7 +67,7 @@ func run(args []string) error {
 	custody.RegisterVaultID()
 	var from keys.ProviderConfig
 	var loopback *bool
-	if cmd == "move" {
+	if cmd == "move" || cmd == "match" {
 		fs.StringVar(&from.VaultAddress, "from-vault-addr", "", "the Vault whose KV holds the key now")
 		fs.StringVar(&from.VaultMount, "from-vault-mount", "secret", "its KV v2 mount")
 		fs.StringVar(&from.VaultPrefix, "from-vault-prefix", "tokenization", "the path under the mount")
@@ -100,6 +103,20 @@ func run(args []string) error {
 	defer cancel()
 	defer to.Close(ctx)
 
+	// present is the key as the present custody holds it.
+	present := func() ([]byte, error) {
+		from.RequireSecretFiles, from.Logger = strict, log
+		var err error
+		if from.AllowLoopbackHTTP, err = tlsconf.LoopbackHTTPAllowed(*loopback); err != nil {
+			return nil, err
+		}
+		source, err := keys.NewProvider(ctx, from)
+		if err != nil {
+			return nil, err
+		}
+		return source.FetchVersion(ctx, purpose, *keyVersion)
+	}
+
 	var path string
 	switch cmd {
 	case "new":
@@ -110,20 +127,22 @@ func run(args []string) error {
 		}
 		path, err = to.Store(ctx, purpose, *keyVersion, material)
 	case "move":
-		from.RequireSecretFiles, from.Logger = strict, log
-		if from.AllowLoopbackHTTP, err = tlsconf.LoopbackHTTPAllowed(*loopback); err != nil {
-			return err
-		}
-		var source keys.Provider
-		if source, err = keys.NewProvider(ctx, from); err != nil {
-			return err
-		}
 		var material []byte
-		if material, err = source.FetchVersion(ctx, purpose, *keyVersion); err != nil {
+		if material, err = present(); err != nil {
 			return err
 		}
 		defer clear(material)
 		path, err = to.Store(ctx, purpose, *keyVersion, material)
+	case "match":
+		var material []byte
+		if material, err = present(); err != nil {
+			return err
+		}
+		if err := to.Match(ctx, purpose, *keyVersion, material); err != nil {
+			return err
+		}
+		fmt.Printf("%s v%d: the wrapped key is the same key\n", purpose, *keyVersion)
+		return nil
 	case "rewrap":
 		path, err = to.Rewrap(ctx, purpose, *keyVersion)
 	default:

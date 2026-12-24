@@ -25,8 +25,8 @@ const (
 	IndexKeyMatches IndexKeyCheck = "matches"
 	// IndexKeyRecorded: nothing was recorded, and now this key is.
 	IndexKeyRecorded IndexKeyCheck = "recorded"
-	// IndexKeyUnknown: nothing is recorded and nothing could be, on a standby
-	// or in a database from before the check.
+	// IndexKeyUnknown: nothing is recorded and nothing could be: on a standby,
+	// by a role that may only read the check, or in a database from before it.
 	IndexKeyUnknown IndexKeyCheck = "unknown"
 )
 
@@ -50,7 +50,8 @@ func (s *Store) CheckIndexKey(ctx context.Context, table string, value index.Key
 		return "", fmt.Errorf("pgstore: reading the k_index check: %w", err)
 	}
 	_, err = s.pool.Exec(ctx, `INSERT INTO index_key_check (generation, check_hmac) VALUES ($1::regclass::oid, $2) ON CONFLICT DO NOTHING`, table, value[:])
-	if errors.As(err, &pgErr) && pgErr.Code == "25006" { // read_only_sql_transaction: a standby
+	// read_only_sql_transaction, a standby, or insufficient_privilege
+	if errors.As(err, &pgErr) && (pgErr.Code == "25006" || pgErr.Code == "42501") {
 		return IndexKeyUnknown, nil
 	}
 	if err != nil {

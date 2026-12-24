@@ -21,7 +21,7 @@ func TestCheckDEKsFindsTheWrongDEK(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []vaultsvc.DEKCheck{{Version: 1, Rows: 5, Opened: 5, Sampled: true}, {Version: 2, Sampled: true}}
+	want := []vaultsvc.DEKCheck{{Version: 1, Rows: 5, Opened: 5, Sampled: true}, {Version: 2, Sampled: true, Newest: true, NewerRuledOut: true}}
 	if len(checks) != 2 || checks[0] != want[0] || checks[1] != want[1] {
 		t.Errorf("checks = %+v, want %+v", checks, want)
 	}
@@ -70,5 +70,20 @@ func TestVaultIDSurvivesTheSchemaBeingAppliedAgain(t *testing.T) {
 	}
 	if again, err := vaultstore.VaultID(ctx, pool); err != nil || again != id {
 		t.Errorf("vault id %q became %q, %v", id, again, err)
+	}
+}
+
+// Rows under a version above every DEK here: dek.2 was deleted, or never
+// brought. Serving would seal new cards under the DEK it superseded.
+func TestCheckDEKsRefusesAnOlderVersion(t *testing.T) {
+	pool := newPool(t)
+	ctx := context.Background()
+	storeN(t, newVault(t, pool, 1), 5)
+	storeN(t, newVaultCurrent(t, pool, 2, 1, 2), 5)
+	if _, err := newVault(t, pool, 1, 2).CheckDEKs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newVault(t, pool, 1).CheckDEKs(ctx); err == nil || !strings.Contains(err.Error(), "above") {
+		t.Errorf("err = %v, want a refusal of a DEK below the rows'", err)
 	}
 }

@@ -65,6 +65,28 @@ func TestCheckIndexKey(t *testing.T) {
 	check("the old key after the swap", "pan_index", k1, "", ErrIndexKey)
 	check("the new key after the swap", "pan_index", k2, IndexKeyMatches, nil)
 
+	// Nor can a role that may only read the table, which is what a service
+	// needs once the check is there.
+	run("DROP ROLE IF EXISTS test_check_index_reader; CREATE ROLE test_check_index_reader LOGIN PASSWORD 'x'")
+	run("GRANT USAGE ON SCHEMA " + schema + " TO test_check_index_reader; GRANT SELECT ON index_key_check TO test_check_index_reader")
+	reader := cfg.Copy()
+	reader.ConnConfig.User, reader.ConnConfig.Password = "test_check_index_reader", "x"
+	readerPool, err := pgxpool.NewWithConfig(ctx, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := s
+	if s, err = New(readerPool, Config{Partitions: 8}); err != nil {
+		t.Fatal(err)
+	}
+	check("recorded, read by a role that may only read", "pan_index", k2, IndexKeyMatches, nil)
+	check("another key, by that role", "pan_index", k1, "", ErrIndexKey)
+	run("TRUNCATE index_key_check")
+	check("nothing recorded, by that role", "pan_index", k2, IndexKeyUnknown, nil)
+	readerPool.Close()
+	run("DROP OWNED BY test_check_index_reader; DROP ROLE test_check_index_reader")
+	s = owner
+
 	// A standby can compare and not record.
 	run("TRUNCATE index_key_check")
 	ro := cfg.Copy()

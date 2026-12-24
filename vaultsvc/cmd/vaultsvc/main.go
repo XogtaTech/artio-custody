@@ -60,7 +60,30 @@ func main() {
 	}
 }
 
+// reportDEKChecks says what is known of each DEK, by version.
+func reportDEKChecks(log *slog.Logger, checks []vaultsvc.DEKCheck) {
+	for _, c := range checks {
+		args := []any{"kind", string(keys.PurposeDEK), "version", c.Version, "rows_tried", c.Rows, "rows_opened", c.Opened}
+		switch {
+		case !c.Sampled:
+			log.Warn("key check: NOT CHECKED, the rows recorded under this version could not be sampled in time; "+
+				"keep any other copy of this key until a start has checked it", args...)
+		case c.Opened < c.Rows:
+			log.Warn("key check: opens SOME of the rows sampled under this version and not all of them; "+
+				"the others are damaged or under another key of the same number: keep any other copy of this key", args...)
+		case c.Rows == 0:
+			log.Info("key check: no row is recorded under this version", args...)
+		default:
+			log.Info("key check: opens rows recorded under this version", args...)
+		}
+		if c.Newest && !c.NewerRuledOut {
+			log.Info("the table is too large to read every row's DEK version at a start, so one newer than this was looked for and not ruled out", "version", c.Version)
+		}
+	}
+}
+
 func run() error {
+	hangup := catchHangup()
 	var (
 		addr = flag.String("addr", "127.0.0.1:8443",
 			"listen address; the gateway and the tokenize service are the only permitted sources")
@@ -301,23 +324,11 @@ func run() error {
 		return err
 	}
 
-	if custody.Enabled() {
-		checks, err := vault.CheckDEKs(ctx)
-		for _, c := range checks {
-			args := []any{"kind", string(keys.PurposeDEK), "version", c.Version, "rows_tried", c.Rows, "rows_opened", c.Opened}
-			switch {
-			case !c.Sampled:
-				log.Warn("key check: NOT CHECKED, the rows recorded under this version could not be sampled in time; "+
-					"keep any other copy of this key until a start has checked it", args...)
-			case c.Rows == 0:
-				log.Info("key check: no row is recorded under this version", args...)
-			default:
-				log.Info("key check: opens rows recorded under this version", args...)
-			}
-		}
-		if err != nil {
-			return err
-		}
+	// Under every custody: a wrong key is as wrong in Vault's KV as in a file.
+	checks, err := vault.CheckDEKs(ctx)
+	reportDEKChecks(log, checks)
+	if err != nil {
+		return err
 	}
 
 	if *rotateDEK {
@@ -329,7 +340,7 @@ func run() error {
 
 	serving, stopServing := context.WithCancel(context.Background())
 	defer stopServing()
-	db.followOnHangup(serving, log, func() (string, error) {
+	db.followOnHangup(serving, hangup, log, func() (string, error) {
 		if *dsnFile == "" {
 			return "", errors.New("the DSN did not come from a file (-dsn-file), and only a file can be read again")
 		}
