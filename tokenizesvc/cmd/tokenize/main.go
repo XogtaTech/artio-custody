@@ -39,6 +39,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xogtatech/artio-custody/core/hmacwire"
+	"github.com/xogtatech/artio-custody/core/index"
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/shard"
@@ -270,6 +271,11 @@ func run() error {
 	}
 	defer hmacClient.Close()
 
+	// Before a card is looked up: the wrong k_index finds none of them.
+	if err := checkIndexKeys(ctx, log, store, hmacClient, *dualWriteTable, dualWriteVersion); err != nil {
+		return err
+	}
+
 	loopbackHTTP, err := tlsconf.LoopbackHTTPAllowed(*allowLoopbackHTTP)
 	if err != nil {
 		return err
@@ -420,6 +426,41 @@ func run() error {
 	compactor.run(recordCtx, "shutdown")
 
 	return shutdownErr
+}
+
+// hasher is the part of the HMAC client checkIndexKeys uses.
+type hasher interface {
+	SumBatchVersions(dstA, dstB []index.Key, pans [][]byte, keyA, keyB uint16) error
+}
+
+// checkIndexKeys refuses a k_index the index was not built with, whatever
+// custody it came from: the live index's, and in a rotation the new
+// generation's as well.
+func checkIndexKeys(ctx context.Context, log *slog.Logger, store *pgstore.Store, h hasher, dualTable string, dualVersion uint16) error {
+	live, dual := make([]index.Key, 1), []index.Key(nil)
+	if dualTable != "" {
+		dual = make([]index.Key, 1)
+	}
+	if err := h.SumBatchVersions(live, dual, [][]byte{index.CheckPAN}, 0, dualVersion); err != nil {
+		return fmt.Errorf("asking the HMAC service which k_index it holds: %w", err)
+	}
+	for table, value := range map[string][]index.Key{"pan_index": live, dualTable: dual} {
+		if value == nil {
+			continue
+		}
+		did, err := store.CheckIndexKey(ctx, table, value[0])
+		if err != nil {
+			return err
+		}
+		args := []any{"kind", "k_index", "index", table, "result", string(did)}
+		if did == pgstore.IndexKeyUnknown {
+			log.Warn("key check: NOT CHECKED, nothing is recorded to check k_index by; "+
+				"on a primary, apply `tok-schemagen -key-custody` and restart", args...)
+			continue
+		}
+		log.Info("key check: k_index", args...)
+	}
+	return nil
 }
 
 // compactor triggers shard compaction.

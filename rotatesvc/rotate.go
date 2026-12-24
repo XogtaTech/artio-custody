@@ -285,6 +285,10 @@ func (r *Rotator) Build(ctx context.Context, watermark int64) (BuildStats, error
 		"batch_size", r.cfg.BatchSize,
 		"v2_table", r.cfg.V2Table)
 
+	if err := r.recordKeyCheck(ctx); err != nil {
+		return stats, err
+	}
+
 	// Shard writers, one per partition, fed from the same pass that loads
 	// Postgres. Step A4 exists to avoid a second full read of 500M rows.
 	var shards *shardBuilder

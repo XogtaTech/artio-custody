@@ -107,7 +107,8 @@ Three key values, three completely different lifecycles (section 10):
 | `pan_ct` / DEK | freely, online | vaultsvc streams its table, decrypt v1 / re-encrypt v2 |
 | `pan_hmac` / `k_index` | expensively | full recompute, dual-write both generations (section 10.1) |
 
-Keys live in HashiCorp Vault (KV v2), one AppRole per service:
+Keys live in HashiCorp Vault (KV v2), one AppRole per service, unless
+`-key-custody` puts them in a KMS ([ADR 0001](adr/0001-keys-wrapped-by-a-kms.md)):
 
 - `hmacsvc` AppRole → read `k_index` only.
 - `vaultsvc` AppRole → read the DEK only.

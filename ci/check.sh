@@ -75,6 +75,9 @@ cat <<'GAPS'
 
   - Postgres and Vault. The services' stores are exercised against fakes
     unless the environment names real ones.
+  - A KMS. make test-kms runs the services with their keys in a real Vault
+    Transit, and CI runs that; make test-ranger, with a real Ranger KMS, is run
+    by its own workflow. Nothing runs against AWS.
   - The gateway end to end. Each service is tested on its own; the path a
     card actually takes through all of them is a deployment, not a test.
   - Anything an assessor would call evidence. Green here is not an audit.

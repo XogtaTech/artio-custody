@@ -2,6 +2,29 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## v1.7.0 (unreleased)
+
+### Added
+- `k_index` and the DEK can be kept in a KMS. `-key-custody vault-transit`,
+  `ranger-kms` or `aws-kms` makes `hmacsvc`, `vaultsvc` and `rotate` read their
+  key wrapped from `-wrapped-keys` and have the KMS open it once, at start. Each
+  wrapped key is bound to its vault, key and version. `vaultsvc` refuses to start
+  on a DEK that opens none of a sample of the rows recorded under its version.
+  The default, Vault's KV, is unchanged
+  ([ADR 0001](docs/adr/0001-keys-wrapped-by-a-kms.md)).
+- `tok-keys` makes such a key, moves one from the present custody, and wraps one
+  again. An installed vault moves with no row and no token changed.
+- `tokenize` refuses to start with a `k_index` the index was not built with,
+  under any custody. The first start records what it needs for that.
+- `SIGHUP` makes `vaultsvc` move to the database its DSN file names now, so a
+  failover needs no restart.
+
+### Changed
+- **Upgrade:** a database made before this release gets two small tables from
+  `tok-schemagen -key-custody`. Without them everything runs as it did, the check
+  of `k_index` logs that it was not made, and `-key-custody` and `SIGHUP` are
+  refused.
+
 ## v1.6.5
 
 ### Fixed

@@ -34,11 +34,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
+	"github.com/xogtatech/artio-custody/keycustody"
 	"github.com/xogtatech/artio-custody/vaultsvc"
 	"github.com/xogtatech/artio-custody/vaultsvc/revealstate"
 	"github.com/xogtatech/artio-custody/vaultsvc/vaultstore"
@@ -133,6 +132,7 @@ func run() error {
 		rotateVerify = flag.Int("rotate-verify", 1000,
 			"with -rotate-dek: rows under the current DEK to open after the pass")
 	)
+	custody := keycustody.Register(flag.CommandLine, keys.PurposeDEK)
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -183,7 +183,38 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	provider, err := keys.NewProvider(context.Background(), keys.ProviderConfig{
+	ctx, cancel := context.WithTimeout(context.Background(), keycustody.StartTimeout+15*time.Second)
+	defer cancel()
+
+	// The database first: it says which vault a wrapped key has to be for.
+	dbDSN, warn, err := keys.ResolveDSN(keys.VaultDSNSource, *dsn, *dsnFile, strict)
+	if err != nil {
+		return err
+	}
+	if warn != "" {
+		log.Warn(warn, "env", keys.VaultDSNSource.Env)
+	}
+	keys.UnsetSecretEnv("VAULT_DSN")
+	if dbDSN == "" {
+		return errors.New("no database configured: set VAULT_DSN_FILE (or VAULT_DSN, or pass -dsn-file)")
+	}
+	db, err := openDatabase(ctx, dbDSN)
+	if err != nil {
+		return fmt.Errorf("connecting to Postgres: %w", err)
+	}
+	pool := db.pool
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		return fmt.Errorf("pinging Postgres: %w", err)
+	}
+
+	vaultID := ""
+	if custody.Enabled() {
+		if vaultID, err = vaultstore.VaultID(ctx, pool); err != nil {
+			return err
+		}
+	}
+	provider, closeCustody, err := custody.Open(ctx, vaultID, keys.ProviderConfig{
 		VaultAddress:              *vaultAddr,
 		VaultMount:                *vaultMount,
 		VaultPrefix:               *vaultPrefix,
@@ -202,15 +233,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer closeCustody()
 	// Read; nothing this process starts needs to inherit them.
 	keys.UnsetSecretEnv("VAULT_TOKEN", "VAULT_SECRET_ID")
 	ring, err := keys.NewRing(keys.PurposeDEK, report.Supported)
 	if err != nil {
 		return err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 
 	newestVersion, newestMaterial, err := provider.Fetch(ctx, keys.PurposeDEK)
 	if err != nil {
@@ -256,30 +285,11 @@ func run() error {
 			return err
 		}
 	}
+	closeCustody() // nothing below asks for a key
 	log.Info("DEKs loaded",
 		"versions", keyset.Versions(),
 		"current", keyset.Current(),
 		"locked", newest.Locked())
-
-	dbDSN, warn, err := keys.ResolveDSN(keys.VaultDSNSource, *dsn, *dsnFile, strict)
-	if err != nil {
-		return err
-	}
-	if warn != "" {
-		log.Warn(warn, "env", keys.VaultDSNSource.Env)
-	}
-	keys.UnsetSecretEnv("VAULT_DSN")
-	if dbDSN == "" {
-		return errors.New("no database configured: set VAULT_DSN_FILE (or VAULT_DSN, or pass -dsn-file)")
-	}
-	pool, err := pgxpool.New(ctx, dbDSN)
-	if err != nil {
-		return fmt.Errorf("connecting to Postgres: %w", err)
-	}
-	defer pool.Close()
-	if err := pool.Ping(ctx); err != nil {
-		return fmt.Errorf("pinging Postgres: %w", err)
-	}
 
 	store, err := vaultstore.New(pool, "vault")
 	if err != nil {
@@ -291,12 +301,42 @@ func run() error {
 		return err
 	}
 
+	if custody.Enabled() {
+		checks, err := vault.CheckDEKs(ctx)
+		for _, c := range checks {
+			args := []any{"kind", string(keys.PurposeDEK), "version", c.Version, "rows_tried", c.Rows, "rows_opened", c.Opened}
+			switch {
+			case !c.Sampled:
+				log.Warn("key check: NOT CHECKED, the rows recorded under this version could not be sampled in time; "+
+					"keep any other copy of this key until a start has checked it", args...)
+			case c.Rows == 0:
+				log.Info("key check: no row is recorded under this version", args...)
+			default:
+				log.Info("key check: opens rows recorded under this version", args...)
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+
 	if *rotateDEK {
 		return rotate(ctx, log, vault, keyset, rotateRun{
 			from: *rotateFrom, operator: *rotateOperator,
 			workers: *rotateWorkers, batch: *rotateBatch, verify: *rotateVerify,
 		})
 	}
+
+	serving, stopServing := context.WithCancel(context.Background())
+	defer stopServing()
+	db.followOnHangup(serving, log, func() (string, error) {
+		if *dsnFile == "" {
+			return "", errors.New("the DSN did not come from a file (-dsn-file), and only a file can be read again")
+		}
+		b, err := keys.ReadSecretFile(*dsnFile)
+		defer clear(b)
+		return string(b), err
+	})
 
 	auth, err := loadPrincipals(*principalsFile)
 	if err != nil {

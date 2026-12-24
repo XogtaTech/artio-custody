@@ -42,6 +42,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
+	"github.com/xogtatech/artio-custody/keycustody"
 	"github.com/xogtatech/artio-custody/rotatesvc"
 	"github.com/xogtatech/artio-keyring/core/hygiene"
 )
@@ -145,6 +146,7 @@ func run() error {
 		allowLoopbackHTTP = fs.Bool(tlsconf.AllowLoopbackHTTPFlag, false, tlsconf.AllowLoopbackHTTPUsage)
 		yes               = fs.Bool("yes", false, "skip the confirmation prompt for destructive phases")
 	)
+	custody := keycustody.Register(fs, keys.PurposeIndex, keys.PurposeDEK)
 	fs.Parse(os.Args[2:])
 	// Refused before anything is opened: Vault's certificate is always verified.
 	if err := keys.CheckVaultSkipVerifyEnv(); err != nil {
@@ -228,7 +230,15 @@ func run() error {
 			"k_index and the DEK, which is the combination the design exists to prevent")
 	}
 
-	provider, err := keys.NewProvider(ctx, keys.ProviderConfig{
+	vaultID := ""
+	if custody.Enabled() {
+		if vaultID, err = rotatesvc.VaultID(ctx, pool); err != nil {
+			return err
+		}
+	}
+	keysCtx, cancelKeys := context.WithTimeout(ctx, keycustody.StartTimeout)
+	defer cancelKeys()
+	provider, closeCustody, err := custody.Open(keysCtx, vaultID, keys.ProviderConfig{
 		VaultAddress:              *vaultAddr,
 		VaultMount:                *vaultMount,
 		VaultPrefix:               *vaultPrefix,
@@ -247,6 +257,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer closeCustody()
 	// Read; nothing this process starts needs to inherit them.
 	keys.UnsetSecretEnv("VAULT_TOKEN", "VAULT_SECRET_ID")
 
@@ -257,7 +268,7 @@ func run() error {
 	var dekKeys []*keys.Key
 	versions := parseVersions(*dekVersions)
 	if len(versions) == 0 {
-		v, material, err := provider.Fetch(ctx, keys.PurposeDEK)
+		v, material, err := provider.Fetch(keysCtx, keys.PurposeDEK)
 		if err != nil {
 			return fmt.Errorf("fetching DEK: %w", err)
 		}
@@ -268,7 +279,7 @@ func run() error {
 		dekKeys = append(dekKeys, k)
 	}
 	for _, v := range versions {
-		material, err := provider.FetchVersion(ctx, keys.PurposeDEK, v)
+		material, err := provider.FetchVersion(keysCtx, keys.PurposeDEK, v)
 		if err != nil {
 			return fmt.Errorf("fetching DEK v%d: %w", v, err)
 		}
@@ -287,7 +298,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	k2Material, err := provider.FetchVersion(ctx, keys.PurposeIndex, *k2Version)
+	k2Material, err := provider.FetchVersion(keysCtx, keys.PurposeIndex, *k2Version)
 	if err != nil {
 		return fmt.Errorf("fetching k_index v%d: %w", *k2Version, err)
 	}
@@ -295,6 +306,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
+
+	closeCustody() // nothing below asks for a key
 
 	r, err := rotatesvc.New(cfg, pool, keyset, k2)
 	if err != nil {

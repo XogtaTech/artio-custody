@@ -29,6 +29,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/hmacsvc"
+	"github.com/xogtatech/artio-custody/keycustody"
 	"github.com/xogtatech/artio-keyring/core/hygiene"
 )
 
@@ -92,6 +93,8 @@ func run() error {
 		allowLoopbackHTTP = flag.Bool(tlsconf.AllowLoopbackHTTPFlag, false, tlsconf.AllowLoopbackHTTPUsage)
 		logLevel          = flag.String("log-level", "info", "debug, info, warn or error")
 	)
+	custody := keycustody.Register(flag.CommandLine, keys.PurposeIndex)
+	custody.RegisterVaultID()
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -134,7 +137,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	provider, err := keys.NewProvider(context.Background(), keys.ProviderConfig{
+	provider, closeCustody, err := custody.Open(context.Background(), "", keys.ProviderConfig{
 		VaultAddress:              *vaultAddr,
 		VaultMount:                *vaultMount,
 		VaultPrefix:               *vaultPrefix,
@@ -153,6 +156,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer closeCustody()
 	// Read; nothing this process starts needs to inherit them.
 	keys.UnsetSecretEnv("VAULT_TOKEN", "VAULT_SECRET_ID")
 	ring, err := keys.NewRing(keys.PurposeIndex, report.Supported)
@@ -160,7 +164,8 @@ func run() error {
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), keycustody.StartTimeout)
+	defer cancel()
 	var (
 		version  = *keyVersion
 		material []byte
@@ -170,7 +175,6 @@ func run() error {
 	} else {
 		material, err = provider.FetchVersion(ctx, keys.PurposeIndex, version)
 	}
-	cancel()
 	if err != nil {
 		return fmt.Errorf("fetching k_index: %w", err)
 	}
@@ -189,9 +193,7 @@ func run() error {
 		if v == version {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		extraMaterial, err := provider.FetchVersion(ctx, keys.PurposeIndex, v)
-		cancel()
 		if err != nil {
 			return fmt.Errorf("fetching k_index v%d: %w", v, err)
 		}
@@ -201,6 +203,8 @@ func run() error {
 		}
 		loaded = append(loaded, extra)
 	}
+
+	closeCustody() // nothing below asks for a key
 
 	// 4, declared here so it runs on every exit path including a failed
 	// Listen. Section 11's key window: between runs the key is absent from

@@ -177,7 +177,7 @@ jobs:
   dr:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    name: DR topology (make test-dr)
+    name: DR topology (make test-dr, test-kms)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -193,6 +193,14 @@ jobs:
 
       - name: make test-dr
         run: make test-dr
+
+      # k_index and the DEK in a real Vault Transit: the move from Vault's KV,
+      # wrong files, an outage, both rotations, a failover. A pair of its own,
+      # because it promotes the standby.
+      - name: make test-kms
+        run: |
+          sudo prlimit --pid $$ --memlock=unlimited:unlimited
+          make dr-up test-kms
 
       - name: Container logs on failure
         if: failure()

@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -214,6 +215,15 @@ func newRotator(t *testing.T, pool *pgxpool.Pool, shardDir string) (*rotatesvc.R
 	// A second handle on k2's material for the test's own assertions, since
 	// the rotator's copy is destroyed with it.
 	return r, loadKey(t, keys.PurposeIndex, 2, 0x90)
+}
+
+func mustKeyset(t *testing.T) *rotatesvc.Keyset {
+	t.Helper()
+	ks, err := rotatesvc.NewKeyset(loadKey(t, keys.PurposeDEK, 1, 0x10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ks
 }
 
 // ---------------------------------------------------------------------------
@@ -592,6 +602,18 @@ func TestSwapRollback(t *testing.T) {
 	}
 	if err := r.Rollback(ctx, 2*time.Second); err != nil {
 		t.Fatalf("Rollback: %v", err)
+	}
+
+	// A generation begun with one k_index is not continued with another, before
+	// a swap or after a rollback.
+	other, err := rotatesvc.New(rotatesvc.Config{Partitions: partitions, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		pool, mustKeyset(t), loadKey(t, keys.PurposeIndex, 3, 0x33))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Destroy()
+	if _, err := other.Build(ctx, watermark); err == nil || !strings.Contains(err.Error(), "begun with another k_index") {
+		t.Errorf("err = %v, want a refusal of another k_index", err)
 	}
 
 	// pan_index must answer under k1 again.

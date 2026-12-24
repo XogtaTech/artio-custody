@@ -14,7 +14,7 @@ PGPORT_STANDBY ?= 55534
 # not yet implemented have a go.mod but no packages — which `go build` treats as
 # an error. Expand to only those module directories that actually contain Go
 # files, so the build works as services land one at a time.
-MODULES := core hmacsvc vaultsvc tokenizesvc rotatesvc gateway
+MODULES := core keycustody hmacsvc vaultsvc tokenizesvc rotatesvc gateway
 PKGS     = $(shell for d in $(MODULES); do \
 	if [ -n "$$(find $$d -name '*.go' -print -quit 2>/dev/null)" ]; then echo ./$$d/...; fi; \
 done)
@@ -223,6 +223,15 @@ test-dr:
 	TOKENIZATION_DR_PRIMARY_CONTAINER='$(DR_PRIMARY)' \
 	TOKENIZATION_DR_STANDBY_CONTAINER='$(DR_STANDBY)' \
 		$(GO) test ./tokenizesvc/batch/ -run 'DR|Emitted|Standby|Primary' -v -count=1 -timeout 10m
+
+# The keys in a KMS, against that pair, whose standby it promotes at the end: a
+# real Vault Transit, or a real Ranger KMS (3 GB of memory, a 650 MB download;
+# RANGER_DIR=<dir> uses one that is up).
+.PHONY: test-kms test-ranger
+test-kms:
+	@deploy/testenv/kms.sh
+test-ranger:
+	@KMS=ranger-kms deploy/testenv/kms.sh
 
 .PHONY: dr-down
 dr-down:
