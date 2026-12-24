@@ -48,10 +48,15 @@ run_parser() { # image name -- <args...>
   local image="$1"; shift
   local cred=()
   if [ -n "${PARSER_CRED_VOLUME:-}" ]; then cred=(-v "$PARSER_CRED_VOLUME":/run/secrets:ro); fi
+  # The tokenize service requires a client certificate; vaultsvc takes the
+  # export's bearer credential, so fileexport is given no certificate.
+  local vols=("${CA_MOUNT[@]}") tls=(-ca-cert "$TLS_CA")
+  case "$image" in *-filetokenize)
+    vols+=("${BATCH_CLIENT_MOUNT[@]}"); tls+=("${BATCH_CLIENT_CERT[@]}") ;;
+  esac
   docker rm -f tok-filejob >/dev/null 2>&1
-  # The CA certificate, and nothing else, so the parser verifies the engine.
-  docker run --rm --name tok-filejob --network tok-app "${CA_MOUNT[@]}" \
-    -v "$WORK":/data ${cred[@]+"${cred[@]}"} "$image" "$@" -ca-cert "$TLS_CA" >"$WORK/.job.out" 2>&1
+  docker run --rm --name tok-filejob --network tok-app "${vols[@]}" \
+    -v "$WORK":/data ${cred[@]+"${cred[@]}"} "$image" "$@" "${tls[@]}" >"$WORK/.job.out" 2>&1
   echo $?
 }
 

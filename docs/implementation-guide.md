@@ -224,7 +224,15 @@ including Postgres with synchronous replication to a standby.
   100ms`, `-tls-cert`/`-tls-key` (prod) or `-dev-allow-plaintext` (dev).
 - **tokenizesvc**: `-dsn-file` (or `-dsn`), `-hmac-socket`, `-shard-dir`, `-partitions`,
   `-vault-endpoint`, `VAULT_CREDENTIAL_FILE` (or `VAULT_CREDENTIAL`),
+  `-tls-cert`/`-tls-key`, `-client-ca`,
   `-dev-allow-unreplicated` (initial load only), `-allow-env-secrets` (only where a file cannot be used).
+  `-client-ca` is required, with TLS, unless `-addr` is a loopback address:
+  the service checks no other credential, so it refuses to start without it on
+  `0.0.0.0`, an empty host, any other address, or a name other than
+  `localhost`. Every caller then presents a certificate that CA signed: the
+  gateway with `-upstream-client-cert`/`-upstream-client-key`, `filetokenize`
+  with `-client-cert`/`-client-key`. Sign them with a CA used for nothing
+  wider, since any certificate it signed is let in.
 - **vaultsvc**: `-dsn-file` (or `-dsn`), `-vault-addr`, `-vault-role-id`, `-vault-secret-id-file`,
   `-principals`, `-dek-versions`, `-current-dek`, `-allow-env-secrets` (only where a file cannot be used).
 - **hmacsvc**: `-socket`, `-vault-addr`, `-vault-role-id`, `-vault-secret-id-file`,
@@ -283,12 +291,10 @@ key/value batches with an engine over the network, and holds nothing itself.
 
 ```
 docker run --rm --network tok-app -v /feeds:/data \
-  -v /run/secrets/batch-credential:/run/secrets/credential:ro \
   xogtatech/artio-custody-filetokenize \
   -in /data/cards.parquet -out /data/cards.tokenized.parquet \
   -endpoint https://tok-tokenize:8081 -pan-column pan -token-column token \
-  -credential-file /run/secrets/credential \
-  -client-cert ... -client-key ... -ca-cert ...   # mTLS in prod
+  -client-cert ... -client-key ... -ca-cert ...   # the tokenize service requires it
 ```
 
 The client streams batches of PANs to `POST /v1/batch/tokenize` on the tokenize
@@ -333,7 +339,7 @@ runbooks. `runall.sh` runs the whole sequence.
 ### Bring up / tear down
 - `up.sh` — build images, start Postgres + standby with synchronous replication,
   provision Vault, start every service. `down.sh` — tear down.
-- `verify.sh` — 22 checks that the deployment's invariants hold (capability
+- `verify.sh` — 24 checks that the deployment's invariants hold (capability
   split, segmentation, hygiene, end-to-end, timing floor, replication, no PAN in
   logs). Run after every `up.sh`.
 
@@ -414,7 +420,7 @@ Full audit: `docs/security-audit.md`. Internal pentest: `docs/pentest.md`.
 | Suite | What it proves |
 |---|---|
 | `go test ./... -race` | unit + integration, about 270 tests, all modules |
-| `verify.sh` | deployment invariants (22 checks) |
+| `verify.sh` | deployment invariants (24 checks) |
 | `matrix.sh` | 54 permutation cells |
 | `races.sh` | concurrency, multi-process |
 | `failures.sh` | each dependency removed in turn |
@@ -440,7 +446,9 @@ Recorded in full in `docs/deviations.md`. The load-bearing ones:
   but still wants an independent cryptographer's review (§4).
 - Key material reaches the Go heap via stdlib primitives (§5) — accepted, the
   hardened node is the mitigation.
-- **mTLS** is wired but the dev environment runs plaintext (`-dev-allow-plaintext`);
-  production must supply certificates.
+- **mTLS** is required by the tokenize service off loopback, and optional on
+  vaultsvc and the gateway, which check a credential of their own. In the dev
+  environment only the gateway's own listener is plaintext
+  (`-dev-allow-plaintext`); production must supply certificates.
 - The platform has had an **internal** pentest only; PCI DSS still requires an
   external penetration test and segmentation test.

@@ -67,7 +67,8 @@ func main() {
 
 func run() error {
 	var (
-		addr       = flag.String("addr", "127.0.0.1:8081", "listen address")
+		addr = flag.String("addr", "127.0.0.1:8081",
+			"listen address; anything but a loopback address needs -client-ca")
 		dsn        = flag.String("dsn", os.Getenv("TOKENIZE_DSN"), "Postgres DSN; one with a password is refused inline unless -allow-env-secrets: use -dsn-file")
 		dsnFile    = flag.String("dsn-file", os.Getenv("TOKENIZE_DSN_FILE"), "file holding the Postgres DSN, owner-only; preferred to TOKENIZE_DSN when the DSN carries a password")
 		hmacSocket = flag.String("hmac-socket", "/run/tokenization/hmac.sock",
@@ -119,7 +120,9 @@ func run() error {
 				"arrive on this listener")
 		tlsKeyFile = flag.String("tls-key", "", "server private key for -tls-cert")
 		clientCA   = flag.String("client-ca", "",
-			"CA that signs client certificates; set, a caller must present one")
+			"CA that signs client certificates; set, a caller must present one. "+
+				"Required, with -tls-cert, unless -addr is a loopback address: this "+
+				"service checks no other credential")
 		devAllowPlaintext = flag.Bool("dev-allow-plaintext", false,
 			"serve HTTP without TLS, for the single-host test environment only")
 		vaultCA = flag.String("vault-ca", "",
@@ -155,6 +158,11 @@ func run() error {
 		defer cancel()
 		rt.Shutdown(ctx)
 	}()
+
+	serveTLS := *certFile != "" || *tlsKeyFile != ""
+	if err := checkListener(*addr, *clientCA, serveTLS); err != nil {
+		return err
+	}
 
 	strict, err := keys.SecretFilesRequired(*requireSecretFiles, *allowEnvSecrets)
 	if err != nil {
@@ -320,7 +328,6 @@ func run() error {
 	}
 
 	// 3. Serve.
-	serveTLS := *certFile != "" || *tlsKeyFile != ""
 	if !serveTLS && !*devAllowPlaintext {
 		return fmt.Errorf("refusing to accept card numbers over plaintext: " +
 			"pass -tls-cert and -tls-key, or -dev-allow-plaintext on a single-host test environment")

@@ -707,8 +707,15 @@ result. Its whole world is the file it reads and one client credential.
 **What the split buys.** A parquet/avro CVE in the co-located version was RCE with
 the HMAC oracle, the full `pan_hmac → token` lookup structure, a Postgres
 connection and the vault-store credential all in reach. In the split, the same
-CVE yields a process with the file, the current batch, and a rate-limited,
-audited API credential — nothing more. It does **not** remove the parser from PCI
+CVE yields a process with the file, the current batch, and the client certificate
+it calls the engine with — nothing more. That certificate is authority, not just
+identity: any certificate `-client-ca` signed may use every endpoint of the
+tokenize service, which has no per-caller capability, rate limit or audit line
+(it logs each batch's counts, not who sent it). Those controls are the gateway's,
+and this path does not go through it. The holder can turn card numbers into
+tokens, and so ask whether a card is known, but not tokens into card numbers. On
+export the credential is a vaultsvc principal, whose capabilities, row limit and
+audit do apply. It does **not** remove the parser from PCI
 scope (it still touches plaintext PANs on ingest), but it collapses the blast
 radius, and the export parser touches no PAN at all.
 
@@ -719,9 +726,12 @@ only, with no shard, hmac or config volume: a parser bug is a crash in an empty
 box, not a key.
 
 **Enforced by mTLS on the PAN hop.** PANs now cross a network boundary
-(parser → engine) instead of a function call. The clients speak TLS 1.2+ with an
-optional client certificate; the dev environment runs plaintext like the rest of
-it, and production supplies `-client-cert`/`-ca-cert`.
+(parser → engine) instead of a function call. The link is TLS 1.3, and the
+tokenize service refuses to start on anything but a loopback address without
+`-client-ca` (and `-tls-cert`): with it, a caller that presents no certificate, or
+one another CA signed, is refused before its request is read. `filetokenize`
+presents its own with `-client-cert`/`-client-key`. The bearer credential it also
+accepts is not checked by the tokenize service. `deploy/testenv` runs this way.
 
 ---
 

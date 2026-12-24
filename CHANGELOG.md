@@ -2,6 +2,40 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## v1.6.5 (unreleased)
+
+### Fixed
+- The tokenize service accepted callers with no credential on a network
+  address: `-client-ca` was optional whatever `-addr` was, and `/v1/lookup`,
+  `/v1/tokenize` and `/v1/batch/tokenize` check nothing else. It now refuses to
+  start when `-addr` is not a loopback address (127.0.0.0/8, `::1`,
+  `localhost`) and `-client-ca` is unset, and the error names the flag. An
+  empty host, `0.0.0.0`, `::` and any other name count as not loopback.
+- `-client-ca` without `-tls-cert` was ignored. Off loopback it is refused.
+- `docs/deviations.md` §22 called the file parser's credential "rate-limited,
+  audited". The tokenize service does neither; the section now says what the
+  parser's client certificate allows.
+
+### Changed
+- **Upgrade impact:** a tokenize service on a network address needs
+  `-client-ca` (and TLS), and its callers a certificate that CA signed: the
+  gateway's `-upstream-client-cert`/`-upstream-client-key`, `filetokenize`'s
+  `-client-cert`/`-client-key`, and any forwarder or probe of `:8081`,
+  `/health` included. `-admin-addr` is unaffected, and so is a loopback
+  listener. There is no opt-out: a container network's other members are the
+  callers this keeps out.
+- `deploy/testenv` runs the tokenize service with `-client-ca`. Volumes
+  `tok-client-gateway` and `tok-client-batch` hold its callers' certificates
+  (`client.pem`, `client.key`). Something that calls `tok-tokenize:8081`, as
+  the platform demo's batch forwarder does, mounts `tok-client-batch`.
+
+### Tests
+- `TestListenerNeedsAClientCAUnlessLoopback` (address, client CA and TLS
+  through the command's own flags),
+  `TestServerRequiresAndVerifiesTheClientCertificate` (handshakes with no
+  certificate, another CA's, an expired, a server-only and a valid one), and
+  two checks in `deploy/testenv/verify.sh`.
+
 ## v1.6.4
 
 ### Fixed

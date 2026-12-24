@@ -13,6 +13,12 @@
 # nothing else, at /etc/tok-ca. The material is made fresh by every up.sh,
 # exists only in those volumes, and down.sh removes them.
 #
+# The tokenize service listens beyond loopback, so it requires a client
+# certificate (-client-ca). Each kind of caller mounts its own, client.pem and
+# client.key, read-only at /etc/tok-client: the gateways tok-client-gateway,
+# and whatever calls the batch endpoint (filetokenize, or a forwarder in front
+# of it) tok-client-batch.
+#
 # Vault listens with its tok-vault certificate on :8200 (vault.hcl), and in
 # dev mode on 127.0.0.1:8210 inside its own container, which is where the
 # scripts' `vault` CLI calls go: a loopback link inside one container, never
@@ -23,6 +29,11 @@ TLS_DIR=/etc/tok-tls
 TLS_MOUNT=(-v tok-tls:/etc/tok-tls:ro -v tok-ca:/etc/tok-ca:ro)
 CA_MOUNT=(-v tok-ca:/etc/tok-ca:ro)
 TLS_CA=/etc/tok-ca/ca.pem
+CLIENT_NAMES="tok-client-gateway tok-client-batch"
+GATEWAY_CLIENT_MOUNT=(-v tok-client-gateway:/etc/tok-client:ro)
+GATEWAY_CLIENT_CERT=(-upstream-client-cert /etc/tok-client/client.pem -upstream-client-key /etc/tok-client/client.key)
+BATCH_CLIENT_MOUNT=(-v tok-client-batch:/etc/tok-client:ro)
+BATCH_CLIENT_CERT=(-client-cert /etc/tok-client/client.pem -client-key /etc/tok-client/client.key)
 
 # The Vault link, for hmacsvc, vaultsvc and rotate.
 VAULT_LINK=(-vault-addr https://tok-vault:8200 -vault-ca-cert "$TLS_CA")
@@ -41,7 +52,7 @@ tls_init() {
   docker volume create tok-ca >/dev/null
   docker volume create tok-gomod >/dev/null
   docker run --rm -v "$PWD":/src -w /src/core -v tok-gomod:/go/pkg/mod -v tok-tls:/tls -v tok-ca:/ca \
-    golang:1.26-alpine sh -c "go run ./cmd/testcerts -dir /tls $TLS_HOSTS && cat > /tls/vault.hcl <<'HCL'
+    golang:1.26-alpine sh -c "go run ./cmd/testcerts -dir /tls $TLS_HOSTS $CLIENT_NAMES && cat > /tls/vault.hcl <<'HCL'
 listener \"tcp\" {
   address         = \"0.0.0.0:8200\"
   cluster_address = \"127.0.0.1:8211\"
@@ -51,4 +62,11 @@ listener \"tcp\" {
 }
 HCL
 chmod 755 /tls && chmod 644 /tls/* && cp /tls/ca.pem /ca/ca.pem && chmod 755 /ca && chmod 644 /ca/ca.pem"
+  # Moved, not copied: the listeners mount tok-tls and need no caller's key.
+  local c
+  for c in $CLIENT_NAMES; do
+    docker volume create "$c" >/dev/null
+    docker run --rm -v tok-tls:/tls -v "$c":/c alpine sh -c \
+      "mv /tls/$c.pem /c/client.pem && mv /tls/$c.key /c/client.key && chmod 755 /c && chmod 644 /c/*"
+  done
 }

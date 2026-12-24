@@ -401,8 +401,13 @@ The PAN column is replaced by a token column; all other columns are preserved.
 ```
 filetokenize -in cards.parquet -out cards.tokenized.parquet \
   -endpoint https://tokenize:8081 -pan-column pan -token-column token \
-  -credential-file ~/.config/artio/batch-credential
+  -client-cert ~/.config/artio/client.pem -client-key ~/.config/artio/client.key \
+  -ca-cert ~/.config/artio/ca.pem
 ```
+
+The certificate is what the tokenize service authenticates you by; without one it
+refuses the connection. `-credential-file` adds a bearer credential for an
+endpoint that wants one.
 
 The credential file must be readable only by you (`chmod 0400`). `-credential`
 and `TOKENIZE_BATCH_CREDENTIAL` are refused unless you add `-allow-env-secrets`
