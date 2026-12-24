@@ -92,9 +92,14 @@ else
 fi
 
 # Point it at the new primary and bring it up as a standby.
+#
+# pg_rewind copied the new primary's postgresql.auto.conf over this node's, and
+# with it primary_slot_name = 'standby1', written there when site B was cloned
+# from site A. That slot was made on site A and slots are not replicated, so
+# site B does not have it and refuses to stream. Neither setting survives.
 docker run --rm --volumes-from tok-pg --user postgres postgres:17-alpine sh -c "
   touch /var/lib/postgresql/data/standby.signal
-  sed -i '/^primary_conninfo/d' /var/lib/postgresql/data/postgresql.auto.conf
+  sed -i -e '/^primary_conninfo/d' -e '/^primary_slot_name/d' /var/lib/postgresql/data/postgresql.auto.conf
   echo \"primary_conninfo = 'host=tok-pg-standby user=postgres password=$PG_PASS application_name=standbya'\" \
     >> /var/lib/postgresql/data/postgresql.auto.conf" >/dev/null
 docker start tok-pg >/dev/null
