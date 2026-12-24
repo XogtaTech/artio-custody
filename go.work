@@ -7,6 +7,7 @@ use (
 	./fileio
 	./gateway
 	./hmacsvc
+	./keycustody
 	./rotatesvc
 	./tokenizesvc
 	./vaultsvc

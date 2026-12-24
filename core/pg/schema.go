@@ -108,6 +108,7 @@ func Schema(c Config) string {
 		// One set of counters and approvals per vault, not per generation.
 		b.WriteString(RevealStateSchema)
 		b.WriteString(ExportApprovalSchema)
+		b.WriteString(KeyCustodySchema)
 	}
 
 	return b.String()
@@ -171,6 +172,27 @@ CREATE TABLE IF NOT EXISTS export_approval (
     used_at       timestamptz
 );
 CREATE INDEX IF NOT EXISTS export_approval_expires_idx ON export_approval (expires_at);
+`
+
+// KeyCustodySchema is what the database knows of the keys, none of which it
+// holds. It may be applied to a database that has it already.
+const KeyCustodySchema = `
+-- Which vault this is. Made once; a standby has its primary's. A key wrapped by
+-- a KMS is bound to it (keycustody), so a restore must bring this row back.
+CREATE TABLE IF NOT EXISTS custody_vault (
+    only_row   boolean     PRIMARY KEY DEFAULT true CHECK (only_row),
+    vault_id   uuid        NOT NULL DEFAULT gen_random_uuid(),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO custody_vault (only_row) VALUES (true) ON CONFLICT DO NOTHING;
+-- The value of a number that is no card (index.CheckPAN) under the k_index an
+-- index was built with. generation is the index table's oid, which a rename
+-- keeps, so a rotation's swap and its rollback carry the check with the table.
+CREATE TABLE IF NOT EXISTS index_key_check (
+    generation  oid         PRIMARY KEY,
+    check_hmac  bytea       NOT NULL CHECK (octet_length(check_hmac) = 12),
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);
 `
 
 func writeIndexTable(b *strings.Builder, c Config, n int) {
