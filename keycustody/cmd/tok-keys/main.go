@@ -5,6 +5,7 @@
 //	tok-keys new    -key dek -version 2      a new key, made here and wrapped
 //	tok-keys move   -key dek -version 1      the key the present custody holds, wrapped
 //	tok-keys match  -key dek -version 1      whether the wrapped key is the one the present custody holds
+//	tok-keys open   -key dek -version 1      whether it opens now, as the identity given
 //	tok-keys rewrap -key dek -version 2      wrapped again, after the KMS key rolled over
 //
 // move and match read the present custody as the services do: Vault KV with the
@@ -39,7 +40,7 @@ func main() {
 	}
 }
 
-const usage = "usage: tok-keys new|move|match|rewrap -key k_index|dek -version N -vault-id ID -key-custody KMS -wrapped-keys DIR -kms-key-index|-kms-key-dek KEY"
+const usage = "usage: tok-keys new|move|match|open|rewrap -key k_index|dek -version N -vault-id ID -key-custody KMS -wrapped-keys DIR -kms-key-index|-kms-key-dek KEY"
 
 func run(args []string) error {
 	if len(args) == 1 && (args[0] == "-version" || args[0] == "--version") {
@@ -142,6 +143,14 @@ func run(args []string) error {
 			return err
 		}
 		fmt.Printf("%s v%d: the wrapped key is the same key\n", purpose, *keyVersion)
+		return nil
+	case "open":
+		material, err := to.FetchVersion(ctx, purpose, *keyVersion)
+		if err != nil {
+			return err
+		}
+		clear(material)
+		fmt.Printf("%s v%d: opened\n", purpose, *keyVersion)
 		return nil
 	case "rewrap":
 		path, err = to.Rewrap(ctx, purpose, *keyVersion)

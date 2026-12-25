@@ -184,6 +184,10 @@ matches() { # matches <key> <version> <dir> <service>: with the service's own id
 }
 matches k_index 1 "$KEYS" hmac | sed 's/^/   /' || die "k_index did not match"
 matches dek 1 "$KEYS" vault | sed 's/^/   /' || die "the DEK did not match"
+opens_as() { # shellcheck disable=SC2046
+  env $(as "$1") "$W/bin/tok-keys" open -key dek -version 1 -vault-id "$ID" -key-custody "$KMS_NAME" -wrapped-keys "$KEYS" -kms-key-dek "$KDEK" "${DEV[@]}" 2>>"$W/tok-keys.log"; }
+opens_as vault | sed 's/^/   /' || die "vaultsvc's identity does not open the DEK"
+opens_as hmac && die "hmacsvc's identity opened the DEK"
 CHANGED=$W/changed; mkdir "$CHANGED"; tokkeys new dek 1 "$CHANGED"
 matches dek 1 "$CHANGED" vault && die "matched another key"
 echo garbage > "$CHANGED/k_index.1"; matches k_index 1 "$CHANGED" hmac && die "matched garbage"
