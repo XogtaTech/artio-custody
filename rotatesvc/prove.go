@@ -8,6 +8,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/index"
 	"github.com/xogtatech/artio-custody/core/pan"
 	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-custody/tokenizesvc/keyversions"
 )
 
 // ErrOtherIndexKey means cards in an index are not where the k_index would put them.
@@ -25,11 +26,16 @@ type Proof struct{ Cards, Same int }
 // new oids. hash need not hold the key: it can ask the hmacsvc that runs, and what is
 // proved is then the key that is served.
 //
+// version is the number of the key that hash used, asked for after it; nil records none.
+//
 // The cards are taken from all over the index, and the newest as well, where a service
 // that ran on the wrong key left its rows. Some that are right and some that are not is
 // an index of two keys: it has cards with two tokens, and nothing is recorded.
-func (r *Rotator) Prove(ctx context.Context, table string, n int, hash Hash) (Proof, error) {
+func (r *Rotator) Prove(ctx context.Context, table string, n int, hash Hash, version func() int) (Proof, error) {
 	var p Proof
+	if err := r.settled(ctx); err != nil {
+		return p, err
+	}
 	if table != r.cfg.V1Table && table != r.cfg.V2Table && table != r.cfg.V1Table+"_v1" {
 		return p, fmt.Errorf("rotatesvc: %q is no index of this vault", table)
 	}
@@ -96,9 +102,19 @@ func (r *Rotator) Prove(ctx context.Context, table string, n int, hash Hash) (Pr
 			ErrOtherIndexKey, p.Cards-p.Same, p.Cards, table)
 	}
 	check := got[len(got)-1]
-	if _, err := r.pool.Exec(ctx, `INSERT INTO index_key_check (generation, check_hmac) VALUES ($1::regclass::oid, $2)
-		ON CONFLICT (generation) DO UPDATE SET check_hmac = EXCLUDED.check_hmac, recorded_at = now()`, table, check[:]); err != nil {
+	if version != nil {
+		if err := keyversions.Record(ctx, r.pool, keyversions.Index, version(), check[:], true); err != nil {
+			return p, err
+		}
+	}
+	tag, err := r.pool.Exec(ctx, `INSERT INTO index_key_check (generation, check_hmac) SELECT $1::regclass::oid, $2
+		WHERE NOT EXISTS (SELECT 1 FROM key_version k WHERE k.kind = 'k_index' AND k.check_value = $2 AND k.retired)
+		ON CONFLICT (generation) DO UPDATE SET check_hmac = EXCLUDED.check_hmac, recorded_at = now()`, table, check[:])
+	if err != nil {
 		return p, fmt.Errorf("rotatesvc: recording the check (a database from before it needs `tok-schemagen -key-custody`): %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return p, fmt.Errorf("%w: the k_index of %s", keyversions.ErrRetired, table)
 	}
 	return p, nil
 }

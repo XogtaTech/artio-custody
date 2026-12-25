@@ -55,8 +55,8 @@ func run() error {
 		keyFile = flag.String("key-file", "",
 			"development key file; prefer Vault")
 		keyVersion = flag.Int("key-version", 0,
-			"k_index version to serve as primary; 0 means the newest. Pin it "+
-				"during a rotation — 'newest' changes the moment k2 is written to Vault")
+			"k_index version to load. Pin it from the first install: 0 means every version in a "+
+				"-key-set, and otherwise the newest, which changes the moment another is written to Vault")
 		extraVersions = flag.String("dual-write-versions", "",
 			"comma-separated additional k_index versions to load, for rotation "+
 				"dual-write (design section 10.1 step A2)")
@@ -188,7 +188,15 @@ func run() error {
 	// Additional generations, only during a rotation. Holding two k_index
 	// versions is not a widening of this process's capability — it already
 	// holds k_index, and both versions are the same kind of secret.
-	for _, v := range parseVersions(*extraVersions) {
+	// So has a key set that is not pinned: which of its keys is meant is then in every
+	// request, and one that is added for a rotation changes nothing.
+	extras := parseVersions(*extraVersions)
+	if *keyVersion == 0 && len(extras) == 0 {
+		if extras, err = keycustody.Versions(ctx, provider, keys.PurposeIndex); err != nil {
+			return err
+		}
+	}
+	for _, v := range extras {
 		if v == version {
 			continue
 		}

@@ -193,6 +193,19 @@ CREATE TABLE IF NOT EXISTS index_key_check (
     check_hmac  bytea       NOT NULL CHECK (octet_length(check_hmac) = 12),
     recorded_at timestamptz NOT NULL DEFAULT now()
 );
+-- Every version the vault's keys have had, for ever, and what each key makes of an
+-- input that belongs to nothing (tokenizesvc/keyversions). A number is one key's: a
+-- service that comes with another one under it is refused. A retired version takes no
+-- write, so that its key can be removed.
+CREATE TABLE IF NOT EXISTS key_version (
+    kind        text        NOT NULL CHECK (kind IN ('k_index', 'dek')),
+    version     integer     NOT NULL CHECK (version > 0),
+    check_value bytea       NOT NULL CHECK (octet_length(check_value) IN (12, 16)),
+    used        boolean     NOT NULL DEFAULT false,
+    retired     boolean     NOT NULL DEFAULT false,
+    recorded_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (kind, version)
+);
 `
 
 func writeIndexTable(b *strings.Builder, c Config, n int) {

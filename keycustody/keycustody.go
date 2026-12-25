@@ -137,6 +137,26 @@ func (p *Provider) FetchVersion(ctx context.Context, purpose keys.Purpose, versi
 	return bytes.Clone(k), nil
 }
 
+// Versions are the versions of a key that a set has, oldest first, and none for the custody
+// there was, which cannot say: there they are named.
+func Versions(ctx context.Context, p keys.Provider, purpose keys.Purpose) ([]int, error) {
+	s, ok := p.(*Provider)
+	if !ok {
+		return nil, nil
+	}
+	if err := s.open(ctx); err != nil {
+		return nil, err
+	}
+	var out []int
+	for n := range s.opened {
+		if n.Kind == string(purpose) {
+			out = append(out, n.Version)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
 // Close forgets the keys. What was fetched is the caller's.
 func (p *Provider) Close() {
 	p.opened.Clear()

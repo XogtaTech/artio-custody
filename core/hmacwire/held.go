@@ -20,6 +20,8 @@ var ErrOtherKey = errors.New("hmacwire: the HMAC service was started again with 
 type heldKeys struct {
 	mu     sync.Mutex
 	values map[uint16]index.Key
+	named  uint16 // what a caller that names no version means
+	served uint16 // the version the last such answer was of
 	err    error
 }
 
@@ -28,6 +30,26 @@ func (h *heldKeys) failed() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.err
+}
+
+// version is what is asked for when a caller names none: zero, the service's only one,
+// until use has named one.
+func (h *heldKeys) version() uint16 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.named
+}
+
+func (h *heldKeys) answered(version uint16) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.served = version
+}
+
+func (h *heldKeys) use(version uint16) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.named = version
 }
 
 // check compares a version's value with the first one. Version 0 is whichever the

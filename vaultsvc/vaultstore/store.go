@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/xogtatech/artio-custody/core/pg"
 	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-custody/tokenizesvc/keyversions"
 )
 
 // ErrDuplicateToken means a token already exists with different ciphertext.
@@ -35,6 +37,8 @@ var ErrDuplicateToken = errors.New("vaultstore: token already exists")
 type Store struct {
 	pool  *pgxpool.Pool
 	table string
+	// checks is what each DEK this process holds makes of nothing (keyversions.CheckDEK).
+	checks func(version int) []byte
 }
 
 // New wraps a pool.
@@ -48,7 +52,14 @@ func New(pool *pgxpool.Pool, table string) (*Store, error) {
 	if err := pg.CheckIdentifier("vault table", table); err != nil {
 		return nil, err
 	}
-	return &Store{pool: pool, table: table}, nil
+	return &Store{pool: pool, table: table, checks: func(int) []byte { return nil }}, nil
+}
+
+// Holding is the store for a process with these DEKs: checks gives what the one of a version
+// makes of nothing (keyversions.CheckDEK), or nil for one it does not hold. A row is written
+// only while the database knows that number as that key's, and has not retired it.
+func (s *Store) Holding(checks func(version int) []byte) *Store {
+	return &Store{pool: s.pool, table: s.table, checks: checks}
 }
 
 // Pool exposes the pool for health checks.
@@ -80,6 +91,7 @@ func (s *Store) Put(ctx context.Context, rows []Row) error {
 	tokens := make([][]byte, len(rows))
 	cts := make([][]byte, len(rows))
 	versions := make([]int32, len(rows))
+	checks := make([][]byte, len(rows))
 	for i, r := range rows {
 		if r.Token.IsZero() {
 			return fmt.Errorf("vaultstore: row %d carries the reserved zero token", i)
@@ -96,30 +108,76 @@ func (s *Store) Put(ctx context.Context, rows []Row) error {
 		tokens[i] = t[:]
 		cts[i] = r.CT
 		versions[i] = v
+		checks[i] = s.checks(r.DEKVersion)
 	}
 
 	sql := fmt.Sprintf(`
 		INSERT INTO %s (token, pan_ct, dek_version)
-		SELECT t, c, v FROM unnest($1::bytea[], $2::bytea[], $3::int[]) AS a(t, c, v)
+		SELECT t, c, v FROM unnest($1::bytea[], $2::bytea[], $3::int[], $4::bytea[]) AS a(t, c, v, k)
+		WHERE `+mayWrite+`
 		ON CONFLICT (token) DO NOTHING`, s.table)
 
-	tag, err := s.pool.Exec(ctx, sql, tokens, cts, versions)
-	if err != nil {
-		return fmt.Errorf("vaultstore: storing %d rows: %w", len(rows), err)
+	for try := 0; ; try++ {
+		tag, err := s.pool.Exec(ctx, sql, tokens, cts, versions, checks)
+		if err != nil {
+			return fmt.Errorf("vaultstore: storing %d rows: %w", len(rows), noTable(err))
+		}
+		if int(tag.RowsAffected()) == len(rows) {
+			return nil
+		}
+		// Something conflicted, or a DEK may not be written under. Identical content is a
+		// retry and is fine; different content is a token collision and is not.
+		there, err := s.verifyConflicts(ctx, rows)
+		if err != nil {
+			return err
+		}
+		if there == len(rows) {
+			return nil
+		}
+		if try > 0 {
+			return fmt.Errorf("vaultstore: %d of %d rows were not stored", len(rows)-there, len(rows))
+		}
+		if err := s.use(ctx, rows); err != nil {
+			return err
+		}
 	}
+}
 
-	if int(tag.RowsAffected()) == len(rows) {
-		return nil
+// mayWrite is the condition of every write, in its own statement: the row's DEK is the one
+// the database knows by that number, and it is not retired. keyversions.Release relies on it.
+const mayWrite = `EXISTS (SELECT 1 FROM key_version n WHERE n.kind = 'dek' AND n.version = a.v AND n.check_value = a.k AND n.used AND NOT n.retired)`
+
+// use records the DEKs of rows as used, which the first write under each needs, or says why
+// it may not be.
+func (s *Store) use(ctx context.Context, rows []Row) error {
+	done := map[int]bool{}
+	for _, r := range rows {
+		if done[r.DEKVersion] {
+			continue
+		}
+		done[r.DEKVersion] = true
+		check := s.checks(r.DEKVersion)
+		if check == nil {
+			return fmt.Errorf("vaultstore: DEK v%d is not loaded", r.DEKVersion)
+		}
+		if err := keyversions.Record(ctx, s.pool, keyversions.DEK, r.DEKVersion, check, true); err != nil {
+			return fmt.Errorf("vaultstore: nothing was written: %w", err)
+		}
 	}
+	return nil
+}
 
-	// Something conflicted. Identical content is a retry and is fine; different
-	// content is a token collision and is not.
-	return s.verifyConflicts(ctx, rows)
+func noTable(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42P01" && strings.Contains(pgErr.Message, "key_version") {
+		return keyversions.ErrNoTable
+	}
+	return err
 }
 
 // verifyConflicts checks that every row the insert skipped already holds
-// exactly the ciphertext we tried to write.
-func (s *Store) verifyConflicts(ctx context.Context, rows []Row) error {
+// exactly the ciphertext we tried to write, and returns how many are there.
+func (s *Store) verifyConflicts(ctx context.Context, rows []Row) (there int, err error) {
 	want := make(map[token.Token]Row, len(rows))
 	tokens := make([][]byte, 0, len(rows))
 	for _, r := range rows {
@@ -130,7 +188,7 @@ func (s *Store) verifyConflicts(ctx context.Context, rows []Row) error {
 
 	existing, err := s.Get(ctx, tokens)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for _, got := range existing {
 		w, ok := want[got.Token]
@@ -138,11 +196,11 @@ func (s *Store) verifyConflicts(ctx context.Context, rows []Row) error {
 			continue
 		}
 		if !equalBytes(got.CT, w.CT) {
-			return fmt.Errorf("%w: %v already holds different ciphertext; "+
+			return 0, fmt.Errorf("%w: %v already holds different ciphertext; "+
 				"this is a token collision, not a retry", ErrDuplicateToken, got.Token)
 		}
 	}
-	return nil
+	return len(existing), nil
 }
 
 // Get returns rows for the given tokens, in token order.
@@ -287,6 +345,7 @@ func (s *Store) Rewrite(ctx context.Context, rows []Row) error {
 	tokens := make([][]byte, len(rows))
 	cts := make([][]byte, len(rows))
 	versions := make([]int32, len(rows))
+	checks := make([][]byte, len(rows))
 	for i, r := range rows {
 		v, err := dekVersion32(r.DEKVersion)
 		if err != nil {
@@ -296,16 +355,23 @@ func (s *Store) Rewrite(ctx context.Context, rows []Row) error {
 		tokens[i] = t[:]
 		cts[i] = r.CT
 		versions[i] = v
+		checks[i] = s.checks(r.DEKVersion)
 	}
 
 	sql := fmt.Sprintf(`
 		UPDATE %s v SET pan_ct = a.c, dek_version = a.v
-		FROM unnest($1::bytea[], $2::bytea[], $3::int[]) AS a(t, c, v)
-		WHERE v.token = a.t`, s.table)
+		FROM unnest($1::bytea[], $2::bytea[], $3::int[], $4::bytea[]) AS a(t, c, v, k)
+		WHERE v.token = a.t AND `+mayWrite, s.table)
 
-	tag, err := s.pool.Exec(ctx, sql, tokens, cts, versions)
+	tag, err := s.pool.Exec(ctx, sql, tokens, cts, versions, checks)
+	if err == nil && tag.RowsAffected() == 0 { // the first under this DEK, or none may be
+		if err := s.use(ctx, rows); err != nil {
+			return err
+		}
+		tag, err = s.pool.Exec(ctx, sql, tokens, cts, versions, checks)
+	}
 	if err != nil {
-		return fmt.Errorf("vaultstore: rewriting %d rows: %w", len(rows), err)
+		return fmt.Errorf("vaultstore: rewriting %d rows: %w", len(rows), noTable(err))
 	}
 	if int(tag.RowsAffected()) != len(rows) {
 		// A row that vanished mid-rotation would leave a token undecryptable

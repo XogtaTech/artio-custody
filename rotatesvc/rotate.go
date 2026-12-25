@@ -106,6 +106,11 @@ type Config struct {
 	// and RetryFor for how long it tries: new writes wait behind it.
 	LockTimeout, RetryFor time.Duration
 
+	// Settled is asked at the start of every step that writes, and again before anything
+	// is dropped: whether a commit is confirmed by a standby that will still have it after
+	// a failover (pgstore.Store.RequireSynchronousReplication). It is required.
+	Settled func(context.Context) error
+
 	Logger *slog.Logger
 }
 
@@ -137,6 +142,9 @@ func (c *Config) setDefaults() error {
 		if err := pg.CheckIdentifier(what, name); err != nil {
 			return fmt.Errorf("rotatesvc: %w", err)
 		}
+	}
+	if c.Settled == nil {
+		return errors.New("rotatesvc: nothing says whether the standby can be trusted (Config.Settled)")
 	}
 	if c.Partitions < 1 {
 		return fmt.Errorf("rotatesvc: partitions must be at least 1, got %d", c.Partitions)
@@ -252,6 +260,14 @@ func (r *Rotator) Destroy() error {
 	return firstErr
 }
 
+// settled refuses a step while a failover could undo it.
+func (r *Rotator) settled(ctx context.Context) error {
+	if err := r.cfg.Settled(ctx); err != nil {
+		return fmt.Errorf("rotatesvc: nothing was changed: %w", err)
+	}
+	return nil
+}
+
 // BuildStats reports what Phase A did.
 type BuildStats struct {
 	Watermark  int64
@@ -290,6 +306,9 @@ func (r *Rotator) Watermark(ctx context.Context) (int64, error) {
 func (r *Rotator) Build(ctx context.Context, watermark int64) (BuildStats, error) {
 	start := time.Now()
 	stats := BuildStats{Watermark: watermark}
+	if err := r.settled(ctx); err != nil {
+		return stats, err
+	}
 
 	r.log.Info("phase A: crypto pass starting",
 		"watermark", watermark,
