@@ -36,6 +36,8 @@ type Store struct {
 	// replication.go for why it is not a Config field: it should be visible at
 	// the call site that accepts the risk, not buried in a struct literal.
 	skipReplicationGate bool
+
+	standbys *standbyProofs // see standby.go
 }
 
 // ReplicationGateEnabled reports whether the assignment path will require a
@@ -64,7 +66,7 @@ func New(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 	if err := pg.CheckIdentifier("hot table", cfg.Table); err != nil {
 		return nil, fmt.Errorf("pgstore: %w", err)
 	}
-	return &Store{pool: pool, partitions: cfg.Partitions, table: cfg.Table}, nil
+	return &Store{pool: pool, partitions: cfg.Partitions, table: cfg.Table, standbys: &standbyProofs{}}, nil
 }
 
 // Pool exposes the underlying pool for the caller's own health checks.

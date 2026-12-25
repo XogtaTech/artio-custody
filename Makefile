@@ -241,6 +241,18 @@ test-rotation-stops:
 		$(GO) test ./tokenizesvc/cmd/tokenize -count=1
 	PRIMARY='$(DR_PRIMARY)' PORT='$(DR_PORT)' deploy/testenv/rotation-stops.sh
 
+# The primary's host brought back from an older image, in three states, each on a new pair.
+.PHONY: test-older-image
+test-older-image:
+	@for state in ahead past equal; do \
+		$(MAKE) --no-print-directory dr-down dr-up >/dev/null && \
+		TOKENIZATION_DR_PRIMARY_DSN='postgres://postgres:dev@localhost:$(DR_PORT)/tokenization' \
+		TOKENIZATION_DR_STANDBY_DSN='postgres://postgres:dev@localhost:$(DR_PORT_STANDBY)/tokenization' \
+		TOKENIZATION_DR_PRIMARY_CONTAINER='$(DR_PRIMARY)' \
+		TOKENIZATION_DR_STANDBY_CONTAINER='$(DR_STANDBY)' \
+			$(GO) test ./tokenizesvc/batch/ -run "TestAnOlderImageAssignsNothing/$$state" -v -count=1 -timeout 5m || exit 1; \
+	done
+
 .PHONY: dr-down
 dr-down:
 	@docker rm -fv $(DR_PRIMARY) $(DR_STANDBY) >/dev/null 2>&1 || true

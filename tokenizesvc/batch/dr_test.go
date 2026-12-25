@@ -58,6 +58,7 @@ type drHarness struct {
 	standby *pgxpool.Pool
 	store   *pgstore.Store
 	tok     *batch.Tokenizer
+	shards  *shard.Store
 	schema  string
 }
 
@@ -143,16 +144,23 @@ func newDRHarness(t *testing.T) *drHarness {
 	}
 	t.Cleanup(func() { shards.Close() })
 
+	h := &drHarness{primary: primary, standby: standby, store: store, shards: shards, schema: schema}
+	h.tok = h.tokenizer(t, store)
+	return h
+}
+
+// tokenizer is a tokenize service on that store, as after a restart.
+func (h *drHarness) tokenizer(t *testing.T, store *pgstore.Store) *batch.Tokenizer {
+	t.Helper()
 	tok, err := batch.New(batch.Config{
 		Partitions: testPartitions,
 		Workers:    4,
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-	}, newHasherClient(t), store, shards, newPGVault(t, primary))
+	}, newHasherClient(t), store, h.shards, newPGVault(t, h.primary))
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	return &drHarness{primary: primary, standby: standby, store: store, tok: tok, schema: schema}
+	return tok
 }
 
 func drSchema(partitions int) string {
