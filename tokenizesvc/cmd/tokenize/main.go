@@ -39,12 +39,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xogtatech/artio-custody/core/hmacwire"
+	"github.com/xogtatech/artio-custody/core/index"
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/shard"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/tokenizesvc/api"
 	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
+	"github.com/xogtatech/artio-custody/tokenizesvc/keyversions"
 	"github.com/xogtatech/artio-custody/tokenizesvc/pgstore"
 	"github.com/xogtatech/artio-custody/tokenizesvc/vaultclient"
 	"github.com/xogtatech/artio-ingest/artio-obs"
@@ -105,6 +107,9 @@ func run() error {
 		dualWriteTable = flag.String("dual-write-table", "",
 			"during a rotation, also record assignments in this generation "+
 				"(design section 10.1 step A2)")
+		keyVersion = flag.Int("key-version", 0,
+			"k_index version of the live index; 0 means the one the database has for it, "+
+				"or, until it knows, the only one the HMAC service has")
 		dualWriteKeyVersion = flag.Int("dual-write-key-version", 0,
 			"k_index version for the generation being built; the HMAC service "+
 				"must have it loaded")
@@ -175,6 +180,9 @@ func run() error {
 			math.MaxUint16, *dualWriteKeyVersion)
 	}
 	dualWriteVersion := uint16(*dualWriteKeyVersion)
+	if *keyVersion < 0 || *keyVersion > math.MaxUint16 {
+		return fmt.Errorf("-key-version must be between 0 and %d, got %d", math.MaxUint16, *keyVersion)
+	}
 
 	dbDSN, warn, err := keys.ResolveDSN(keys.TokenizeDSNSource, *dsn, *dsnFile, strict)
 	if err != nil {
@@ -312,9 +320,25 @@ func run() error {
 		return fmt.Errorf("connecting to the HMAC service: %w", err)
 	}
 	defer hmacClient.Close()
-	// What it has now is what every answer from here on is held to.
+	// The live index's k_index by its number, and what the service has now for it is what
+	// every answer from here on is held to.
+	liveVersion, err := liveKeyVersion(ctx, pool, uint16(*keyVersion))
+	if err != nil {
+		return err
+	}
+	hmacClient.Use(liveVersion)
 	if err := hmacClient.Check(dualWriteVersion); err != nil {
+		if liveVersion == 0 && errors.Is(err, hmacwire.StatusError{Status: hmacwire.StatusVersion}) {
+			return fmt.Errorf("the HMAC service has more than one k_index, and this database does not know yet which one its index was built with: name it with -key-version: %w", err)
+		}
 		return fmt.Errorf("asking the HMAC service which k_index it holds: %w", err)
+	}
+	liveVersion = hmacClient.Version()
+	hmacClient.Use(liveVersion)
+
+	// Before a card is looked up: the wrong k_index finds none of them.
+	if err := checkIndexKeys(ctx, log, store, hmacClient, liveVersion, *dualWriteTable, dualWriteVersion); err != nil {
+		return err
 	}
 
 	loopbackHTTP, err := tlsconf.LoopbackHTTPAllowed(*allowLoopbackHTTP)
@@ -484,6 +508,67 @@ func run() error {
 	compactor.run(recordCtx, "shutdown")
 
 	return shutdownErr
+}
+
+// liveKeyVersion is the k_index version to ask for: the one named, or the one the database
+// has for the live index. Both have to agree if both are there.
+func liveKeyVersion(ctx context.Context, pool *pgxpool.Pool, named uint16) (uint16, error) {
+	known, err := keyversions.OfIndex(ctx, pool, "pan_index")
+	if err != nil {
+		return 0, err
+	}
+	if known == 0 {
+		return named, nil
+	}
+	if named != 0 && int(named) != known {
+		return 0, fmt.Errorf("-key-version is %d, and the live index was built with k_index v%d", named, known)
+	}
+	return uint16(known), nil // #nosec G115 -- recorded from a request, which has 16 bits for it
+}
+
+// hasher is the part of the HMAC client checkIndexKeys uses.
+type hasher interface {
+	SumBatchVersions(dstA, dstB []index.Key, pans [][]byte, keyA, keyB uint16) error
+}
+
+// checkIndexKeys refuses a k_index the index was not built with, whatever
+// custody it came from: the live index's, and in a rotation the new
+// generation's as well.
+func checkIndexKeys(ctx context.Context, log *slog.Logger, store *pgstore.Store, h hasher, liveVersion uint16, dualTable string, dualVersion uint16) error {
+	live, dual := make([]index.Key, 1), []index.Key(nil)
+	if dualTable != "" {
+		dual = make([]index.Key, 1)
+	}
+	if err := h.SumBatchVersions(live, dual, [][]byte{index.CheckPAN}, liveVersion, dualVersion); err != nil {
+		return fmt.Errorf("asking the HMAC service which k_index it holds: %w", err)
+	}
+	for table, value := range map[string][]index.Key{"pan_index": live, dualTable: dual} {
+		if value == nil {
+			continue
+		}
+		version := liveVersion
+		if table != "pan_index" {
+			version = dualVersion
+		}
+		if err := keyversions.Compare(ctx, store.Pool(), keyversions.Index, int(version), value[0][:], true); err != nil {
+			return err
+		}
+		did, err := store.CheckIndexKey(ctx, table, value[0])
+		if err != nil {
+			return err
+		}
+		// It is the index's key. Its number is its own from here on, before any use.
+		if err := keyversions.Record(ctx, store.Pool(), keyversions.Index, int(version), value[0][:], true); err != nil {
+			return err
+		}
+		args := []any{"kind", "k_index", "version", version, "index", table, "result", string(did)}
+		if did == pgstore.IndexKeyUnknown {
+			log.Warn("key check: NOT CHECKED, the index is empty and this is a standby", args...)
+			continue
+		}
+		log.Info("key check: k_index", args...)
+	}
+	return nil
 }
 
 // compactor triggers shard compaction.

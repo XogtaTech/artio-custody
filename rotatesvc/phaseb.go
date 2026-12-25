@@ -424,6 +424,9 @@ func (r *Rotator) Swap(ctx context.Context, lockTimeout, retryFor time.Duration)
 }
 
 func (r *Rotator) trySwap(ctx context.Context, lockTimeout time.Duration, retiredName string) error {
+	if err := r.settled(ctx); err != nil {
+		return err
+	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -536,6 +539,9 @@ func (r *Rotator) Rollback(ctx context.Context, lockTimeout time.Duration, k1 *k
 		lockTimeout = 2 * time.Second
 	}
 	retiredName := r.cfg.V1Table + "_v1"
+	if err := r.settled(ctx); err != nil {
+		return err
+	}
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -673,29 +679,11 @@ func (r *Rotator) carryBack(ctx context.Context, tx pgx.Tx, since int64, k1 *key
 
 // keyOfRow opens a row's card and returns its index value under h.
 func (r *Rotator) keyOfRow(h *index.Hasher, id int64, rawTok, ct []byte, dekVersion *int32) (index.Key, error) {
-	var tok token.Token
-	copy(tok[:], rawTok)
-	if ct == nil || dekVersion == nil {
-		return index.Key{}, fmt.Errorf("%w: token_id %d (token %v)", ErrOrphanedMapping, id, tok)
-	}
-	aead, err := r.dek.aead(int(*dekVersion))
+	card, err := r.cardOfRow(id, rawTok, ct, dekVersion)
 	if err != nil {
 		return index.Key{}, err
 	}
-	nonce := tok.Nonce()
-	pt, err := aead.Open(nil, nonce[:], ct, nil)
-	if err != nil {
-		return index.Key{}, fmt.Errorf("rotatesvc: token_id %d failed to authenticate under DEK v%d: %w", id, *dekVersion, err)
-	}
-	var packed [pan.PackedLen]byte
-	defer clear(packed[:])
-	copy(packed[:], pt)
-	clear(pt)
-	card := make([]byte, 0, pan.MaxLen)
-	defer func() { pan.Zero(card[:cap(card)]) }()
-	if card, err = pan.Unpack(card, &packed); err != nil {
-		return index.Key{}, fmt.Errorf("rotatesvc: token_id %d: %w", id, err)
-	}
+	defer pan.Zero(card)
 	return h.Sum(card), nil
 }
 
@@ -812,10 +800,86 @@ func (r *Rotator) sampledRoundTripAgainst(ctx context.Context, n int, table stri
 // to save 95 GB."
 func (r *Rotator) DropRetiredTable(ctx context.Context) error {
 	retiredName := r.cfg.V1Table + "_v1"
-	if _, err := r.pool.Exec(ctx, fmt.Sprintf("DROP TABLE %s", retiredName)); err != nil {
+	if err := r.settled(ctx); err != nil {
+		return err
+	}
+	// Its key's check goes with it: an oid is used again some day, by another table.
+	if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DO $$ BEGIN IF to_regclass('index_key_check') IS NOT NULL THEN
+			DELETE FROM index_key_check WHERE generation = '`+retiredName+`'::regclass::oid; END IF; END $$`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, fmt.Sprintf("DROP TABLE %s", retiredName))
+		return err
+	}); err != nil {
 		return fmt.Errorf("rotatesvc: dropping %s: %w", retiredName, err)
 	}
 	r.log.Warn("retired generation dropped; rollback now requires a rebuild from the vault",
 		"table", retiredName)
+	return nil
+}
+
+// ErrNothingNext means there is no next index to give up.
+var ErrNothingNext = errors.New("rotatesvc: there is no next index")
+
+// Abandon gives up a rotation that was not swapped: it drops the next index and its check,
+// and marks its k_index retired, so that the key can be removed although it is the newest.
+// Its number is used by then, and the next rotation takes a higher one. The live index is
+// not touched, and has every card: a dual write goes to it first, and a rollback has taken
+// back what came since the swap. That is asked all the same.
+//
+// No service may write to the next index any more. One that does is refused its batches.
+func (r *Rotator) Abandon(ctx context.Context, lockTimeout time.Duration) error {
+	if lockTimeout <= 0 {
+		lockTimeout = 2 * time.Second
+	}
+	if err := r.CanAbandon(ctx); err != nil {
+		return err
+	}
+	if err := r.settled(ctx); err != nil {
+		return err
+	}
+	if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", lockTimeout.Milliseconds())); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE key_version k SET retired = true WHERE kind = 'k_index'
+			AND check_value = (SELECT check_hmac FROM index_key_check WHERE generation = $1::regclass::oid)
+			AND NOT EXISTS (SELECT 1 FROM index_key_check c WHERE c.generation = $2::regclass::oid AND c.check_hmac = k.check_value)`,
+			r.cfg.V2Table, r.cfg.V1Table); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM index_key_check WHERE generation = $1::regclass::oid`, r.cfg.V2Table); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, fmt.Sprintf("DROP TABLE %s", r.cfg.V2Table))
+		return err
+	}); err != nil {
+		return fmt.Errorf("rotatesvc: dropping %s: %w", r.cfg.V2Table, err)
+	}
+	r.log.Warn("the next index was dropped, and its k_index is not used again", "table", r.cfg.V2Table)
+	return nil
+}
+
+// CanAbandon is whether there is a next index that nothing would miss.
+func (r *Rotator) CanAbandon(ctx context.Context) error {
+	retired, next, err := r.Tables(ctx)
+	if err != nil {
+		return err
+	}
+	if !next {
+		if retired {
+			return fmt.Errorf("%w: the tables are swapped. `rotate rollback` first, or finish with drop-v1", ErrNothingNext)
+		}
+		return fmt.Errorf("%w: %s is not there", ErrNothingNext, r.cfg.V2Table)
+	}
+	var alone int64
+	if err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s n WHERE NOT EXISTS (SELECT 1 FROM %s o WHERE o.token = n.token)`,
+		r.cfg.V2Table, r.cfg.V1Table)).Scan(&alone); err != nil {
+		return fmt.Errorf("rotatesvc: whether %s has cards of its own: %w", r.cfg.V2Table, err)
+	}
+	if alone > 0 {
+		return fmt.Errorf("rotatesvc: %s has %d tokens that %s does not have, and dropping it would lose them; nothing was dropped", r.cfg.V2Table, alone, r.cfg.V1Table)
+	}
 	return nil
 }

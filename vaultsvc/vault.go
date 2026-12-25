@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xogtatech/artio-custody/core/fault"
@@ -38,6 +39,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/pan"
 	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-custody/tokenizesvc/keyversions"
 	"github.com/xogtatech/artio-custody/vaultsvc/vaultstore"
 	"github.com/xogtatech/artio-ingest/artio-obs/metrics"
 	"github.com/xogtatech/artio-ingest/artio-obs/reqid"
@@ -187,14 +189,16 @@ type Keyset struct {
 	mu      sync.RWMutex
 	aeads   map[int]*gcmsiv.AEAD
 	keys    map[int]*keys.Key
+	checks  map[int][]byte // keyversions.CheckDEK of each
 	current int
 }
 
 // NewKeyset builds a keyset around the version writes should use.
 func NewKeyset(current *keys.Key) (*Keyset, error) {
 	ks := &Keyset{
-		aeads: make(map[int]*gcmsiv.AEAD),
-		keys:  make(map[int]*keys.Key),
+		aeads:  make(map[int]*gcmsiv.AEAD),
+		keys:   make(map[int]*keys.Key),
+		checks: make(map[int][]byte),
 	}
 	if err := ks.Add(current); err != nil {
 		return nil, err
@@ -219,7 +223,15 @@ func (ks *Keyset) Add(k *keys.Key) error {
 	defer ks.mu.Unlock()
 	ks.aeads[k.Version()] = aead
 	ks.keys[k.Version()] = k
+	ks.checks[k.Version()] = keyversions.CheckDEK(aead)
 	return nil
+}
+
+// check is what the DEK of a version makes of nothing, or nil.
+func (ks *Keyset) check(version int) []byte {
+	ks.mu.RLock()
+	defer ks.mu.RUnlock()
+	return ks.checks[version]
 }
 
 // SetCurrent selects the version new writes use. The version must already be
@@ -285,6 +297,8 @@ type Vault struct {
 	ks    *Keyset
 	audit Auditor
 	log   *slog.Logger
+
+	saidRetired atomic.Int64 // the retired version that MaySeal has logged
 }
 
 // New builds a Vault.
@@ -298,7 +312,7 @@ func New(store *vaultstore.Store, ks *Keyset, audit Auditor, log *slog.Logger) (
 	if audit == nil {
 		audit = NewSlogAuditor(log)
 	}
-	return &Vault{store: store, ks: ks, audit: audit, log: log}, nil
+	return &Vault{store: store.Holding(ks.check), ks: ks, audit: audit, log: log}, nil
 }
 
 // StoreRequest is one PAN to seal.

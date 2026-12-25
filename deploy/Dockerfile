@@ -22,6 +22,7 @@ WORKDIR /src
 COPY go.work ./
 COPY core/go.mod core/go.sum* core/
 COPY fileio/go.mod fileio/go.sum* fileio/
+COPY keycustody/go.mod keycustody/go.sum* keycustody/
 COPY hmacsvc/go.mod hmacsvc/go.sum* hmacsvc/
 COPY vaultsvc/go.mod vaultsvc/go.sum* vaultsvc/
 COPY tokenizesvc/go.mod tokenizesvc/go.sum* tokenizesvc/

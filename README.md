@@ -36,7 +36,7 @@ records where the code departs from the design.
 
 ## Status
 
-The current release is v1.5.0 ([CHANGELOG.md](CHANGELOG.md)).
+The current release is v1.6.5 ([CHANGELOG.md](CHANGELOG.md)).
 
 | Area | State |
 |---|---|
@@ -61,6 +61,7 @@ The current release is v1.5.0 ([CHANGELOG.md](CHANGELOG.md)).
 | Sealed export under a grant (`POST /v1/reveal/export`) | done — the gateway authorises the export against the grant (volume charged, refunded for tokens the vault does not hold; approvals from the grant's `approved_by`, and a grant without two approvers held to `bulk_above` of exports per window), refuses any recipient key the grant does not name, calls vaultsvc's `/v1/export` with its own credential and streams the HPKE-sealed artifact back with `X-Rows`/`X-Missing-Count` trailers. The recipient opens it with `envtool -open` |
 | Cross-service audit correlation | done — one request id joins the gateway and service trails |
 | HashiCorp Vault key provider | done — KV v2, AppRole, stdlib HTTP only |
+| Keys in a KMS (`-key-set`) | done, optional — `k_index` and the DEK as a set of ciphertext that HashiCorp Vault Transit, Ranger KMS, AWS KMS, Google Cloud KMS or Azure Key Vault opens at start, and that moves from one to another with approval ([ADR 0001](docs/adr/0001-keys-wrapped-by-a-kms.md)). Tested against a real Vault and a real Ranger KMS; the clouds' in Artio Keyring, against simulated servers and not yet against the real services |
 | TLS between services | supported — TLS 1.3 via `core/tlsconf` (`-tls-cert`, `-tls-key`, `-client-ca`), and the tokenize service refuses to listen beyond loopback without `-client-ca`; the test environment runs it on every link between services |
 | Observability | done — JSON logs with request ids, Prometheus metrics, `/live` and `/ready`, optional OTLP tracing |
 | Containerised test environment (`deploy/testenv`) | done — `verify.sh` runs 24 checks; DR drill, failback, rotation rehearsal |
@@ -91,7 +92,7 @@ on the crypto node and do not leave it running.
 ```sh
 export ROTATE_DSN_FILE=/run/credentials/rotate/dsn   # owner-only, mode 0400
 W=$(rotate watermark -partitions 64)                       # A1
-# before k_index v2 is written to Vault: hmacsvc -key-version 1, or a restart serves v2
+# from the first install on: hmacsvc -key-version 1, or a restart after v2 is written serves v2, which is refused
 # A2: hmacsvc -key-version 1 -dual-write-versions 2
 #     tokenize -dual-write-table pan_index_v2 -dual-write-key-version 2
 rotate build   -watermark $W -k2-version 2 -shard-dir ...  # A3-A5, online
@@ -100,6 +101,44 @@ rotate swap    -k2-version 2 -shard-dir ...                # B4
 rotate smoke   -k2-version 2                               # B5
 rotate drop-v1 -k2-version 2                               # C4, after the soak
 ```
+
+Each further rotation needs a next index of a new name: `tok-schemagen -suffix _v3`, `rotate
+-v2-table pan_index_v3`, `tokenize -dual-write-table pan_index_v3`. `rotate abandon` gives a
+rotation up before its swap.
+
+With `-key-set`, give `rotate` that flag as the services have it, and make `k2` with
+`tok-keys set add -kind k_index`.
+
+### Keys in a KMS
+
+```sh
+# Once, on a machine that is not the vault's: whoever approves later moves.
+tok-keys set approver-new -kms vault-transit -kms-key transit/custody-approver -identity approver.d -approver-key approver.key > approver.pub
+
+# On the vault host. The logins are directories with a kms.env: vault.d/k_index and vault.d/dek
+# may open, custodian.d may create. ID is the vault's; -from names each version there is.
+ID=$(psql -Atc 'SELECT vault_id FROM custody_vault')     # tok-schemagen -key-custody makes the table
+P=$(tok-keys set init -base /etc/tokenization/keys -dsn-file … -vault-id $ID -from k_index.1 -from dek.1 -from-vault-addr https://… … \
+      -kms vault-transit -kms-key k_index=transit/custody-index -kms-key dek=transit/custody-dek -identity vault.d -custodian custodian.d -approver "$(cat approver.pub)")
+tok-keys set activate -base /etc/tokenization/keys -dsn-file … -prepared "$P"
+
+hmacsvc  -key-set /etc/tokenization/keys/active/current -key-version 1 …
+vaultsvc -key-set /etc/tokenization/keys/active/current …
+```
+
+`tok-keys set` without a command lists the others: `add`, `remove` and `rewrap` for
+rotations, `request-switch`, `switch`, `back` and `retire` to move the vault to another KMS
+with its approver's signature. No key is ever shown. The settings of each KMS are in
+[Artio Keyring's documentation](https://github.com/xogtatech/artio-keyring#keks-in-a-kms).
+
+The KMS is asked when a service starts and never again, so an outage of it stops
+nothing that runs. A service started during one exits after 45 seconds, and
+starts by itself once the KMS is back if its supervisor restarts it. When the
+database fails over, send `vaultsvc` a `SIGHUP`: it moves to the database its DSN
+file names, with the DEK it holds.
+
+Moving an installed vault, step by step, with when the keys in Vault's KV may be
+deleted, is in [ADR 0001](docs/adr/0001-keys-wrapped-by-a-kms.md).
 
 ### DEK rotation
 
@@ -163,8 +202,11 @@ the main exclusions are these.
   type accepted is more decoder to attack
   ([deviations §21](docs/deviations.md)). Other formats are read by the
   caller and sent through the API.
-- **No HSM or cloud KMS.** Keys come from HashiCorp Vault (KV v2, AppRole), or
-  a key file for development only. Vault's own replication, DR promotion and
+- **A KMS holds the keys at rest, not in use.** Keys come from HashiCorp Vault
+  (KV v2, AppRole) by default, a KMS with `-key-set`, or a key file for
+  development only. In each case the services hold them in locked memory while
+  they run. There is no PKCS#11: an HSM is reached through a KMS that uses one
+  ([ADR 0001](docs/adr/0001-keys-wrapped-by-a-kms.md)). Vault's own replication, DR promotion and
   unseal ceremony are the Vault team's and are not tested here
   ([deviations §13, §17](docs/deviations.md)).
 - **Not built:** verified deletion of export artifacts; a command or route for

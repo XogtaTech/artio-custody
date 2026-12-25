@@ -14,7 +14,7 @@ PGPORT_STANDBY ?= 55534
 # not yet implemented have a go.mod but no packages — which `go build` treats as
 # an error. Expand to only those module directories that actually contain Go
 # files, so the build works as services land one at a time.
-MODULES := core hmacsvc vaultsvc tokenizesvc rotatesvc gateway
+MODULES := core keycustody hmacsvc vaultsvc tokenizesvc rotatesvc gateway
 PKGS     = $(shell for d in $(MODULES); do \
 	if [ -n "$$(find $$d -name '*.go' -print -quit 2>/dev/null)" ]; then echo ./$$d/...; fi; \
 done)
@@ -223,6 +223,35 @@ test-dr:
 	TOKENIZATION_DR_PRIMARY_CONTAINER='$(DR_PRIMARY)' \
 	TOKENIZATION_DR_STANDBY_CONTAINER='$(DR_STANDBY)' \
 		$(GO) test ./tokenizesvc/batch/ -run 'DR|Emitted|Standby|Primary' -v -count=1 -timeout 10m
+
+# The keys in a KMS, against that pair, whose standby it promotes at the end: a
+# real Vault Transit, or a real Ranger KMS (3 GB of memory, a 650 MB download;
+# RANGER_DIR=<dir> uses one that is up).
+#
+# Before it, on the same database: the programs with simulated KMSs, in random orders of
+# moves, rotations, kills and older copies (keycustody/cmd/tok-keys/model_test.go), and a
+# move between two real Vaults.
+KEYS_TEST = TOKENIZATION_TEST_PROGRAMS=1 TOKENIZATION_DR_STANDBY_CONTAINER='$(DR_STANDBY)' TOKENIZATION_TEST_DSN='postgres://postgres:dev@localhost:$(DR_PORT)/tokenization?sslmode=disable' \
+	$(GO) test ./keycustody/cmd/tok-keys -count=1 -v
+.PHONY: test-kms test-ranger test-kms-switch
+test-kms:
+	$(KEYS_TEST) -timeout 20m -run 'TestModel|TestAChange|TestNothingGoes'
+	@$(MAKE) --no-print-directory test-kms-switch
+	@$(MAKE) --no-print-directory test-kms-switch FROM=gcp-kms TO=azure-keyvault
+	@deploy/testenv/kms.sh
+test-ranger:
+	@KMS=ranger-kms deploy/testenv/kms.sh
+
+# A vault moved between two real KMSs and back, every card read back at each step. FROM and
+# TO are vault or ranger-kms (4 GB of memory, a 650 MB download), or a cloud's name for one
+# simulated on this machine: no cloud is asked.
+FROM ?= vault
+TO   ?= vault
+test-kms-switch:
+	@cd keycustody && $(GO) mod download
+	TOKENIZATION_KMS_FROM=$(FROM) TOKENIZATION_KMS_TO=$(TO) \
+	TOKENIZATION_KMS_TESTENV="$$(cd keycustody && $(GO) list -m -f '{{.Dir}}' github.com/xogtatech/artio-keyring/kms)/testenv" \
+		$(KEYS_TEST) -timeout 8m -run TestLiveSwitch
 
 # A clean stop of tokenize at each step of a k_index rotation, and hmacsvc started again
 # under a running tokenize.

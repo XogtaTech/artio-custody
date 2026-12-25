@@ -34,10 +34,17 @@ func main() {
 		vaultTablespace = flag.String("vault-tablespace", "",
 			"tablespace for vault partitions")
 	)
+	keyCustody := flag.Bool("key-custody", false,
+		"print only the tables a database made before them lacks (custody_vault, index_key_check); safe to apply again")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("tok-schemagen", version)
+		return
+	}
+
+	if *keyCustody {
+		fmt.Print(pg.KeyCustodySchema)
 		return
 	}
 
