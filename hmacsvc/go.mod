@@ -3,8 +3,8 @@ module github.com/xogtatech/artio-custody/hmacsvc
 go 1.26.0
 
 require (
-	github.com/xogtatech/artio-custody/core v1.6.5-0.20261225084306-b94711f83ca1
-	github.com/xogtatech/artio-custody/keycustody v0.0.0-20261225084306-b94711f83ca1
+	github.com/xogtatech/artio-custody/core v1.7.0
+	github.com/xogtatech/artio-custody/keycustody v1.7.0
 	github.com/xogtatech/artio-keyring/core v1.6.4
 )
 
@@ -17,7 +17,7 @@ require (
 	github.com/jcmturner/gokrb5/v8 v8.4.4 // indirect
 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
 	github.com/xogtatech/artio-ingest/artio-secrets v1.6.0 // indirect
-	github.com/xogtatech/artio-keyring/kms v0.0.0-20261225120022-a4353b616175 // indirect
+	github.com/xogtatech/artio-keyring/kms v1.7.0 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
