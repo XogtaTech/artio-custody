@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -22,6 +23,13 @@ type database struct {
 	dsnFile      string
 	unreplicated bool
 	pool         *pgxpool.Pool
+	kms          *time.Timer // which ends the command, and does not run while the database is asked
+}
+
+// asked stops that timer, and starts it again when the answer is there.
+func (d *database) asked() (done func()) {
+	d.kms.Stop()
+	return func() { d.kms.Reset(kmsTimeout) }
 }
 
 func (d *database) flags(fs *flag.FlagSet) {
@@ -31,6 +39,7 @@ func (d *database) flags(fs *flag.FlagSet) {
 }
 
 func (d *database) close() {
+	d.kms.Stop()
 	if d.pool != nil {
 		d.pool.Close()
 	}
@@ -86,6 +95,7 @@ func (d *database) is(ctx context.Context, vault string) error {
 }
 
 func (d *database) covers(ctx context.Context, vault string, have set.Keys) error {
+	defer d.asked()()
 	if err := d.is(ctx, vault); err != nil {
 		return err
 	}
@@ -97,6 +107,7 @@ func (d *database) covers(ctx context.Context, vault string, have set.Keys) erro
 }
 
 func (d *database) highest(ctx context.Context, kind string) (int, error) {
+	defer d.asked()()
 	db, err := d.open(ctx)
 	if err != nil {
 		return 0, err
@@ -105,6 +116,7 @@ func (d *database) highest(ctx context.Context, kind string) (int, error) {
 }
 
 func (d *database) needed(ctx context.Context, n set.Key, key []byte) (bool, error) {
+	defer d.asked()()
 	db, err := d.open(ctx)
 	if err != nil {
 		return true, err
@@ -122,6 +134,7 @@ func (d *database) needed(ctx context.Context, n set.Key, key []byte) (bool, err
 }
 
 func (d *database) disposable(ctx context.Context, n set.Key) (bool, error) {
+	defer d.asked()()
 	db, err := d.open(ctx)
 	if err != nil {
 		return false, err
@@ -134,6 +147,7 @@ func (d *database) disposable(ctx context.Context, n set.Key) (bool, error) {
 }
 
 func (d *database) stillNeeded(ctx context.Context, n set.Key) (bool, error) {
+	defer d.asked()()
 	if err := d.settled(ctx); err != nil {
 		return true, err
 	}
@@ -143,6 +157,7 @@ func (d *database) stillNeeded(ctx context.Context, n set.Key) (bool, error) {
 // activating records the keys that come, once each is tried on what is under its number, and
 // releases again the ones that go: rows can have come since the set was prepared.
 func (d *database) activating(ctx context.Context, vault string, added set.Keys, removed []set.Key) error {
+	defer d.asked()()
 	if err := d.is(ctx, vault); err != nil {
 		return err
 	}

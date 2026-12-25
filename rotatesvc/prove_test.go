@@ -38,10 +38,10 @@ func TestProve(t *testing.T) {
 		}
 		return n
 	}
-	if _, err := r.Prove(ctx, "pan_index", 500, with(t, 0x31), nil); !errors.Is(err, rotatesvc.ErrOtherIndexKey) || recorded() != 0 {
+	if _, err := r.Prove(ctx, "pan_index", 500, with(t, 0x31), one); !errors.Is(err, rotatesvc.ErrOtherIndexKey) || recorded() != 0 {
 		t.Fatalf("another key: %v, %d recorded", err, recorded())
 	}
-	p, err := r.Prove(ctx, "pan_index", 500, with(t, 0x30), nil)
+	p, err := r.Prove(ctx, "pan_index", 500, with(t, 0x30), one)
 	if err != nil || recorded() != 1 || p.Cards < 400 || p.Same != p.Cards {
 		t.Fatalf("%+v, %v, %d recorded", p, err, recorded())
 	}
@@ -49,10 +49,10 @@ func TestProve(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE index_key_check SET check_hmac = '\x000000000000000000000000'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Prove(ctx, "pan_index", 500, with(t, 0x31), nil); err == nil {
+	if _, err := r.Prove(ctx, "pan_index", 500, with(t, 0x31), one); err == nil {
 		t.Error("another key was proved")
 	}
-	if _, err := r.Prove(ctx, "pan_index", 500, with(t, 0x30), nil); err != nil {
+	if _, err := r.Prove(ctx, "pan_index", 500, with(t, 0x30), one); err != nil {
 		t.Error(err)
 	}
 	// One card that a service on another key took last: both keys are refused.
@@ -65,11 +65,11 @@ func TestProve(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, fill := range []byte{0x30, 0x31} {
-		if p, err := r.Prove(ctx, "pan_index", 500, with(t, fill), nil); !errors.Is(err, rotatesvc.ErrOtherIndexKey) {
+		if p, err := r.Prove(ctx, "pan_index", 500, with(t, fill), one); !errors.Is(err, rotatesvc.ErrOtherIndexKey) {
 			t.Errorf("an index of two keys: %+v, %v", p, err)
 		}
 	}
-	if _, err := r.Prove(ctx, "vault", 5, with(t, 0x30), nil); err == nil {
+	if _, err := r.Prove(ctx, "vault", 5, with(t, 0x30), one); err == nil {
 		t.Error("proved a table that is no index")
 	}
 }
@@ -77,7 +77,7 @@ func TestProve(t *testing.T) {
 // Of an empty index any key is the right one, and it is recorded.
 func TestProveAnEmptyIndex(t *testing.T) {
 	r, _ := newRotator(t, newPool(t), "")
-	if p, err := r.Prove(context.Background(), "pan_index", 10, with(t, 1), nil); err != nil || p.Cards != 0 {
+	if p, err := r.Prove(context.Background(), "pan_index", 10, with(t, 1), one); err != nil || p.Cards != 0 {
 		t.Errorf("%+v, %v", p, err)
 	}
 }
@@ -127,7 +127,7 @@ func TestDropTakesTheCheckAlong(t *testing.T) {
 	if _, err := pool.Exec(ctx, "ALTER TABLE pan_index RENAME TO pan_index_v1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Prove(ctx, "pan_index_v1", 10, with(t, 1), nil); err != nil {
+	if _, err := r.Prove(ctx, "pan_index_v1", 10, with(t, 1), one); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.DropRetiredTable(ctx); err != nil {
@@ -138,3 +138,64 @@ func TestDropTakesTheCheckAlong(t *testing.T) {
 		t.Error(fmt.Sprint(n, " checks left, ", err))
 	}
 }
+
+// A service that ran on another key for a while left its rows next to each other, neither
+// among the newest nor all over the index. A run of more than one in 512 of them is met;
+// one row need not be, and with every card compared it is.
+func TestProveMeetsARun(t *testing.T) {
+	ctx := context.Background()
+	pool := newPool(t)
+	k1, dek := loadKey(t, keys.PurposeIndex, 1, 0x30), loadKey(t, keys.PurposeDEK, 1, 0x10)
+	const cards = 3000
+	seed(t, pool, cards, k1, dek)
+	r, _ := newRotator(t, pool, "")
+	other, right := with(t, 0x31), with(t, 0x30)
+	var first int64
+	if err := pool.QueryRow(ctx, "SELECT min(token_id) FROM pan_index").Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	// Under the other key: a card, by its place among the rows.
+	move := func(from, n int) {
+		t.Helper()
+		for i := from; i < from+n; i++ {
+			k, err := other([][]byte{testPAN(i)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, "UPDATE pan_index SET pan_hmac = $1 WHERE token_id = $2", k[0][:], first+int64(i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	all := func() (p rotatesvc.Proof, found []rotatesvc.Misplaced, err error) {
+		p, err = r.ProveAll(ctx, "pan_index", right, one, func(m rotatesvc.Misplaced) error { found = append(found, m); return nil })
+		return p, found, err
+	}
+	if p, found, err := all(); err != nil || p.Cards != cards || p.Same != cards || len(found) != 0 {
+		t.Fatalf("%+v, %d misplaced, %v", p, len(found), err)
+	}
+
+	move(1201, cards/rotatesvc.AlongIDs+2)
+	// With no luck from the other two samples: each is one card.
+	if p, err := r.Prove(ctx, "pan_index", 1, right, one); !errors.Is(err, rotatesvc.ErrOtherIndexKey) {
+		t.Errorf("a run was not met: %+v, %v", p, err)
+	}
+	// One of these cards came again under the right key: it has two tokens.
+	h, err := index.NewHasher(k1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := assign(t, pool, "pan_index", h, dek, testPAN(1202))
+	p, found, err := all()
+	if !errors.Is(err, rotatesvc.ErrOtherIndexKey) || p.Cards != cards+1 || len(found) != cards/rotatesvc.AlongIDs+2 {
+		t.Fatalf("%+v, %d misplaced, %v", p, len(found), err)
+	}
+	for i, m := range found {
+		if m.Row.ID != first+1201+int64(i) || (m.Other.ID != 0) != (i == 1) || (i == 1 && m.Other.Token != again) {
+			t.Errorf("%d: %+v", i, m)
+		}
+	}
+}
+
+// one is the number of the key of with.
+func one() int { return 1 }

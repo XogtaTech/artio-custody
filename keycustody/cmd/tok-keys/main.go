@@ -26,6 +26,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/netproxy"
@@ -44,6 +45,10 @@ func main() {
 		os.Exit(1)
 	}
 }
+
+// kmsTimeout bounds what one command asks of the KMSs. The database has as long as it needs:
+// whether a card is under a key can take reading them all.
+const kmsTimeout = 2 * keycustody.StartTimeout
 
 const usage = "usage: tok-keys set <command> ... | match -key-set DIR -dsn-file FILE -from KEY.VERSION... -from-vault-addr ..."
 
@@ -120,8 +125,12 @@ func run(args []string) error {
 	if _, err := netproxy.Startup(log); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*keycustody.StartTimeout)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	data := &database{log: log, kms: time.AfterFunc(kmsTimeout, func() {
+		cancel(errors.New("the KMS did not answer in time"))
+	})}
+	defer data.close()
 
 	switch args[0] {
 	case "set":
@@ -131,8 +140,7 @@ func run(args []string) error {
 		if err := oneKind(args[1:]); err != nil {
 			return err
 		}
-		vaultID, data := "", &database{log: log}
-		defer data.close()
+		vaultID := ""
 		return set.Command{
 			Program: "tok-keys set", Kinds: keycustody.Kinds, Log: log,
 			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
@@ -169,8 +177,6 @@ func run(args []string) error {
 		}.Run(ctx, args[1:])
 	case "match":
 		var from present
-		data := &database{log: log}
-		defer data.close()
 		fs := flag.NewFlagSet("tok-keys match", flag.ContinueOnError)
 		from.flags(fs)
 		data.flags(fs)

@@ -20,7 +20,9 @@ Earlier releases are described on the GitHub releases page.
 - `tokenize` refuses to start with a `k_index` the index was not built with,
   under any custody. The first start on an empty index records what it needs for that.
 - `rotate prove` compares the `k_index` of the running `hmacsvc` with cards, and records
-  it for an index that has cards and no record. It holds the DEK alone.
+  it for an index that has cards and no record. It holds the DEK alone. It compares a sample
+  and says of how many; `-all` compares every card, and lists those that another key wrote,
+  each with the row its card has under this one.
 - `SIGHUP` makes `vaultsvc` move to the database its DSN file names now, so a
   failover needs no restart.
 

@@ -32,6 +32,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"os"
@@ -123,6 +124,9 @@ func run() error {
 
 		watermark  = fs.Int64("watermark", 0, "token_id boundary from phase A1")
 		sampleSize = fs.Int("sample", 1000, "sampled round-trips in the verify gate")
+		proveAll   = fs.Bool("all", false, "with prove: compare every card and not a sample; as long as a build")
+		pairs      = fs.String("misplaced", "", "with prove -all: a new file for the rows that another k_index wrote, and for each the "+
+			"row that has the same card under this one, if there is one")
 		hmacSocket = fs.String("hmac-socket", "", "with prove: the socket of the hmacsvc whose k_index is to be proved")
 
 		lockTimeout = fs.Duration("lock-timeout", 2*time.Second,
@@ -357,7 +361,7 @@ func run() error {
 
 	if phase == "prove" {
 		closeCustody()
-		return prove(ctx, log, cfg, pool, keyset, *hmacSocket, *k1Version, *k2Version, *sampleSize)
+		return prove(ctx, log, cfg, pool, keyset, *hmacSocket, *k1Version, *k2Version, *sampleSize, *proveAll, *pairs)
 	}
 
 	indexRing, err := keys.NewRing(keys.PurposeIndex, report.Supported)
@@ -595,9 +599,12 @@ func run() error {
 
 // prove has the running hmacsvc's k_index compared with cards of the live index, or with
 // those of the next one for a version that is named. This process never has that key.
-func prove(ctx context.Context, log *slog.Logger, cfg rotatesvc.Config, pool *pgxpool.Pool, dek *rotatesvc.Keyset, socket string, live, next, n int) error {
+func prove(ctx context.Context, log *slog.Logger, cfg rotatesvc.Config, pool *pgxpool.Pool, dek *rotatesvc.Keyset, socket string, live, next, n int, all bool, pairs string) error {
 	if socket == "" {
 		return errors.New("-hmac-socket is required: it is the running hmacsvc's key that is proved")
+	}
+	if pairs != "" && !all {
+		return errors.New("-misplaced is for prove -all, which reads every card")
 	}
 	version, table := live, cfg.V1Table
 	if next != 0 {
@@ -616,15 +623,71 @@ func prove(ctx context.Context, log *slog.Logger, cfg rotatesvc.Config, pool *pg
 		return err
 	}
 	defer c.Close()
-	p, err := r.Prove(ctx, table, n, func(pans [][]byte) ([]index.Key, error) {
+	hash := func(pans [][]byte) ([]index.Key, error) {
 		out := make([]index.Key, len(pans))
 		return out, c.SumBatchVersions(out, nil, pans, uint16(version), 0) // #nosec G115 -- checked above
-	}, func() int { return int(c.Version()) })
+	}
+	used := func() int { return int(c.Version()) }
+	var rows int64
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&rows); err != nil { // #nosec G202 -- New has checked the name
+		return err
+	}
+	if !all {
+		p, err := r.Prove(ctx, table, n, hash, used)
+		if err != nil {
+			return err
+		}
+		log.Info("k_index proved and recorded", "index", table, "cards", p.Cards, "of", rows)
+		fmt.Printf("%s: %d of %d cards were compared, and all are where this k_index puts them, so it is the one the index was built with.\n", table, p.Cards, rows)
+		if int64(p.Cards) < rows {
+			fmt.Printf("They are from all over the index, the newest, and %d evenly along token_id: %d or more next to each other under another key would have been met. "+
+				"Fewer are not excluded; -all compares every card.\n", rotatesvc.AlongIDs, rows/rotatesvc.AlongIDs+2)
+		}
+		return nil
+	}
+	return proveAll(ctx, log, r, table, hash, used, pairs)
+}
+
+// proveAll compares every card, and says what is under another key: how much, from which
+// row to which, and how many cards have a token under each.
+func proveAll(ctx context.Context, log *slog.Logger, r *rotatesvc.Rotator, table string, hash rotatesvc.Hash, used rotatesvc.Version, pairs string) (err error) {
+	var out io.Writer = io.Discard
+	if pairs != "" {
+		f, ferr := os.OpenFile(pairs, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- -misplaced, the operator's own file; never an existing one
+		if ferr != nil {
+			return ferr
+		}
+		defer func() { err = errors.Join(err, f.Close()) }()
+		out = f
+		if _, err := fmt.Fprintln(out, "token_id,created_at,token,other_token_id,other_created_at,other_token"); err != nil {
+			return err
+		}
+	}
+	var first, last rotatesvc.Row
+	misplaced, twice := 0, 0
+	p, err := r.ProveAll(ctx, table, hash, used, func(m rotatesvc.Misplaced) error {
+		if misplaced++; misplaced == 1 {
+			first = m.Row
+		}
+		last = m.Row
+		other := ",,"
+		if m.Other.ID != 0 {
+			twice++
+			other = fmt.Sprintf("%d,%s,%x", m.Other.ID, m.Other.At.UTC().Format(time.RFC3339Nano), m.Other.Token[:])
+		}
+		_, err := fmt.Fprintf(out, "%d,%s,%x,%s\n", m.Row.ID, m.Row.At.UTC().Format(time.RFC3339Nano), m.Row.Token[:], other)
+		return err
+	})
+	if misplaced > 0 {
+		fmt.Printf("%s: %d of %d rows were written under another k_index, the first with token_id %d at %s, the last with %d at %s.\n"+
+			"%d of their cards have a row under this one as well, and so two tokens.\n",
+			table, misplaced, p.Cards, first.ID, first.At.UTC().Format(time.RFC3339), last.ID, last.At.UTC().Format(time.RFC3339), twice)
+	}
 	if err != nil {
 		return err
 	}
 	log.Info("k_index proved and recorded", "index", table, "cards", p.Cards)
-	fmt.Printf("%s: %d cards are where this k_index puts them\n", table, p.Cards)
+	fmt.Printf("%s: every one of %d cards is where this k_index puts it\n", table, p.Cards)
 	return nil
 }
 
