@@ -315,9 +315,18 @@ func (e *estate) run(name string, args ...string) (string, error) {
 	var out, log bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader("yes\n"), &out, &log
 	if err := cmd.Run(); err != nil {
+		e.mayLock(log.String())
 		return out.String(), fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, lastLines(log.String()))
 	}
 	return strings.TrimSpace(out.String()), nil
+}
+
+// mayLock skips the test where a program that holds a key may not lock its memory: it
+// refuses to run there, as it should.
+func (e *estate) mayLock(said string) {
+	if strings.Contains(said, "RLIMIT_MEMLOCK") && os.Getenv("TOKENIZATION_TEST_PROGRAMS") == "" {
+		e.t.Skip("a program may not lock its memory here, and refuses to hold a key; `make test-kms` runs this where it may")
+	}
 }
 
 func lastLines(s string) string {
@@ -472,10 +481,7 @@ func (e *estate) start(name, until string, args ...string) error {
 		select {
 		case <-done:
 			said := e.log(name)
-			if strings.Contains(said, "RLIMIT_MEMLOCK") && os.Getenv("TOKENIZATION_TEST_PROGRAMS") == "" {
-				// As it should be: a program that holds a key does not run where it cannot lock it.
-				e.t.Skipf("%s may not lock its memory here, and refuses to hold a key; `make test-rotation-stops` runs this where it may", name)
-			}
+			e.mayLock(said)
 			return fmt.Errorf("%s refused to start:\n%s", name, lastLines(said))
 		case <-time.After(20 * time.Millisecond):
 		}
