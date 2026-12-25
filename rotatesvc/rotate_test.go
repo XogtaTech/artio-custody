@@ -468,8 +468,9 @@ func TestBuildIsResumable(t *testing.T) {
 	defer dek.Destroy()
 
 	const n = 300
-	seed(t, pool, n, k1, dek)
-	r, k2 := newRotator(t, pool, t.TempDir())
+	tokens, pans := seed(t, pool, n, k1, dek)
+	shardDir := t.TempDir()
+	r, k2 := newRotator(t, pool, shardDir)
 	defer k2.Destroy()
 
 	watermark, err := r.Watermark(ctx)
@@ -496,6 +497,26 @@ func TestBuildIsResumable(t *testing.T) {
 	rep, err := r.Verify(ctx, 20)
 	if err != nil || !rep.Verified {
 		t.Errorf("verification after a resumed build failed: %v", err)
+	}
+
+	// The shards are written anew by every pass, and have to hold what an earlier
+	// one loaded: a card they lack is answered "unknown".
+	if err := rotatesvc.PromoteShards(shardDir, partitions); err != nil {
+		t.Fatal(err)
+	}
+	store, err := shard.OpenStore(shardDir, shard.NewDelta(watermark))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	h2, err := index.NewHasher(k2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range pans {
+		if tok, ok := store.Lookup(h2.Sum(p)); !ok || tok != tokens[i] {
+			t.Fatalf("PAN %d is not in the shards of the second pass (%v, %v)", i, tok, ok)
+		}
 	}
 }
 
@@ -658,7 +679,7 @@ func TestSmokeTest(t *testing.T) {
 func TestShardPromotionRefusesAPartialGeneration(t *testing.T) {
 	dir := t.TempDir()
 	for p := 0; p < partitions-1; p++ {
-		w, err := shard.Create(shard.ShardPath(dir, p, partitions)+".new",
+		w, err := shard.Create(shard.ShardPath(dir, p, partitions)+".v2",
 			shard.CreateOptions{Partition: p, Partitions: partitions})
 		if err != nil {
 			t.Fatal(err)

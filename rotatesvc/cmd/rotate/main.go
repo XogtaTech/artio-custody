@@ -41,6 +41,7 @@ import (
 
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/netproxy"
+	"github.com/xogtatech/artio-custody/core/shard"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/rotatesvc"
 	"github.com/xogtatech/artio-keyring/core/hygiene"
@@ -348,6 +349,14 @@ func run() error {
 			return errors.New("aborted")
 		}
 		if *shardDir != "" {
+			// From here until the tables are renamed, or the shards are back,
+			// nobody may open this directory: a tokenize service that started in
+			// between would pair one generation's shards with the other's table.
+			release, err := shard.LockGeneration(*shardDir)
+			if err != nil {
+				return err
+			}
+			defer release()
 			// Shard pointer first: an atomic swap of which files are mmap'd,
 			// no database lock, and the cheaper half to reverse.
 			if err := rotatesvc.PromoteShards(*shardDir, *partitions); err != nil {
@@ -379,6 +388,11 @@ func run() error {
 			return errors.New("aborted")
 		}
 		if *shardDir != "" {
+			release, err := shard.LockGeneration(*shardDir)
+			if err != nil {
+				return err
+			}
+			defer release()
 			if err := rotatesvc.RollbackShards(*shardDir, *partitions); err != nil {
 				log.Error("shard rollback failed", "error", err)
 			}

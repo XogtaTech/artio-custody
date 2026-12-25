@@ -177,7 +177,7 @@ jobs:
   dr:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    name: DR topology (make test-dr)
+    name: DR topology (make test-dr, test-rotation-stops)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -190,6 +190,10 @@ jobs:
 
       - name: make dr-up
         run: make dr-up
+
+      # Before test-dr, which kills the pair.
+      - name: make test-rotation-stops
+        run: make test-rotation-stops
 
       - name: make test-dr
         run: make test-dr

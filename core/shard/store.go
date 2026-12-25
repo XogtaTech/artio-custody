@@ -294,7 +294,9 @@ func (s *Store) CompactAndRecord(ctx context.Context, dir string, rec WatermarkR
 //     here on lands in a fresh live map that the compaction does not touch.
 //  2. Write every partition to path+".new", merging the old shard with the
 //     frozen entries.
-//  3. Rename each .new over its shard, keeping a hard link to the old file as
+//  3. Take the directory (LockGeneration), and give up if a rotation has it or
+//     has put another generation there (ErrReplaced). Then rename each .new over
+//     its shard, keeping a hard link to the old file as
 //     path+".old" until the whole set has moved.
 //  4. Open readers on the new files, then — under the store's generation lock
 //     — swap them in and drop the frozen generation from the delta, advancing
@@ -357,11 +359,18 @@ func (s *Store) Compact(dir string) (newWatermark int64, err error) {
 			os.Remove(p) // .new files; a no-op once renamed
 		}
 	}()
+	for p := range paths {
+		paths[p] = ShardPath(dir, p, s.partitions)
+	}
+	// Asked first so as not to write a generation for nothing, and again under
+	// the lock.
+	if err := replaced(s.shards, paths); err != nil {
+		return 0, err
+	}
 	writeAll := func() error {
 		s.genMu.RLock()
 		defer s.genMu.RUnlock()
 		for p := 0; p < s.partitions; p++ {
-			paths[p] = ShardPath(dir, p, s.partitions)
 			tmpPath := paths[p] + ".new"
 
 			w, err := Create(tmpPath, CreateOptions{
@@ -388,7 +397,16 @@ func (s *Store) Compact(dir string) (newWatermark int64, err error) {
 		return 0, err
 	}
 
-	// Step 3.
+	// Step 3. Not waited for: a rotation that has the directory is about to
+	// replace what this would write, and the caller may be a stop.
+	release, err := lockDir(dir, false)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	if err := replaced(s.shards, paths); err != nil {
+		return 0, err
+	}
 	if err := renameGeneration(paths); err != nil {
 		return 0, err
 	}

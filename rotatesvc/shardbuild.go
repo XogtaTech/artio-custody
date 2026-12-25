@@ -66,10 +66,21 @@ func (b *shardBuilder) add(k index.Key, t token.Token) {
 	b.mu.Unlock()
 }
 
+// count is how many mappings were added.
+func (b *shardBuilder) count() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var n int64
+	for _, e := range b.buckets {
+		n += int64(len(e))
+	}
+	return n
+}
+
 // finish sorts each partition and writes its shard.
 //
-// The files are written with a .new suffix so the live generation keeps
-// serving. The pointer flip in Phase B is what makes them visible, and it is an
+// The files are written beside the live ones (nextSuffix), so the live generation
+// keeps serving. The pointer flip in Phase B is what makes them visible, and it is an
 // atomic swap of which files are mmap'd rather than a database operation.
 func (b *shardBuilder) finish() error {
 	b.mu.Lock()
@@ -83,7 +94,7 @@ func (b *shardBuilder) finish() error {
 		entries := b.buckets[p]
 		slices.SortFunc(entries, func(x, y shard.Entry) int { return x.Key.Compare(y.Key) })
 
-		path := shard.ShardPath(b.dir, p, b.partitions) + ".new"
+		path := shard.ShardPath(b.dir, p, b.partitions) + nextSuffix
 		w, err := shard.Create(path, shard.CreateOptions{
 			Partition:  p,
 			Partitions: b.partitions,
@@ -128,7 +139,14 @@ func (b *shardBuilder) abort() {
 	b.buckets = nil
 }
 
-// PromoteShards renames the .new generation into place.
+// nextSuffix marks the generation a rotation builds. It is not the .new of a
+// compaction: the tokenize service compacts whenever it stops, a rotation is
+// long, and one name for both had the service write the old generation over the
+// new one and rename it away.
+const nextSuffix = ".v2"
+
+// PromoteShards renames the new generation into place. The caller holds
+// shard.LockGeneration until the tables are renamed as well, or this is undone.
 //
 // Section 10.1 step B4: "Shard pointer first — that is an atomic swap of which
 // files are mmap'd, no database lock." The rename happens before the Postgres
@@ -138,7 +156,7 @@ func PromoteShards(dir string, partitions int) error {
 	// half-promoted shard set answers "not found" for the missing partitions,
 	// which mints duplicate tokens rather than raising an error.
 	for p := 0; p < partitions; p++ {
-		src := shard.ShardPath(dir, p, partitions) + ".new"
+		src := shard.ShardPath(dir, p, partitions) + nextSuffix
 		if _, err := os.Stat(src); err != nil {
 			return fmt.Errorf("rotatesvc: v2 shard for partition %d is missing; "+
 				"refusing to promote a partial generation: %w", p, err)
@@ -146,7 +164,7 @@ func PromoteShards(dir string, partitions int) error {
 	}
 
 	for p := 0; p < partitions; p++ {
-		src := shard.ShardPath(dir, p, partitions) + ".new"
+		src := shard.ShardPath(dir, p, partitions) + nextSuffix
 		dst := shard.ShardPath(dir, p, partitions)
 		old := dst + ".v1"
 
@@ -168,7 +186,7 @@ func PromoteShards(dir string, partitions int) error {
 // RollbackShards puts the v1 generation back.
 //
 // Section 10.1's abort criteria: "Smoke test failure — flip pointer back,
-// rename back." This is that flip.
+// rename back." This is that flip, under the same lock.
 func RollbackShards(dir string, partitions int) error {
 	for p := 0; p < partitions; p++ {
 		live := shard.ShardPath(dir, p, partitions)
@@ -177,7 +195,7 @@ func RollbackShards(dir string, partitions int) error {
 			return fmt.Errorf("rotatesvc: no retained v1 shard for partition %d; "+
 				"rollback would need a rebuild from Postgres: %w", p, err)
 		}
-		if err := os.Rename(live, live+".new"); err != nil {
+		if err := os.Rename(live, live+nextSuffix); err != nil {
 			return fmt.Errorf("rotatesvc: setting aside v2 shard %d: %w", p, err)
 		}
 		if err := os.Rename(old, live); err != nil {

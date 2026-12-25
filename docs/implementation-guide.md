@@ -357,7 +357,14 @@ runbooks. `runall.sh` runs the whole sequence.
   `verify` (B3: whole-generation count, `sum(token_id)`, min/max and distinct
   tokens, plus a sampled round trip); `swap` (B4); `smoke` (B5); `rollback`;
   `drop-v1` (C4). Destroying `k1` (C5) is done in Vault.
-- `rotate.sh` rehearses A1–B5 against the test environment.
+- The tokenize service may be stopped and restarted at any step, with the flags it
+  has. A stop compacts; it does not touch the generation being built, nor the one
+  that replaced its own. After `swap` it and `hmacsvc` start on the new `k_index`,
+  without the dual-write flags: with the old ones it refuses.
+- If `verify` finds rows missing in v2 (a service was killed between its two
+  writes), run `build` again with a new `watermark`: it adds what is not there.
+- `rotate.sh` rehearses A1–B5 against the test environment, and
+  `rotation-stops.sh` a stop at each step.
 
 ### DR — failover to the standby site
 - `drdrill.sh` — stand up a warm second site (B) against the read-only standby,
