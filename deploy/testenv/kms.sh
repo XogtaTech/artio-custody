@@ -270,6 +270,8 @@ rotate build "${ROT[@]}" -watermark "$mark"
 rotate verify "${ROT[@]}" -sample 40 >/dev/null
 stop
 rotate swap "${ROT[@]}" -sample 40 -yes
+rotate rollback "${ROT[@]}" -yes -k1-version 1 # and forward again
+rotate swap "${ROT[@]}" -sample 40 -yes
 rotate smoke "${ROT[@]}" -sample 40 >/dev/null
 (hmacsvc -key-version 1) & PIDS+=($!); up listening "$W/hmacsvc.log" $!
 refuses "this is not the k_index the index was built with" tokenize tokenize "$DSNFILE" "$SHARDS"

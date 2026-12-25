@@ -68,7 +68,7 @@ var (
 	// skipped row." Two distinct PANs colliding under k2, or a bug producing
 	// duplicate values, means the v2 generation would map two cards to one
 	// token. Continuing past it is how a rotation corrupts an index quietly.
-	ErrUniqueViolation = errors.New("rotatesvc: unique violation during the v2 build")
+	ErrUniqueViolation = errors.New("rotatesvc: unique violation")
 
 	// ErrOrphanedMapping means a pan_index row has no vault row, so its PAN
 	// cannot be recovered and its v2 value cannot be computed.

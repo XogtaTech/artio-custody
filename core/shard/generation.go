@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // ErrReplaced means the shard files are not the ones this store was opened from:
@@ -23,6 +24,44 @@ var ErrLocked = errors.New("shard: a rotation has the shard directory")
 // It waits for whoever has it. The kernel gives it back when a process ends,
 // however it ends. release may be called again.
 func LockGeneration(dir string) (release func(), err error) { return lockDir(dir, true) }
+
+// movingFile is in the shard directory while its files and the index table may be of
+// different generations. Unlike the lock it outlives a rotation that was killed.
+const movingFile = "generation.moving"
+
+// ErrMoving means that a rotation was cut short with the shards moved and the table
+// not. A service that opened the pair would write the rows of one generation into the
+// shards of the other when it compacts.
+var ErrMoving = errors.New("shard: a swap or a rollback was cut short; run rotate swap or rotate rollback, whichever is to stand, before the service starts")
+
+// MarkMoving records that the files are about to move, Settled that files and table
+// belong together again, and CheckSettled returns ErrMoving in between. Their callers
+// hold LockGeneration.
+func MarkMoving(dir string) error {
+	f, err := os.OpenFile(filepath.Join(dir, movingFile), os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- the operator's shard directory
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close(), syncDir(dir))
+}
+
+// Settled ends what MarkMoving began.
+func Settled(dir string) error {
+	if err := os.Remove(filepath.Join(dir, movingFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// CheckSettled is described at MarkMoving.
+func CheckSettled(dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, movingFile)); err == nil {
+		return ErrMoving
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
 
 // replaced reports whether any shard file is another than the one opened.
 func replaced(shards []*Reader, paths []string) error {

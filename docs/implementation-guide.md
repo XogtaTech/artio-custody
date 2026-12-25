@@ -362,7 +362,13 @@ runbooks. `runall.sh` runs the whole sequence.
   has. A stop compacts; it does not touch the generation being built, nor the one
   that replaced its own. After `swap` it and `hmacsvc` start on the new `k_index`,
   without the dual-write flags: with the old ones it refuses.
-- If `verify` finds rows missing in v2 (a service was killed between its two
+- `rollback -k1-version <the retired one>` puts the old index back and takes the cards
+  first seen since the swap with it, each with the token it was given. Stop the
+  tokenize service first. To rotate again after that: a new `watermark`, `build`,
+  `verify`, `swap`.
+- A `swap` or `rollback` that was killed part way: run the same command again to finish
+  it, or the other to undo it. The tokenize service does not start until then.
+- If `verify` or `swap` finds rows missing in v2 (a service was killed between its two
   writes), run `build` again with a new `watermark`: it adds what is not there.
 - `rotate.sh` rehearses A1–B5 against the test environment, and
   `rotation-stops.sh` a stop at each step.

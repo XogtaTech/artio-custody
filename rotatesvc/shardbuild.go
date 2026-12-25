@@ -145,42 +145,21 @@ func (b *shardBuilder) abort() {
 // new one and rename it away.
 const nextSuffix = ".v2"
 
+// oldSuffix is on the shards a swap set aside.
+const oldSuffix = ".v1"
+
+// rename is a variable for the test, which stops a change at every one.
+var rename = os.Rename
+
 // PromoteShards renames the new generation into place. The caller holds
-// shard.LockGeneration until the tables are renamed as well, or this is undone.
+// shard.LockGeneration until the tables are renamed as well, or this is undone, and
+// has asked Swapped: only the tables say which generation the files should be of.
 //
 // Section 10.1 step B4: "Shard pointer first — that is an atomic swap of which
 // files are mmap'd, no database lock." The rename happens before the Postgres
 // swap because it is the cheaper half to reverse.
 func PromoteShards(dir string, partitions int) error {
-	// Verify the whole generation is present before moving any of it. A
-	// half-promoted shard set answers "not found" for the missing partitions,
-	// which mints duplicate tokens rather than raising an error.
-	for p := 0; p < partitions; p++ {
-		src := shard.ShardPath(dir, p, partitions) + nextSuffix
-		if _, err := os.Stat(src); err != nil {
-			return fmt.Errorf("rotatesvc: v2 shard for partition %d is missing; "+
-				"refusing to promote a partial generation: %w", p, err)
-		}
-	}
-
-	for p := 0; p < partitions; p++ {
-		src := shard.ShardPath(dir, p, partitions) + nextSuffix
-		dst := shard.ShardPath(dir, p, partitions)
-		old := dst + ".v1"
-
-		// Keep the v1 file under a suffix rather than deleting it. Section
-		// 10.1 keeps v1 shards until after the smoke test precisely so a
-		// rollback is a rename rather than a rebuild.
-		if _, err := os.Stat(dst); err == nil {
-			if err := os.Rename(dst, old); err != nil {
-				return fmt.Errorf("rotatesvc: setting aside v1 shard %d: %w", p, err)
-			}
-		}
-		if err := os.Rename(src, dst); err != nil {
-			return fmt.Errorf("rotatesvc: promoting v2 shard %d: %w", p, err)
-		}
-	}
-	return nil
+	return moveShards(dir, partitions, nextSuffix, oldSuffix)
 }
 
 // RollbackShards puts the v1 generation back.
@@ -188,18 +167,39 @@ func PromoteShards(dir string, partitions int) error {
 // Section 10.1's abort criteria: "Smoke test failure — flip pointer back,
 // rename back." This is that flip, under the same lock.
 func RollbackShards(dir string, partitions int) error {
-	for p := 0; p < partitions; p++ {
+	return moveShards(dir, partitions, oldSuffix, nextSuffix)
+}
+
+// moveShards makes the generation under one suffix live, and keeps the live one under
+// the other. It finishes a move, either way, that was killed: a partition whose file
+// has the other suffix already, and none with the first, has been moved. The caller
+// calls shard.Settled when the tables are of the same generation.
+func moveShards(dir string, partitions int, from, aside string) error {
+	has := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	// The whole generation has to be there before any of it moves. A shard set of two
+	// answers "not found" for the cards of the other one rather than raising an error.
+	for p := range partitions {
 		live := shard.ShardPath(dir, p, partitions)
-		old := live + ".v1"
-		if _, err := os.Stat(old); err != nil {
-			return fmt.Errorf("rotatesvc: no retained v1 shard for partition %d; "+
-				"rollback would need a rebuild from Postgres: %w", p, err)
+		if !has(live+from) && !(has(live) && has(live+aside)) {
+			return fmt.Errorf("rotatesvc: %s is missing, so the shards were left as they are; "+
+				"it would need a rebuild from Postgres", live+from)
 		}
-		if err := os.Rename(live, live+nextSuffix); err != nil {
-			return fmt.Errorf("rotatesvc: setting aside v2 shard %d: %w", p, err)
+	}
+	if err := shard.MarkMoving(dir); err != nil {
+		return fmt.Errorf("rotatesvc: %w", err)
+	}
+	for p := range partitions {
+		live := shard.ShardPath(dir, p, partitions)
+		if !has(live + from) {
+			continue
 		}
-		if err := os.Rename(old, live); err != nil {
-			return fmt.Errorf("rotatesvc: restoring v1 shard %d: %w", p, err)
+		if has(live) {
+			if err := rename(live, live+aside); err != nil {
+				return fmt.Errorf("rotatesvc: setting aside shard %d: %w", p, err)
+			}
+		}
+		if err := rename(live+from, live); err != nil {
+			return fmt.Errorf("rotatesvc: moving shard %d into place: %w", p, err)
 		}
 	}
 	return nil
@@ -212,7 +212,7 @@ func RollbackShards(dir string, partitions int) error {
 // have been premature.
 func DropRetainedShards(dir string, partitions int) error {
 	for p := 0; p < partitions; p++ {
-		old := shard.ShardPath(dir, p, partitions) + ".v1"
+		old := shard.ShardPath(dir, p, partitions) + oldSuffix
 		if err := os.Remove(old); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("rotatesvc: dropping retained v1 shard %d: %w", p, err)
 		}
