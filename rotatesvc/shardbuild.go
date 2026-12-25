@@ -168,23 +168,26 @@ var rename = os.Rename
 // Section 10.1 step B4: "Shard pointer first — that is an atomic swap of which
 // files are mmap'd, no database lock." The rename happens before the Postgres
 // swap because it is the cheaper half to reverse.
-func PromoteShards(dir string, partitions int) error {
-	return moveShards(dir, partitions, nextSuffix, oldSuffix)
+//
+// done says that the tables are of that generation already, so that a partition with
+// its live file alone has been moved, and the one before dropped.
+func PromoteShards(dir string, partitions int, done bool) error {
+	return moveShards(dir, partitions, nextSuffix, oldSuffix, done)
 }
 
 // RollbackShards puts the v1 generation back.
 //
 // Section 10.1's abort criteria: "Smoke test failure — flip pointer back,
 // rename back." This is that flip, under the same lock.
-func RollbackShards(dir string, partitions int) error {
-	return moveShards(dir, partitions, oldSuffix, nextSuffix)
+func RollbackShards(dir string, partitions int, done bool) error {
+	return moveShards(dir, partitions, oldSuffix, nextSuffix, done)
 }
 
 // moveShards makes the generation under one suffix live, and keeps the live one under
 // the other. It finishes a move, either way, that was killed: a partition whose file
 // has the other suffix already, and none with the first, has been moved. The caller
 // calls shard.Settled when the tables are of the same generation.
-func moveShards(dir string, partitions int, from, aside string) error {
+func moveShards(dir string, partitions int, from, aside string, done bool) error {
 	has := func(path string) bool { _, err := os.Stat(path); return err == nil }
 	// The whole generation has to be there before any of it moves. A shard set of two
 	// answers "not found" for the cards of the other one rather than raising an error.
@@ -194,7 +197,7 @@ func moveShards(dir string, partitions int, from, aside string) error {
 			return fmt.Errorf("rotatesvc: %s is there in three generations (%s and %s beside it), and moving one would write over another; "+
 				"nothing was moved", live, from, aside)
 		}
-		if !has(live+from) && !(has(live) && has(live+aside)) {
+		if !has(live+from) && !(has(live) && (done || has(live+aside))) {
 			return fmt.Errorf("rotatesvc: %s is missing, so the shards were left as they are; "+
 				"it would need a rebuild from Postgres", live+from)
 		}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/xogtatech/artio-custody/core/index"
 	"github.com/xogtatech/artio-custody/core/keys"
@@ -72,12 +73,58 @@ const rowsHash = `coalesce(bit_xor(hashtextextended(token_id || ':' || encode(to
 // written is the highest token_id of the live index below which no row can still
 // come. An insert has the table's lock from before it takes its id until it commits,
 // so once this has that lock, for a moment, every id there is has its row or never will.
+//
+// Like a swap it waits for that lock only a moment at a time, because new cards wait
+// behind it.
 func (r *Rotator) written(ctx context.Context) (id int64, err error) {
+	for deadline := time.Now().Add(r.cfg.RetryFor); ; {
+		if id, err = r.tryWritten(ctx); !isLockTimeout(err) {
+			return id, err
+		}
+		pause := pauseAfter(r.cfg.LockTimeout)
+		if time.Now().Add(pause).After(deadline) {
+			return 0, fmt.Errorf("rotatesvc: %s was never without a write under way for %v; the oldest is %s. End it, and verify again: %w",
+				r.cfg.V1Table, r.cfg.RetryFor, r.oldestWriter(ctx), err)
+		}
+		r.log.Warn("waiting for writes to end", "table", r.cfg.V1Table, "oldest", r.oldestWriter(ctx), "again_in", pause)
+		select {
+		case <-time.After(pause):
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+}
+
+// pauseAfter is how long to leave writes alone after waiting that long for a lock.
+func pauseAfter(lockTimeout time.Duration) time.Duration { return 4 * lockTimeout }
+
+func isLockTimeout(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "55P03"
+}
+
+// oldestWriter names the session that has written to the live index and not ended its
+// transaction the longest. It is for a message, so it says as much when it cannot tell.
+func (r *Rotator) oldestWriter(ctx context.Context) string {
+	var s string
+	if err := r.pool.QueryRow(ctx, `SELECT format('process %s of %s (%s, %s), since %s', a.pid, a.usename, a.application_name, a.state, a.xact_start::timestamptz(0))
+		FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+		WHERE l.relation = to_regclass($1) AND l.granted AND l.mode = 'RowExclusiveLock' AND a.pid <> pg_backend_pid()
+		ORDER BY a.xact_start LIMIT 1`, r.cfg.V1Table).Scan(&s); err != nil {
+		return "not known"
+	}
+	return s
+}
+
+func (r *Rotator) tryWritten(ctx context.Context) (id int64, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", r.cfg.LockTimeout.Milliseconds())); err != nil {
+		return 0, err
+	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf("LOCK TABLE %s IN SHARE ROW EXCLUSIVE MODE", r.cfg.V1Table)); err != nil {
 		return 0, fmt.Errorf("rotatesvc: %s: %w", r.cfg.V1Table, err)
 	}
@@ -362,7 +409,7 @@ func (r *Rotator) Swap(ctx context.Context, lockTimeout, retryFor time.Duration)
 
 		// While an attempt waits for a long query, writes wait behind it. So most of the
 		// time there is no attempt.
-		pause := 4 * lockTimeout
+		pause := pauseAfter(lockTimeout)
 		if errors.Is(err, ErrVerificationFailed) {
 			pause = time.Second
 		}

@@ -28,13 +28,23 @@ func TestNothingIsBuiltOrMovedOverAGeneration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for what, move := range map[string]func(string, int) error{"swap": PromoteShards, "rollback": RollbackShards} {
-		if err := move(dir, 1); err == nil {
+	for what, move := range map[string]func(string, int, bool) error{"swap": PromoteShards, "rollback": RollbackShards} {
+		if err := move(dir, 1, false); err == nil {
 			t.Errorf("%s: moved one of three generations over another", what)
 		}
 	}
 	if b, _ := os.ReadFile(live + oldSuffix); string(b) != "x.v1" {
 		t.Error("the old generation was written over")
+	}
+	// The live file alone is a generation that is missing, or, after drop-v1, all there is.
+	if err := errors.Join(os.Remove(live+oldSuffix), os.Remove(live+nextSuffix)); err != nil {
+		t.Fatal(err)
+	}
+	if err := PromoteShards(dir, 1, false); err == nil {
+		t.Error("promoted a generation that is not there")
+	}
+	if err := PromoteShards(dir, 1, true); err != nil {
+		t.Errorf("after drop-v1: %v", err)
 	}
 }
 
@@ -43,7 +53,7 @@ func TestNothingIsBuiltOrMovedOverAGeneration(t *testing.T) {
 func TestAMoveOfTheShardsCutShortIsFinished(t *testing.T) {
 	const partitions = 4
 	killed := errors.New("killed")
-	moves := map[string]func(string, int) error{"swap": PromoteShards, "rollback": RollbackShards}
+	moves := map[string]func(string, int, bool) error{"swap": PromoteShards, "rollback": RollbackShards}
 	// Which generation each file is of, before and after.
 	files := func(dir string) (live, old, next string) {
 		read := func(suffix string) (s string) {
@@ -69,7 +79,7 @@ func TestAMoveOfTheShardsCutShortIsFinished(t *testing.T) {
 					}
 				}
 				if what == "rollback" {
-					if err := PromoteShards(dir, partitions); err != nil {
+					if err := PromoteShards(dir, partitions, false); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -80,12 +90,12 @@ func TestAMoveOfTheShardsCutShortIsFinished(t *testing.T) {
 					}
 					return os.Rename(from, to)
 				}
-				err := moves[what](dir, partitions)
+				err := moves[what](dir, partitions, false)
 				rename = os.Rename
 				if at < 2*partitions && !errors.Is(err, killed) {
 					t.Fatalf("%s killed at %d: %v", what, at, err)
 				}
-				if err := moves[then](dir, partitions); err != nil {
+				if err := moves[then](dir, partitions, false); err != nil {
 					t.Errorf("%s killed after %d renames, and then %s: %v", what, at, then, err)
 					continue
 				}
