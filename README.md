@@ -366,6 +366,8 @@ go run ./gateway/cmd/gateway -addr 127.0.0.1:8080 \
   start where memory cannot be locked, vaultsvc, tokenize and the gateway
   refuse to serve without TLS, and tokenize refuses to assign without a
   confirmed synchronous standby.
+- **A 503 for new cards right after a standby reconnects is normal, once.** It has
+  to show that it follows before it counts. Send the request again.
 - **Observability.** `-admin-addr` (or `ADMIN_ADDR`) serves `/metrics`, `/live`
   and `/ready`. Tracing starts when `OTEL_EXPORTER_OTLP_ENDPOINT` is set;
   `LOG_FORMAT=text` gives plain logs. hmacsvc has no listener and logs text on

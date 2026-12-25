@@ -200,7 +200,6 @@ jobs:
       - name: make test-dr
         run: make test-dr
 
-<<<<<<< HEAD
       # k_index and the DEK in a real Vault Transit: the move from Vault's KV,
       # wrong files, an outage, both rotations, a failover. A pair of its own,
       # because it promotes the standby.
@@ -208,10 +207,9 @@ jobs:
         run: |
           sudo prlimit --pid $$ --memlock=unlimited:unlimited
           make dr-up test-kms
-=======
+
       - name: make test-older-image
         run: make test-older-image
->>>>>>> origin/gate-reads-positions
 
       - name: Container logs on failure
         if: failure()
