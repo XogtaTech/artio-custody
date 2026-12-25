@@ -94,7 +94,6 @@ func run() error {
 		logLevel          = flag.String("log-level", "info", "debug, info, warn or error")
 	)
 	custody := keycustody.Register(flag.CommandLine, keys.PurposeIndex)
-	custody.RegisterVaultID()
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
