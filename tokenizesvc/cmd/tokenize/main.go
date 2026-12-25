@@ -269,6 +269,15 @@ func run() error {
 	}
 	defer shards.Close()
 
+	// Before one is answered from them, and while nothing but the files is looked at.
+	if err := store.CheckHistory(ctx, shards); err != nil {
+		if errors.Is(err, pgstore.ErrOtherHistory) {
+			return fmt.Errorf("refusing to start: %w. Move the files in %s away, run `tok-shardinit` for that directory, and start again: "+
+				"the index is then read from the database", err, *shardDir)
+		}
+		return err
+	}
+
 	if missing := shards.MissingPartitions(); len(missing) > 0 {
 		log.Warn("some partitions have no shard file; "+
 			"everything in them resolves from the delta until the next compaction",

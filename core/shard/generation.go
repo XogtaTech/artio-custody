@@ -97,3 +97,16 @@ func (s *Store) Watermark() int64 {
 	}
 	return least
 }
+
+// Extent is up to which token_id any shard was written, and how many mappings all of them
+// hold.
+func (s *Store) Extent() (watermark, mappings int64) {
+	s.genMu.RLock()
+	defer s.genMu.RUnlock()
+	for _, r := range s.shards {
+		if r != nil {
+			watermark, mappings = max(watermark, r.Watermark()), mappings+int64(r.Len())
+		}
+	}
+	return watermark, mappings
+}
