@@ -21,6 +21,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/gcmsiv"
 	"github.com/xogtatech/artio-custody/core/index"
 	"github.com/xogtatech/artio-custody/core/keys"
+	"github.com/xogtatech/artio-custody/core/token"
 )
 
 // The two kinds of key, by the names core gives them.
@@ -238,6 +239,98 @@ func Unproved(ctx context.Context, db DB) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// Key is a key of the vault, as whoever makes or changes a key set has it.
+type Key struct {
+	Kind     string
+	Version  int
+	Material []byte
+}
+
+func (k Key) String() string { return fmt.Sprintf("%s.%d", k.Kind, k.Version) }
+
+// Fits is an error if a key is not what the database has under its number: the value
+// recorded for it, and for a DEK the rows as well. used is whether anything is under it.
+func Fits(ctx context.Context, db DB, k Key) (check []byte, used bool, err error) {
+	if check, err = CheckValue(k.Kind, k.Material); err != nil {
+		return nil, false, err
+	}
+	if err := Compare(ctx, db, k.Kind, k.Version, check, false); err != nil {
+		return nil, false, err
+	}
+	if k.Kind == Index {
+		err = db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM index_key_check c, `+indexes+`
+			WHERE c.generation = to_regclass(t)::oid AND c.check_hmac = $1)`, check).Scan(&used)
+		return check, used, explain(err)
+	}
+	aead, err := gcmsiv.New(k.Material)
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := db.Query(ctx, `SELECT token, pan_ct FROM vault WHERE dek_version = $1 LIMIT 100`, k.Version)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var tok, ct []byte
+		if err := rows.Scan(&tok, &ct); err != nil {
+			return nil, false, err
+		}
+		if len(tok) != token.Len {
+			return nil, false, errors.New("keyversions: a row's token is not the length the schema gives it")
+		}
+		nonce := token.Token(tok).Nonce()
+		card, err := aead.Open(nil, nonce[:], ct, nil)
+		if err != nil {
+			return nil, false, fmt.Errorf("keyversions: %s does not open a card that is recorded under it: it is not the key that sealed it", k)
+		}
+		clear(card)
+		used = true
+	}
+	return check, used, rows.Err()
+}
+
+// Cover is an error if anything in the database is under a key that is not among these, or
+// if one of them is not what the database has under its number. It is asked before these
+// are the only ones there are, and reads the whole vault.
+func Cover(ctx context.Context, db DB, held []Key) error {
+	unknown, err := Unproved(ctx, db)
+	if err != nil {
+		return err
+	}
+	if len(unknown) > 0 {
+		return fmt.Errorf("keyversions: %s has cards, and nothing says which k_index it was built with: `rotate prove` records it", unknown[0])
+	}
+	var deks []int
+	var checks [][]byte
+	for _, k := range held {
+		check, _, err := Fits(ctx, db, k)
+		if err != nil {
+			return err
+		}
+		if k.Kind == DEK {
+			deks = append(deks, k.Version)
+		} else {
+			checks = append(checks, check)
+		}
+	}
+	var version int
+	err = db.QueryRow(ctx, `SELECT dek_version FROM vault WHERE dek_version <> ALL ($1) LIMIT 1`, deks).Scan(&version)
+	if err == nil {
+		return fmt.Errorf("keyversions: cards are sealed under dek.%d, which is not among these keys", version)
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	var table string
+	err = db.QueryRow(ctx, `SELECT t FROM index_key_check c, `+indexes+` WHERE c.generation = to_regclass(t)::oid AND c.check_hmac <> ALL ($1) LIMIT 1`, checks).Scan(&table)
+	if err == nil {
+		return fmt.Errorf("keyversions: %s was built with a k_index that is not among these keys", table)
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return explain(err)
+	}
+	return nil
 }
 
 // ErrInUse means a version is the one new cards are sealed under, as far as the database

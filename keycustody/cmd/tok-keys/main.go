@@ -8,8 +8,12 @@
 //
 // "set init" and match read the present custody as the services do: Vault KV with the
 // -from-vault-* flags, or -from-key-file, and in it the versions named with -from. They
-// change nothing there. match exits 0 only if it opened every key in the set now and
-// they are the same ones, which is what the other copy may be destroyed on.
+// change nothing there. match exits 0 only if it opened every key in the set now, they are
+// the same ones, and the vault's database (-dsn-file) has nothing under any other, which is
+// what the other copy may be destroyed on.
+//
+// What changes the keys a vault has asks that database first, and tells it: which numbers
+// were used, and what is still under a key.
 package main
 
 import (
@@ -22,8 +26,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/netproxy"
@@ -43,7 +45,7 @@ func main() {
 	}
 }
 
-const usage = "usage: tok-keys set <command> ... | match -key-set DIR -from KEY.VERSION... -from-vault-addr ..."
+const usage = "usage: tok-keys set <command> ... | match -key-set DIR -dsn-file FILE -from KEY.VERSION... -from-vault-addr ..."
 
 // present is the custody there was, and which keys in it are the vault's.
 type present struct {
@@ -126,14 +128,18 @@ func run(args []string) error {
 		// On an approver's machine there may be no memory protection to have. What it
 		// holds for a moment is the approver's own key.
 		from := present{dev: len(args) > 1 && strings.HasPrefix(args[1], "approve")}
-		vaultID, dsnFile := "", ""
+		if err := oneKind(args[1:]); err != nil {
+			return err
+		}
+		vaultID, data := "", &database{log: log}
+		defer data.close()
 		return set.Command{
 			Program: "tok-keys set", Kinds: keycustody.Kinds, Log: log,
 			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 			Flags: func(fs *flag.FlagSet) {
 				from.flags(fs)
+				data.flags(fs)
 				fs.StringVar(&vaultID, "vault-id", "", "with init, which vault the keys are for (SELECT vault_id FROM custody_vault)")
-				fs.StringVar(&dsnFile, "dsn-file", "", "with remove, the file with the DSN of the vault's database, which is asked what still needs a key")
 			},
 			Before: func() error { _, err := hygiene.MustApply(from.dev); return err },
 			New: func(string) ([]byte, error) {
@@ -141,30 +147,33 @@ func run(args []string) error {
 				_, err := rand.Read(k)
 				return k, err
 			},
-			Needed: func(ctx context.Context, n set.Key, key []byte) (bool, error) {
-				dsn, err := keys.ReadSecretFile(dsnFile)
-				if err != nil {
-					return true, fmt.Errorf("-dsn-file: %w", err)
-				}
-				db, err := pgxpool.New(ctx, string(dsn))
-				if err != nil {
-					return true, err
-				}
-				defer db.Close()
-				return keycustody.Needed(ctx, db, n, key)
-			},
 			Plain: func(ctx context.Context) (string, set.Keys, error) {
 				if vaultID == "" {
 					return "", nil, errors.New("-vault-id is needed: every wrapped key is bound to its vault")
 				}
 				got, err := from.open(ctx, log)
+				if err == nil {
+					if err = data.covers(ctx, vaultID, got); err != nil {
+						got.Clear()
+						got = nil
+					}
+				}
 				return vaultID, got, err
 			},
+			Highest:     data.highest,
+			Needed:      data.needed,
+			Disposable:  data.disposable,
+			StillNeeded: data.stillNeeded,
+			Activating:  data.activating,
+			PlainIs:     "the custody they were in before the key set, Vault's KV or a key file",
 		}.Run(ctx, args[1:])
 	case "match":
 		var from present
+		data := &database{log: log}
+		defer data.close()
 		fs := flag.NewFlagSet("tok-keys match", flag.ContinueOnError)
 		from.flags(fs)
+		data.flags(fs)
 		dir := fs.String("key-set", "", "the directory of the key set in use")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -180,7 +189,7 @@ func run(args []string) error {
 			return err
 		}
 		defer plain.Clear()
-		_, sealed, err := set.OpenCurrent(ctx, log, *dir)
+		vaultID, sealed, err := set.OpenCurrent(ctx, log, *dir)
 		if err != nil {
 			return err
 		}
@@ -188,8 +197,31 @@ func run(args []string) error {
 		if err := keycustody.Match(plain, sealed); err != nil {
 			return err
 		}
+		// A key that both lack is as gone as the copy that is destroyed next.
+		if err := data.covers(ctx, vaultID, sealed); err != nil {
+			return err
+		}
 		fmt.Printf("%d keys, each the same in the set and where it was\n", len(plain))
 		return nil
 	}
 	return errors.New(usage)
+}
+
+// oneKind refuses a check of both keys in one process. Nothing but a change and a rotation
+// has them together, and a check is what a timer runs.
+func oneKind(args []string) error {
+	if len(args) == 0 || args[0] != "check" {
+		return nil
+	}
+	kinds := 0
+	for _, a := range args[1:] {
+		name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if strings.HasPrefix(a, "-") && name == "kind" {
+			kinds++
+		}
+	}
+	if kinds != 1 {
+		return errors.New("check needs one -kind: run it once for k_index and once for dek, so that no process has both keys")
+	}
+	return nil
 }

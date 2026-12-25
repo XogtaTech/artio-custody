@@ -203,6 +203,9 @@ func (c *Client) exchange(dstA, dstB []index.Key, req []byte, keyA, keyB uint16)
 	if err != nil {
 		return err
 	}
+	if status == StatusVersion {
+		return fmt.Errorf("%w: v%d for the index, v%d for the next one, and 0 is none", StatusError{Status: status}, keyA, keyB)
+	}
 	if status != StatusOK {
 		return StatusError{Status: status}
 	}

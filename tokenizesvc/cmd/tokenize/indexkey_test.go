@@ -434,5 +434,5 @@ func TestAnInstalledVaultIsProvedAndGoesOn(t *testing.T) {
 	}
 	e.stop("tokenize")
 	e.hmacsvc("-key-version", "2")
-	refused("not the k_index the index was built with")
+	refused("does not have the k_index version asked for")
 }
