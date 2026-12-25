@@ -22,8 +22,8 @@ type Hash func(pans [][]byte) ([]index.Key, error)
 type Proof struct{ Cards, Same int }
 
 // AlongIDs is how many cards Prove takes evenly along token_id. A service on the wrong key
-// leaves its rows next to each other there, so a run of more than one in this many of all
-// rows is always met.
+// leaves its rows next to each other there, so a run that spans more than one part in this
+// many of all ids is always met.
 const AlongIDs = 512
 
 // Version is the number of the key that a Hash used, asked for after it.
