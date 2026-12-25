@@ -410,9 +410,9 @@ func TestAnInstalledVaultIsProvedAndGoesOn(t *testing.T) {
 			t.Fatalf("err = %v, want %q\n%s", err, why, out)
 		}
 	}
-	prove := func() (string, error) {
-		out, err := program(filepath.Join(e.bin, "rotate"), "prove", "-dev-allow-unreplicated", "-dsn-file", filepath.Join(e.dir, "dsn"), "-partitions", "8",
-			"-key-file", e.file("dek-alone", "dek:1:"+dek+"\n"), "-hmac-socket", filepath.Join(e.dir, "h.sock"), "-dev-allow-unprotected-memory").CombinedOutput()
+	prove := func(also ...string) (string, error) {
+		out, err := program(filepath.Join(e.bin, "rotate"), append([]string{"prove", "-dev-allow-unreplicated", "-dsn-file", filepath.Join(e.dir, "dsn"), "-partitions", "8",
+			"-key-file", e.file("dek-alone", "dek:1:"+dek+"\n"), "-hmac-socket", filepath.Join(e.dir, "h.sock"), "-dev-allow-unprotected-memory"}, also...)...).CombinedOutput()
 		return string(out), err
 	}
 
@@ -421,10 +421,17 @@ func TestAnInstalledVaultIsProvedAndGoesOn(t *testing.T) {
 	if out, err := prove(); err == nil || !strings.Contains(out, "none of 3 cards") {
 		t.Errorf("the wrong key: %v\n%s", err, out)
 	}
+	// One line for each of the three, none of which has a row under this key.
+	if out, err := prove("-all", "-misplaced"); err == nil || strings.Count(out, ",,,\n") != 3 || !strings.Contains(out, "3 of 3 rows were written under another k_index") {
+		t.Errorf("every card on the wrong key: %v\n%s", err, out)
+	}
 	refused("rotate prove")
 
 	e.hmacsvc("-key-version", "1")
 	refused("rotate prove")
+	if out, err := prove("-all"); err != nil || !strings.Contains(out, "every one of 3 cards") {
+		t.Errorf("every card: %v\n%s", err, out)
+	}
 	if out, err := prove(); err != nil || !strings.Contains(out, "3 cards") {
 		t.Fatalf("%v\n%s", err, out)
 	}

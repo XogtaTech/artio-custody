@@ -405,7 +405,7 @@ the card; joins on the token miss each other. There is no command that repairs t
 
 1. Leave `tokenize` stopped; detokenizing goes on. Neither key is right for every row, and each start on one of
    them would give the cards under the other one more token.
-2. Find which key has the most rows: `rotate prove -all -misplaced <new file>` once with
+2. Find which key has the most rows: `rotate prove -all -misplaced > <file>` once with
    each `k_index` version in `hmacsvc`. The one with few misplaced rows is the live one.
 3. That file has a line for each row the other key wrote: `token_id`, `created_at` and
    token, and in the last three columns the same for the row its card has under the live
