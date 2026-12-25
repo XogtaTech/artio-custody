@@ -90,7 +90,7 @@ func newEstate(t *testing.T) *estate {
 	}
 
 	for name, pkg := range map[string]string{"hmacsvc": "hmacsvc", "vaultsvc": "vaultsvc", "tokenize": "tokenizesvc", "shardinit": "core"} {
-		out, err := exec.Command("go", "build", "-o", filepath.Join(e.bin, name), "github.com/xogtatech/artio-custody/"+pkg+"/cmd/"+name).CombinedOutput() // #nosec G204 -- this repository's own programs
+		out, err := program("go", "build", "-o", filepath.Join(e.bin, name), "github.com/xogtatech/artio-custody/"+pkg+"/cmd/"+name).CombinedOutput()
 		if err != nil {
 			t.Fatalf("building %s: %v\n%s", name, err, out)
 		}
@@ -102,10 +102,15 @@ func newEstate(t *testing.T) *estate {
 	if err := os.Mkdir(filepath.Join(dir, "shards"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(filepath.Join(e.bin, "shardinit"), "-dir", filepath.Join(dir, "shards"), "-partitions", "8").CombinedOutput(); err != nil {
+	if out, err := program(filepath.Join(e.bin, "shardinit"), "-dir", filepath.Join(dir, "shards"), "-partitions", "8").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	return e
+}
+
+// program is a command of this repository's own, or the go tool: the test names them all.
+func program(name string, args ...string) *exec.Cmd {
+	return exec.Command(name, args...) // #nosec G204 // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- test only: the programs it has just built, by names written here
 }
 
 func (e *estate) file(name, content string) string {
@@ -128,10 +133,10 @@ func (e *estate) start(name, until string, args ...string) {
 		e.t.Fatal(err)
 	}
 	defer log.Close()
-	cmd := exec.Command(filepath.Join(e.bin, name), append(args, "-dev-allow-unprotected-memory")...) // #nosec G204 -- as above
-	if name == "tokenize" {
-		cmd = exec.Command(filepath.Join(e.bin, name), args...) // #nosec G204 -- as above
+	if name != "tokenize" { // which holds no key
+		args = append(args, "-dev-allow-unprotected-memory")
 	}
+	cmd := program(filepath.Join(e.bin, name), args...)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		e.t.Fatal(err)
