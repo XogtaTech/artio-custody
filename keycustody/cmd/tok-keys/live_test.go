@@ -38,7 +38,18 @@ if [ "$1" = var ]; then printf '%s\n' "${!2}"; else "$@"; fi`, "bash", filepath.
 
 func (k *liveKMS) run(args ...string) string {
 	k.t.Helper()
-	out, err := k.cmd(k.t.Context(), args...).CombinedOutput()
+	// Into a file: a simulated cloud goes on running with what it was given, and a pipe would
+	// be waited for until that ends.
+	said := filepath.Join(k.work, "said")
+	f, err := os.Create(said)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	defer f.Close()
+	cmd := k.cmd(k.t.Context(), args...)
+	cmd.Stdout, cmd.Stderr = f, f
+	err = cmd.Run()
+	out, _ := os.ReadFile(said)
 	if err != nil {
 		k.t.Fatalf("%s %v: %v\n%s", k.name, args, err, out)
 	}

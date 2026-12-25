@@ -251,7 +251,7 @@ test-kms-switch:
 	@cd keycustody && $(GO) mod download
 	TOKENIZATION_KMS_FROM=$(FROM) TOKENIZATION_KMS_TO=$(TO) \
 	TOKENIZATION_KMS_TESTENV="$$(cd keycustody && $(GO) list -m -f '{{.Dir}}' github.com/xogtatech/artio-keyring/kms)/testenv" \
-		$(KEYS_TEST) -timeout 15m -run TestLiveSwitch
+		$(KEYS_TEST) -timeout 8m -run TestLiveSwitch
 
 # A clean stop of tokenize at each step of a k_index rotation, and hmacsvc started again
 # under a running tokenize.
