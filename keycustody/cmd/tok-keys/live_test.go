@@ -24,6 +24,7 @@ type liveKMS struct {
 // cmd is one of the script's functions, or "var" and one of its variables, to print.
 func (k *liveKMS) cmd(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := program(ctx, "bash", append([]string{"-c", `set -euo pipefail
+umask 077
 die() { echo "FAIL $*" >&2; exit 1; }
 KMS_KEYS=(custody-index custody-dek custody-approver)
 KMS_GRANTS=("custodian custody-index create" "custodian custody-dek create" "hmac custody-index open" "vault custody-dek open"

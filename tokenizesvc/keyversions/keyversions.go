@@ -238,7 +238,8 @@ func Needed(ctx context.Context, db DB, kind string, version int) (needed bool, 
 		if err == nil && !needed {
 			var unknown []string
 			if unknown, err = Unproved(ctx, db); len(unknown) > 0 {
-				err = fmt.Errorf("%s has cards, and nothing says which k_index it was built with: `rotate prove` records it", unknown[0])
+				err = fmt.Errorf("%s has cards, and nothing says which k_index it was built with. For the live index and the next one `rotate prove` records it; "+
+					"a retired one goes with `rotate drop-v1`", unknown[0])
 			}
 		}
 	}
@@ -264,7 +265,11 @@ func Unproved(ctx context.Context, db DB) ([]string, error) {
 			return nil, err
 		}
 		var cards bool
-		if err := db.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s)`, t)).Scan(&cards); err != nil {
+		// The finding is false: nothing from outside is in the statement. t is the name of a
+		// table in pg_class, chosen by the pattern in indexes, which has letters, digits and
+		// underscores alone, and CheckIdentifier refuses any other. A table cannot be a parameter.
+		query := fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s)`, t) // nosemgrep: go.lang.security.audit.database.string-formatted-query.string-formatted-query
+		if err := db.QueryRow(ctx, query).Scan(&cards); err != nil {
 			return nil, err
 		}
 		if cards {

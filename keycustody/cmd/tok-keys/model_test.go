@@ -504,7 +504,7 @@ var steps = []step{
 // refused is a removal that the vault still needs the key for, or that is of the last or
 // the newest one.
 func refused(err error) bool {
-	for _, why := range []string{"still need", "is not an older version", "new cards are sealed under this one", "again"} {
+	for _, why := range []string{"still need", "is not an older version", "new cards are sealed under this one", "again", "nothing says which k_index"} {
 		if strings.Contains(err.Error(), why) {
 			return true
 		}
@@ -566,10 +566,13 @@ func (m *model) older(shards bool) {
 	lacks := []string{}
 	newer := m.db
 	m.use(db)
-	for _, kind := range []string{"dek", "k_index"} {
+	for kind, needs := range map[string]string{
+		"dek":     "SELECT EXISTS (SELECT 1 FROM key_version WHERE kind = 'dek' AND version = $1 AND used AND NOT retired)",
+		"k_index": "SELECT EXISTS (SELECT 1 FROM key_version k JOIN index_key_check c ON c.check_hmac = k.check_value WHERE k.version = $1 AND c.generation = 'pan_index'::regclass::oid)",
+	} {
 		have := m.versions(kind)
-		for v := 1; v <= 40; v++ {
-			if !slices.Contains(have, v) && m.sql("SELECT EXISTS (SELECT 1 FROM key_version WHERE kind = $1 AND version = $2 AND used AND NOT retired)", kind, v) == true {
+		for v := 1; v <= 60; v++ {
+			if !slices.Contains(have, v) && m.sql(needs, v) == true {
 				lacks = append(lacks, fmt.Sprintf("%s.%d", kind, v))
 			}
 		}
