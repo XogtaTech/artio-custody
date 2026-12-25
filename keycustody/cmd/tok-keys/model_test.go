@@ -279,6 +279,12 @@ var steps = []step{
 
 	{"new dek", func(m *model) bool { return !m.newer() }, func(m *model) {
 		m.ok(m.change("add", append([]string{"-kind", "dek"}, m.custodians()...)...))
+		// A service that is started again then neither fails nor begins with the new one.
+		m.restart("vaultsvc")
+		m.issue(1)
+		if !m.newer() {
+			m.fail("a card is sealed under a DEK that nobody has begun to use")
+		}
 	}},
 	// The new DEK begins: the rows move to it, while a vault service that was not told goes
 	// on sealing under the old one. Then the old one is removed, or must not be.

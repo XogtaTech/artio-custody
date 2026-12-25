@@ -6,7 +6,8 @@ toolchain go1.26.12
 
 require (
 	github.com/jackc/pgx/v5 v5.12.0
-	github.com/xogtatech/artio-custody/core v1.6.5-0.20261225040859-81c357638fbf
+	github.com/xogtatech/artio-custody/core v1.6.5-0.20261225084306-b94711f83ca1
+	github.com/xogtatech/artio-custody/tokenizesvc v1.6.6-0.20261225084306-b94711f83ca1
 	github.com/xogtatech/artio-keyring/core v1.6.4
 	github.com/xogtatech/artio-keyring/kms v0.0.0-20261225082904-1d8ac2a353bb
 )
