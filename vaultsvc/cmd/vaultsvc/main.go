@@ -371,6 +371,7 @@ func run() error {
 			log.Warn("replication gate disabled — a failover can bring rows back under the DEK this moves away from")
 			gate = gate.AllowUnreplicated()
 		}
+		// Not under the deadline of the start: this takes as long as the vault is large.
 		return rotate(context.Background(), log, vault, keyset, rotateRun{
 			settled: gate.RequireSynchronousReplication,
 			from:    *rotateFrom, operator: *rotateOperator,
