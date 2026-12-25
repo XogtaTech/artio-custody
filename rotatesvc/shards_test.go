@@ -8,6 +8,36 @@ import (
 	"github.com/xogtatech/artio-custody/core/shard"
 )
 
+// A build in the middle of a swap would put its files under the suffix of ones still
+// to be moved, and the swap would then write the new generation over the old one.
+func TestNothingIsBuiltOrMovedOverAGeneration(t *testing.T) {
+	dir := t.TempDir()
+	b, err := newShardBuilder(dir, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := shard.MarkMoving(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.finish(); !errors.Is(err, shard.ErrMoving) {
+		t.Errorf("finish = %v, want ErrMoving", err)
+	}
+	live := shard.ShardPath(dir, 0, 1)
+	for _, s := range []string{"", oldSuffix, nextSuffix} {
+		if err := os.WriteFile(live+s, []byte("x"+s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for what, move := range map[string]func(string, int) error{"swap": PromoteShards, "rollback": RollbackShards} {
+		if err := move(dir, 1); err == nil {
+			t.Errorf("%s: moved one of three generations over another", what)
+		}
+	}
+	if b, _ := os.ReadFile(live + oldSuffix); string(b) != "x.v1" {
+		t.Error("the old generation was written over")
+	}
+}
+
 // A swap or a rollback killed at any rename is finished by running it again, and
 // undone by running the other.
 func TestAMoveOfTheShardsCutShortIsFinished(t *testing.T) {

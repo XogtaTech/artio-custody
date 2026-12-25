@@ -63,6 +63,10 @@ func run(dir string, partitions int, watermark int64) error {
 		return fmt.Errorf("creating %s: %w", dir, err)
 	}
 
+	if err := shard.CheckSettled(dir); err != nil {
+		return err
+	}
+
 	created, skipped := 0, 0
 	for p := 0; p < partitions; p++ {
 		path := shard.ShardPath(dir, p, partitions)

@@ -44,6 +44,8 @@ type Checksum struct {
 	MinID    int64
 	MaxID    int64
 	Distinct int64
+	// Hash is over every row's token_id and token, in no order.
+	Hash int64
 }
 
 func (c Checksum) String() string {
@@ -51,18 +53,38 @@ func (c Checksum) String() string {
 		c.Table, c.Count, c.SumID, c.MinID, c.MaxID, c.Distinct)
 }
 
-// Checksum computes the aggregate for one generation.
-func (r *Rotator) Checksum(ctx context.Context, table string) (Checksum, error) {
+// Checksum computes the aggregate for one generation, of its rows up to a token_id.
+func (r *Rotator) Checksum(ctx context.Context, table string, upTo int64) (Checksum, error) {
 	c := Checksum{Table: table}
 	sql := fmt.Sprintf(`
 		SELECT count(*), coalesce(sum(token_id),0), coalesce(min(token_id),0),
-		       coalesce(max(token_id),0), count(DISTINCT token)
-		FROM %s`, table)
-	if err := r.pool.QueryRow(ctx, sql).
-		Scan(&c.Count, &c.SumID, &c.MinID, &c.MaxID, &c.Distinct); err != nil {
+		       coalesce(max(token_id),0), count(DISTINCT token), `+rowsHash+`
+		FROM %s WHERE token_id <= $1`, table)
+	if err := r.pool.QueryRow(ctx, sql, upTo).
+		Scan(&c.Count, &c.SumID, &c.MinID, &c.MaxID, &c.Distinct, &c.Hash); err != nil {
 		return c, fmt.Errorf("rotatesvc: checksumming %s: %w", table, err)
 	}
 	return c, nil
+}
+
+const rowsHash = `coalesce(bit_xor(hashtextextended(token_id || ':' || encode(token, 'hex'), 0)), 0)`
+
+// written is the highest token_id of the live index below which no row can still
+// come. An insert has the table's lock from before it takes its id until it commits,
+// so once this has that lock, for a moment, every id there is has its row or never will.
+func (r *Rotator) written(ctx context.Context) (id int64, err error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, fmt.Sprintf("LOCK TABLE %s IN SHARE ROW EXCLUSIVE MODE", r.cfg.V1Table)); err != nil {
+		return 0, fmt.Errorf("rotatesvc: %s: %w", r.cfg.V1Table, err)
+	}
+	if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT coalesce(max(token_id), 0) FROM %s", r.cfg.V1Table)).Scan(&id); err != nil {
+		return 0, fmt.Errorf("rotatesvc: %s: %w", r.cfg.V1Table, err)
+	}
+	return id, nil
 }
 
 // VerifyReport is the outcome of the gate.
@@ -88,15 +110,22 @@ type VerifyReport struct {
 //     both generations is the only check that tests the actual mapping.
 //
 // sampleSize of zero skips the round-trip, which is a mistake outside tests.
+//
+// It compares the rows there are when it begins. Those that come after are compared
+// by Swap, with writes stopped.
 func (r *Rotator) Verify(ctx context.Context, sampleSize int) (VerifyReport, error) {
 	start := time.Now()
 	var rep VerifyReport
 
-	v1, err := r.Checksum(ctx, r.cfg.V1Table)
+	upTo, err := r.written(ctx)
 	if err != nil {
 		return rep, err
 	}
-	v2, err := r.Checksum(ctx, r.cfg.V2Table)
+	v1, err := r.Checksum(ctx, r.cfg.V1Table, upTo)
+	if err != nil {
+		return rep, err
+	}
+	v2, err := r.Checksum(ctx, r.cfg.V2Table, upTo)
 	if err != nil {
 		return rep, err
 	}
@@ -121,6 +150,9 @@ func (r *Rotator) Verify(ctx context.Context, sampleSize int) (VerifyReport, err
 		rep.Mismatch = append(rep.Mismatch,
 			fmt.Sprintf("distinct tokens: v1 has %d, v2 has %d", v1.Distinct, v2.Distinct))
 	}
+	if v1.Hash != v2.Hash {
+		rep.Mismatch = append(rep.Mismatch, "a token_id has one token in v1 and another in v2")
+	}
 
 	if sampleSize > 0 {
 		n, mismatches, err := r.sampledRoundTrip(ctx, sampleSize)
@@ -140,6 +172,7 @@ func (r *Rotator) Verify(ctx context.Context, sampleSize int) (VerifyReport, err
 		return rep, fmt.Errorf("%w: %v", ErrVerificationFailed, rep.Mismatch)
 	}
 
+	r.verified = upTo
 	r.log.Info("verification gate passed",
 		"rows", v1.Count, "sampled_round_trips", rep.Sampled, "duration", rep.Duration)
 	return rep, nil
@@ -258,9 +291,10 @@ func (r *Rotator) Tables(ctx context.Context) (retired, next bool, err error) {
 	return retired, next, nil
 }
 
-// Swapped is whether the tables are: the retired one is there and the next one is not.
-// Both there is a rotation begun while the one before is still kept, which has no
-// name left to retire the live table to.
+// Swapped is whether the live table is of the generation a rotation swaps to: there
+// is no next one any more. The retired one may have been dropped since. Both there is
+// a rotation begun while the one before is still kept, which has no name left to retire
+// the live table to.
 func (r *Rotator) Swapped(ctx context.Context) (bool, error) {
 	retired, next, err := r.Tables(ctx)
 	if err != nil {
@@ -270,14 +304,14 @@ func (r *Rotator) Swapped(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("rotatesvc: there are both %s_v1, which an earlier rotation retired, and %s; "+
 			"finish the earlier one with drop-v1 first", r.cfg.V1Table, r.cfg.V2Table)
 	}
-	return retired, nil
+	return !next, nil
 }
 
 // Swap renames the two generations, at step B4.
 //
-// With writes stopped it counts both again first. The gate's verdict can be old by
-// then: a card whose write to the first index went through and to the second did not
-// has a token since that the second one does not know, and would get another.
+// Once nothing can write it compares the rows since the gate first. A card whose write
+// to the first index went through and to the second did not has a token by now that the
+// second one does not know, and would get another.
 //
 // Section 10.1: the rename is metadata-only and sub-second when it lands, but
 // ACCESS EXCLUSIVE "queues ahead of new readers, so one long-running query
@@ -326,10 +360,16 @@ func (r *Rotator) Swap(ctx context.Context, lockTimeout, retryFor time.Duration)
 				retryFor, attempt, err)
 		}
 
+		// While an attempt waits for a long query, writes wait behind it. So most of the
+		// time there is no attempt.
+		pause := 4 * lockTimeout
+		if errors.Is(err, ErrVerificationFailed) {
+			pause = time.Second
+		}
 		r.log.Warn("swap attempt failed, retrying",
-			"attempt", attempt, "error", err)
+			"attempt", attempt, "error", err, "in", pause)
 		select {
-		case <-time.After(time.Second):
+		case <-time.After(pause):
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -347,20 +387,21 @@ func (r *Rotator) trySwap(ctx context.Context, lockTimeout time.Duration, retire
 		fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", lockTimeout.Milliseconds())); err != nil {
 		return err
 	}
-	// Reads go on while the two are compared.
-	if _, err := tx.Exec(ctx, fmt.Sprintf("LOCK TABLE %s, %s IN SHARE ROW EXCLUSIVE MODE", r.cfg.V1Table, r.cfg.V2Table)); err != nil {
+	// The lock the renames need, before the comparison: an attempt that does not get it
+	// has not held writes up for the time of a count.
+	if _, err := tx.Exec(ctx, fmt.Sprintf("LOCK TABLE %s, %s IN ACCESS EXCLUSIVE MODE", r.cfg.V1Table, r.cfg.V2Table)); err != nil {
 		return err
 	}
-	var first, second [4]string
-	for table, c := range map[string]*[4]string{r.cfg.V1Table: &first, r.cfg.V2Table: &second} {
-		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*)::text, coalesce(sum(token_id), 0)::text,
-			coalesce(min(token_id), 0)::text, coalesce(max(token_id), 0)::text FROM %s`, table)).Scan(&c[0], &c[1], &c[2], &c[3]); err != nil {
-			return fmt.Errorf("rotatesvc: counting %s: %w", table, err)
+	var rows, hash [2]int64
+	for i, table := range []string{r.cfg.V1Table, r.cfg.V2Table} {
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*), `+rowsHash+` FROM %s WHERE token_id > $1`, table), r.verified).
+			Scan(&rows[i], &hash[i]); err != nil {
+			return fmt.Errorf("rotatesvc: comparing the rows since the gate in %s: %w", table, err)
 		}
 	}
-	if first != second {
-		return fmt.Errorf("%w: with writes stopped, count, sum and range of token_id are %v in %s and %v in %s",
-			ErrVerificationFailed, first, r.cfg.V1Table, second, r.cfg.V2Table)
+	if rows[0] != rows[1] || hash[0] != hash[1] {
+		return fmt.Errorf("%w: of the rows after token_id %d, %s has %d and %s has %d, or they are not the same ones",
+			ErrVerificationFailed, r.verified, r.cfg.V1Table, rows[0], r.cfg.V2Table, rows[1])
 	}
 	if _, err := tx.Exec(ctx,
 		fmt.Sprintf("ALTER TABLE %s RENAME TO %s", r.cfg.V1Table, retiredName)); err != nil {
