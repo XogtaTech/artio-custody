@@ -5,7 +5,7 @@ go 1.26.0
 toolchain go1.26.12
 
 require (
-	github.com/xogtatech/artio-custody/core v1.6.5-0.20261225015329-055d62b156c6
+	github.com/xogtatech/artio-custody/core v1.6.5-0.20261225033238-a1846e40905b
 	github.com/xogtatech/artio-keyring/core v1.6.4
 	github.com/xogtatech/artio-keyring/kms v0.0.0-20261224234223-628343dbfe74
 )
