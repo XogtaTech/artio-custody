@@ -233,9 +233,12 @@ test-kms:
 test-ranger:
 	@KMS=ranger-kms deploy/testenv/kms.sh
 
-# A clean stop of tokenize at each step of a k_index rotation.
+# A clean stop of tokenize at each step of a k_index rotation, and hmacsvc started again
+# under a running tokenize.
 .PHONY: test-rotation-stops
 test-rotation-stops:
+	TOKENIZATION_TEST_PROGRAMS=1 TOKENIZATION_TEST_DSN='postgres://postgres:dev@localhost:$(DR_PORT)/tokenization?sslmode=disable' \
+		$(GO) test ./tokenizesvc/cmd/tokenize -count=1
 	PRIMARY='$(DR_PRIMARY)' PORT='$(DR_PORT)' deploy/testenv/rotation-stops.sh
 
 .PHONY: dr-down
