@@ -231,11 +231,11 @@ test-dr:
 # Before it, on the same database: the programs with simulated KMSs, in random orders of
 # moves, rotations, kills and older copies (keycustody/cmd/tok-keys/model_test.go), and a
 # move between two real Vaults.
-KEYS_TEST = TOKENIZATION_TEST_PROGRAMS=1 TOKENIZATION_TEST_DSN='postgres://postgres:dev@localhost:$(DR_PORT)/tokenization?sslmode=disable' \
+KEYS_TEST = TOKENIZATION_TEST_PROGRAMS=1 TOKENIZATION_DR_STANDBY_CONTAINER='$(DR_STANDBY)' TOKENIZATION_TEST_DSN='postgres://postgres:dev@localhost:$(DR_PORT)/tokenization?sslmode=disable' \
 	$(GO) test ./keycustody/cmd/tok-keys -count=1 -v
 .PHONY: test-kms test-ranger test-kms-switch
 test-kms:
-	$(KEYS_TEST) -timeout 20m -run 'TestModel|TestAChange'
+	$(KEYS_TEST) -timeout 20m -run 'TestModel|TestAChange|TestNothingGoes'
 	@$(MAKE) --no-print-directory test-kms-switch
 	@$(MAKE) --no-print-directory test-kms-switch FROM=gcp-kms TO=azure-keyvault
 	@deploy/testenv/kms.sh

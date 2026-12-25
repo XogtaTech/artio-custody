@@ -427,11 +427,11 @@ func run() error {
 	// report names components, not versions — which DEK generations are
 	// held is still not something to say on an unauthenticated path.
 	rt.Ready.Add("database", func(ctx context.Context) error { return pool.Ping(ctx) })
-	rt.Ready.Add("dek", func(context.Context) error {
+	rt.Ready.Add("dek", func(ctx context.Context) error {
 		if len(keyset.Versions()) == 0 {
 			return errors.New("no DEK loaded")
 		}
-		return nil
+		return vault.MaySeal(ctx)
 	})
 	if err := rt.ServeAdmin(); err != nil {
 		return fmt.Errorf("admin listener: %w", err)

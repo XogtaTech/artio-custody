@@ -44,6 +44,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"runtime"
 	"sync"
 	"time"
@@ -114,6 +115,8 @@ type Config struct {
 	Logger *slog.Logger
 }
 
+var indexName = regexp.MustCompile(`^pan_index_v[1-9][0-9]*$`)
+
 func (c *Config) setDefaults() error {
 	if c.LockTimeout <= 0 {
 		c.LockTimeout = 2 * time.Second
@@ -145,6 +148,10 @@ func (c *Config) setDefaults() error {
 	}
 	if c.Settled == nil {
 		return errors.New("rotatesvc: nothing says whether the standby can be trusted (Config.Settled)")
+	}
+	// Whether a k_index is still needed is asked of the indexes with these names.
+	if !indexName.MatchString(c.V2Table) || c.V1Table != "pan_index" || c.V2Table == c.V1Table+"_v1" {
+		return fmt.Errorf("rotatesvc: the live index is pan_index, and the next one pan_index_v<number>, from 2 on; not %q and %q", c.V1Table, c.V2Table)
 	}
 	if c.Partitions < 1 {
 		return fmt.Errorf("rotatesvc: partitions must be at least 1, got %d", c.Partitions)

@@ -2,9 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"maps"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,7 +29,7 @@ import (
 // The oracle is what callers were given. TOKENIZATION_MODEL_SEEDS=<from>-<to> runs others.
 type model struct {
 	*estate
-	r       *rand.Rand
+	r       *sequence
 	sites   []*site
 	kms     []*transit
 	at      int // the site in use
@@ -48,6 +49,15 @@ type model struct {
 	copies  []*copied
 	done    []string
 	over    bool // nothing more can be asked of this vault
+}
+
+// sequence gives the same numbers for the same seed.
+type sequence struct{ seed, n uint64 }
+
+func (s *sequence) IntN(n int) int {
+	s.n++
+	sum := sha256.Sum256(binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, s.seed), s.n))
+	return int(binary.BigEndian.Uint32(sum[:]) % uint32(n)) // #nosec G115 -- a small n, by the calls here
 }
 
 // copied is a copy of the database or the key directory, and what the model knew then.
@@ -70,7 +80,7 @@ func (m *model) ok(err error) {
 }
 
 func newModel(t *testing.T, seed uint64) *model {
-	m := &model{estate: newEstate(t), r: rand.New(rand.NewPCG(seed, 7)), kept: -1, cards: map[string]string{}, numbers: map[string]string{}} // #nosec G404 -- a sequence to run again, no key
+	m := &model{estate: newEstate(t), r: &sequence{seed: seed}, kept: -1, cards: map[string]string{}, numbers: map[string]string{}}
 	for _, name := range []string{"a", "b"} {
 		k := newTransit()
 		t.Cleanup(k.Close)

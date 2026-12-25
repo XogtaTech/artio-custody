@@ -3,6 +3,7 @@ package vaultsvc_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,7 +60,7 @@ func TestNoCardUnderARetiredDEK(t *testing.T) {
 	if err := ks.SetCurrent(2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keyversions.Release(ctx, pool, keyversions.DEK, 1, settled); err != nil {
+	if _, err := keyversions.Release(ctx, pool, keyversions.DEK, 1, settled, func(string) {}); err != nil {
 		t.Fatalf("with a card under it: %v", err)
 	}
 	if err := was.Store(ctx, "x", one(t)); err != nil {
@@ -71,8 +72,21 @@ func TestNoCardUnderARetiredDEK(t *testing.T) {
 	if _, err := now.Rotate(ctx, "x", vaultsvc.RotateOptions{To: 2, Settled: settled}); err != nil {
 		t.Fatal(err)
 	}
-	if free, err := keyversions.Release(ctx, pool, keyversions.DEK, 1, settled); err != nil || !free {
+	if err := was.MaySeal(ctx); err != nil {
+		t.Error(err)
+	}
+	said := ""
+	if free, err := keyversions.Release(ctx, pool, keyversions.DEK, 1, settled, func(s string) { said += s }); err != nil || !free {
 		t.Fatalf("free %v, %v", free, err)
+	}
+	if !strings.Contains(said, "seal under dek.2 now") {
+		t.Errorf("said %q", said)
+	}
+	if err := was.MaySeal(ctx); err == nil {
+		t.Error("it refuses every card, and says it is ready")
+	}
+	if err := now.MaySeal(ctx); err != nil {
+		t.Error(err)
 	}
 	if err := was.Store(ctx, "x", one(t)); !errors.Is(err, keyversions.ErrRetired) {
 		t.Errorf("stored under it: %v", err)
@@ -87,7 +101,7 @@ func TestNoCardUnderARetiredDEK(t *testing.T) {
 	if _, err := pool.Exec(ctx, "TRUNCATE vault"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keyversions.Release(ctx, pool, keyversions.DEK, 2, settled); !errors.Is(err, keyversions.ErrInUse) {
+	if _, err := keyversions.Release(ctx, pool, keyversions.DEK, 2, settled, func(string) {}); !errors.Is(err, keyversions.ErrInUse) {
 		t.Errorf("the one in use: %v", err)
 	}
 }
@@ -123,7 +137,7 @@ func TestAWriteUnderWayIsSeen(t *testing.T) {
 	}
 	got := make(chan answer, 1)
 	go func() {
-		free, err := keyversions.Release(ctx, pool, keyversions.DEK, 1, settled)
+		free, err := keyversions.Release(ctx, pool, keyversions.DEK, 1, settled, func(string) {})
 		got <- answer{free, err}
 	}()
 	select {
@@ -161,7 +175,7 @@ func TestReleaseAsksTheStandbyTwice(t *testing.T) {
 				return lost
 			}
 			return nil
-		})
+		}, func(string) {})
 		if !errors.Is(err, lost) {
 			t.Errorf("%d: free %v, %v", failAt, free, err)
 		}

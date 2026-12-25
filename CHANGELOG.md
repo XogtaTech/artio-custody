@@ -35,8 +35,8 @@ Earlier releases are described on the GitHub releases page.
   to start when a DEK opens none of a sample of its rows, or when a row is
   recorded under a version above all the DEKs it was given.
 - `tokenize` asks `hmacsvc` for a `k_index` by its version, which the database knows, and
-  `hmacsvc` refuses a request without one when it has more than one key. Both have to be of
-  this release.
+  `hmacsvc` refuses a request without one when it has more than one key. The two changed
+  their protocol together: an upgrade restarts both, and one of each release refuse each other.
 - `rotate`, except `watermark`, and `vaultsvc -rotate-dek` refuse to run without a confirmed
   synchronous standby. `-dev-allow-unreplicated` is for tests.
 - `rotate build` refuses a `k_index` that is not newer than the live one's.

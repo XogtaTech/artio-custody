@@ -21,6 +21,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/gcmsiv"
 	"github.com/xogtatech/artio-custody/core/index"
 	"github.com/xogtatech/artio-custody/core/keys"
+	"github.com/xogtatech/artio-custody/core/pg"
 	"github.com/xogtatech/artio-custody/core/token"
 )
 
@@ -101,9 +102,9 @@ func CheckDEK(aead *gcmsiv.AEAD) []byte {
 }
 
 func code(err error) string {
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) {
-		return pg.Code
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code
 	}
 	return ""
 }
@@ -169,7 +170,15 @@ func Compare(ctx context.Context, db DB, kind string, version int, check []byte,
 // Record writes a version and what its key makes of nothing, or compares with what is
 // written. A standby compares, and writes nothing: a version it does not have yet is no
 // error there. used marks it as used from here on, which a retired one cannot be.
+//
+// What is there already is not written again: a commit waits for the standby, and a start
+// with nothing to record does not need one.
 func Record(ctx context.Context, db DB, kind string, version int, check []byte, used bool) error {
+	if got, err := Find(ctx, db, kind, version); err != nil {
+		return fmt.Errorf("keyversions: reading %s.%d: %w", kind, version, err)
+	} else if got != nil && (got.Used || !used) {
+		return Compare(ctx, db, kind, version, check, used)
+	}
 	_, err := db.Exec(ctx, `INSERT INTO key_version AS k (kind, version, check_value, used) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (kind, version) DO UPDATE SET used = true
 		WHERE excluded.used AND NOT k.used AND NOT k.retired AND k.check_value = excluded.check_value`, kind, version, check, used)
@@ -177,6 +186,26 @@ func Record(ctx context.Context, db DB, kind string, version int, check []byte, 
 		return fmt.Errorf("keyversions: recording %s.%d: %w", kind, version, explain(err))
 	}
 	return Compare(ctx, db, kind, version, check, used)
+}
+
+// Note records a version that is not used yet, and does not wait for the standby. If a
+// failover loses the line, whoever starts next writes it again, and the first write under
+// the version waits as every write does.
+func Note(ctx context.Context, db DB, kind string, version int, check []byte) error {
+	if got, err := Find(ctx, db, kind, version); err != nil || got != nil {
+		return errors.Join(err, Compare(ctx, db, kind, version, check, false))
+	}
+	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL synchronous_commit = local`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO key_version (kind, version, check_value) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, kind, version, check)
+		return err
+	})
+	if err != nil && code(err) != "25006" { // a standby
+		return fmt.Errorf("keyversions: recording %s.%d: %w", kind, version, explain(err))
+	}
+	return Compare(ctx, db, kind, version, check, false)
 }
 
 // OfIndex is the version of the k_index an index table was built with, or zero if the
@@ -231,8 +260,11 @@ func Unproved(ctx context.Context, db DB) ([]string, error) {
 	}
 	var out []string
 	for _, t := range tables {
+		if err := pg.CheckIdentifier("index table", t); err != nil {
+			return nil, err
+		}
 		var cards bool
-		if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+t+`)`).Scan(&cards); err != nil {
+		if err := db.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s)`, t)).Scan(&cards); err != nil {
 			return nil, err
 		}
 		if cards {
@@ -353,7 +385,10 @@ var ErrInUse = errors.New("keyversions: no newer version was used, so new cards 
 //
 // settled is asked before the mark and before the answer: a standby of another history may
 // confirm both, and a failover to it would bring rows back.
-func Release(ctx context.Context, db DB, kind string, version int, settled func(context.Context) error) (bool, error) {
+//
+// say is called with a sentence for the operator before the mark is set, if a service can be
+// sealing under the version.
+func Release(ctx context.Context, db DB, kind string, version int, settled func(context.Context) error, say func(string)) (bool, error) {
 	if err := settled(ctx); err != nil {
 		return false, err
 	}
@@ -368,6 +403,16 @@ func Release(ctx context.Context, db DB, kind string, version int, settled func(
 		// Asked first without the mark, which would stop a service that writes under it.
 		if needed, err := Needed(ctx, db, kind, version); err != nil || needed {
 			return false, err
+		}
+		if kind == DEK && was.Used {
+			var newest int
+			if err := db.QueryRow(ctx, `SELECT coalesce(max(version), 0) FROM key_version WHERE kind = $1 AND used AND NOT retired`, DEK).Scan(&newest); err != nil {
+				return false, fmt.Errorf("keyversions: which DEK is the newest in use: %w", err)
+			}
+			if newest > version {
+				say(fmt.Sprintf("Every vaultsvc has to seal under dek.%d now, or a newer one. One that was not started again since the rotation, or has "+
+					"-current-dek %d, refuses every new card from here on, and is not ready.", newest, version))
+			}
 		}
 		tag, err := db.Exec(ctx, `UPDATE key_version k SET retired = true WHERE kind = $1 AND version = $2
 			AND (kind <> $3 OR NOT used OR EXISTS (SELECT 1 FROM key_version n WHERE n.kind = k.kind AND n.version > k.version AND n.used AND NOT n.retired))`,

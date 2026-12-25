@@ -355,6 +355,9 @@ runbooks. `runall.sh` runs the whole sequence.
   and it can be stopped and run again. It refuses without a synchronous standby
   (`-dev-allow-unreplicated` for a test). Then start `vaultsvc` with `-current-dek 2`, and
   run it once more for what was sealed meanwhile. Tokens and the index do not move.
+- `tok-keys set remove -key dek.1` retires the old one. **Before that, every `vaultsvc` has
+  to seal under the new one, and no unit may still say `-current-dek 1`**: one that does
+  refuses every new card from then on, and its `/ready` says so. The command says it too.
 
 ### `k_index` recompute (section 10.1)
 - The expensive rotation, run with the `rotate` tool (`rotatesvc/cmd/rotate`):

@@ -9,6 +9,20 @@ import (
 	"github.com/xogtatech/artio-custody/tokenizesvc/keyversions"
 )
 
+// MaySeal is an error if the DEK for new cards was retired, and every one of them would be
+// refused: its key is being removed, and this service was not told of the newer one.
+func (v *Vault) MaySeal(ctx context.Context) error {
+	current := v.ks.Current()
+	k, err := keyversions.Find(ctx, v.store.Pool(), keyversions.DEK, current)
+	if err != nil {
+		return err
+	}
+	if k != nil && k.Retired {
+		return fmt.Errorf("new cards are sealed under DEK v%d here, which was retired: start this service with a newer one (-current-dek)", current)
+	}
+	return nil
+}
+
 // ErrMissingDEK means the database has had a DEK that this process does not hold.
 var ErrMissingDEK = errors.New("vaultsvc: a DEK of this vault is missing here")
 
@@ -27,7 +41,7 @@ func (v *Vault) CompareDEKs(ctx context.Context) error {
 // it compares alone.
 func (v *Vault) RecordDEKs(ctx context.Context) error {
 	for _, version := range v.ks.Versions() {
-		if err := keyversions.Record(ctx, v.store.Pool(), keyversions.DEK, version, v.ks.check(version), false); err != nil {
+		if err := keyversions.Note(ctx, v.store.Pool(), keyversions.DEK, version, v.ks.check(version)); err != nil {
 			return err
 		}
 	}

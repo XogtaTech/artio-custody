@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -78,6 +79,8 @@ func (d *database) settled(ctx context.Context) error {
 	return store.RequireSynchronousReplication(ctx)
 }
 
+func (d *database) say(what string) { fmt.Fprintln(os.Stderr, what) }
+
 // is refuses the database of another vault.
 func (d *database) is(ctx context.Context, vault string) error {
 	db, err := d.open(ctx)
@@ -121,6 +124,10 @@ func (d *database) needed(ctx context.Context, n set.Key, key []byte) (bool, err
 	if err != nil {
 		return true, err
 	}
+	// Before the first write, which would wait for a standby that is not there.
+	if err := d.settled(ctx); err != nil {
+		return true, err
+	}
 	// The keys tell whether it is the database of this vault, as removing gives no id.
 	check, used, err := keyversions.Fits(ctx, db, keyversions.Key{Kind: n.Kind, Version: n.Version, Material: key})
 	if err != nil {
@@ -129,7 +136,7 @@ func (d *database) needed(ctx context.Context, n set.Key, key []byte) (bool, err
 	if err := keyversions.Record(ctx, db, n.Kind, n.Version, check, used); err != nil {
 		return true, err
 	}
-	free, err := keyversions.Release(ctx, db, n.Kind, n.Version, d.settled)
+	free, err := keyversions.Release(ctx, db, n.Kind, n.Version, d.settled, d.say)
 	return !free, err
 }
 
@@ -166,7 +173,7 @@ func (d *database) activating(ctx context.Context, vault string, added set.Keys,
 		}
 	}
 	for _, n := range removed {
-		free, err := keyversions.Release(ctx, d.pool, n.Kind, n.Version, d.settled)
+		free, err := keyversions.Release(ctx, d.pool, n.Kind, n.Version, d.settled, d.say)
 		if err != nil {
 			return err
 		}

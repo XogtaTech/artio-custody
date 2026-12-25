@@ -139,6 +139,7 @@ type estate struct {
 	tok   string
 	vault string
 	ready string
+	gate  bool // with the check of the standby, which one database alone has not
 }
 
 const partitions = 4
@@ -346,7 +347,15 @@ var unprotected = "-dev-allow-unprotected-memory"
 
 // keySet is tok-keys set with this vault's directory and database.
 func (e *estate) keySet(command string, args ...string) (string, error) {
-	return e.run("tok-keys", append([]string{"set", command, "-base", e.base, "-dsn-file", e.path("dsn"), "-dev-allow-unreplicated", unprotected}, args...)...)
+	return e.run("tok-keys", append([]string{"set", command, "-base", e.base, "-dsn-file", e.path("dsn"), unprotected}, e.gated(args)...)...)
+}
+
+// gated adds the flag that a database without a standby needs.
+func (e *estate) gated(args []string) []string {
+	if e.gate {
+		return args
+	}
+	return append([]string{"-dev-allow-unreplicated"}, args...)
 }
 
 // change prepares, activates and tidies.
@@ -545,12 +554,12 @@ func (e *estate) tokenize(args ...string) error {
 	return answers(e.tok, e.start("tokenize", "tokenize service listening", append([]string{"-addr", e.tok, "-admin-addr", e.ready, "-dsn-file", e.path("dsn"),
 		"-hmac-socket", e.path("h.sock"), "-hmac-conns", "2", "-shard-dir", e.path("shards"), "-partitions", strconv.Itoa(partitions),
 		"-vault-endpoint", "http://" + e.vault, "-vault-credential-file", e.path("credential"), "-allow-loopback-http",
-		"-dev-allow-plaintext", "-dev-allow-unreplicated"}, args...)...))
+		"-dev-allow-plaintext"}, e.gated(args)...)...))
 }
 
 func (e *estate) rotate(phase string, args ...string) (string, error) {
 	return e.run("rotate", append([]string{phase, "-dsn-file", e.path("dsn"), "-partitions", strconv.Itoa(partitions), "-shard-dir", e.path("shards"),
-		"-key-set", e.set(), "-dev-allow-unreplicated", unprotected, "-yes"}, args...)...)
+		"-key-set", e.set(), unprotected, "-yes"}, e.gated(args)...)...)
 }
 
 func post(address, path, credential string, in, out any) (int, error) {
