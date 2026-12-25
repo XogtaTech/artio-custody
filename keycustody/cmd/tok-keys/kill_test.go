@@ -147,3 +147,29 @@ func TestAChangeIsKilledAtEveryRequest(t *testing.T) {
 	change("rewrap", "-custodian", b.custo)
 	t.Logf("killed %d times", killed)
 }
+
+// rotate prove asks the running hmacsvc for k_index's values, and opens the DEK. It is no
+// process that has both, also on a key set, which holds both.
+func TestProveOpensTheDEKAlone(t *testing.T) {
+	e := newEstate(t)
+	kms := newTransit()
+	defer kms.Close()
+	e.init(e.site("a", kms), newKey(), newKey())
+	for _, err := range []error{e.hmacsvc(), e.vaultsvc(), e.tokenize()} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.ask(card(1), card(2)); err != nil {
+		t.Fatal(err)
+	}
+	kms.mu.Lock()
+	kms.deny = "custody-index"
+	kms.mu.Unlock()
+	if out, err := e.rotate("prove", "-hmac-socket", e.path("h.sock")); err != nil || !strings.Contains(out, "2 of 2 cards") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if _, err := e.rotate("smoke", "-k2-version", "1"); err == nil {
+		t.Error("the KMS refused k_index, and smoke opened it")
+	}
+}

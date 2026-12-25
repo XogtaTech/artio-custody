@@ -84,6 +84,8 @@ func TestNoCardUnderARetiredDEK(t *testing.T) {
 	}
 	if err := was.MaySeal(ctx); err == nil {
 		t.Error("it refuses every card, and says it is ready")
+	} else if strings.ContainsAny(err.Error(), "0123456789") {
+		t.Errorf("/ready tells anyone the version: %v", err)
 	}
 	if err := now.MaySeal(ctx); err != nil {
 		t.Error(err)

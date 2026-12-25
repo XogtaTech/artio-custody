@@ -45,6 +45,7 @@ type transit struct {
 	down  bool
 	stop  int // it dies when it has been asked this often, unless zero
 	onAsk func(n int)
+	deny  string // a key it lets nobody use
 }
 
 func newTransit() *transit {
@@ -94,6 +95,10 @@ func (k *transit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&in)
 	what, name := path.Split(strings.TrimPrefix(r.URL.Path, "/v1/transit/"))
+	if name == k.deny {
+		http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+		return
+	}
 	aead, out := k.key(name), map[string]any{}
 	switch what {
 	case "encrypt/":

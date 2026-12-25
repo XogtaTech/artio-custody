@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xogtatech/artio-custody/core/fault"
@@ -296,6 +297,8 @@ type Vault struct {
 	ks    *Keyset
 	audit Auditor
 	log   *slog.Logger
+
+	saidRetired atomic.Int64 // the retired version that MaySeal has logged
 }
 
 // New builds a Vault.

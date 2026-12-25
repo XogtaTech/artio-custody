@@ -10,7 +10,8 @@ import (
 )
 
 // MaySeal is an error if the DEK for new cards was retired, and every one of them would be
-// refused: its key is being removed, and this service was not told of the newer one.
+// refused: its key is being removed, and this service was not told of the newer one. The
+// error is for anyone who asks whether the service is ready, so the version is in the log.
 func (v *Vault) MaySeal(ctx context.Context) error {
 	current := v.ks.Current()
 	k, err := keyversions.Find(ctx, v.store.Pool(), keyversions.DEK, current)
@@ -18,7 +19,10 @@ func (v *Vault) MaySeal(ctx context.Context) error {
 		return err
 	}
 	if k != nil && k.Retired {
-		return fmt.Errorf("new cards are sealed under DEK v%d here, which was retired: start this service with a newer one (-current-dek)", current)
+		if v.saidRetired.Swap(int64(current)) != int64(current) {
+			v.log.Error("the DEK that new cards are sealed under here was retired, and every new card is refused: start this service with a newer one (-current-dek)", "version", current)
+		}
+		return errors.New("the DEK for new cards was retired; see the log")
 	}
 	return nil
 }

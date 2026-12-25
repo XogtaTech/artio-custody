@@ -165,7 +165,11 @@ func run() error {
 	)
 	allowUnreplicated := fs.Bool("dev-allow-unreplicated", false,
 		"change the index without a confirmed synchronous standby — development and tests only")
-	custody := keycustody.Register(fs, keys.PurposeIndex, keys.PurposeDEK)
+	purposes := []keys.Purpose{keys.PurposeIndex, keys.PurposeDEK}
+	if phase == "prove" { // it asks hmacsvc for what k_index makes of a card, and never has it
+		purposes = []keys.Purpose{keys.PurposeDEK}
+	}
+	custody := keycustody.Register(fs, purposes...)
 	fs.Parse(os.Args[2:])
 	// Refused before anything is opened: Vault's certificate is always verified.
 	if err := keys.CheckVaultSkipVerifyEnv(); err != nil {
