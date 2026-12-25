@@ -200,6 +200,9 @@ jobs:
       - name: make test-dr
         run: make test-dr
 
+      - name: make test-older-image
+        run: make test-older-image
+
       - name: Container logs on failure
         if: failure()
         run: |
