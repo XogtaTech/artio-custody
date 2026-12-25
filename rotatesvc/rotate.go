@@ -68,7 +68,7 @@ var (
 	// skipped row." Two distinct PANs colliding under k2, or a bug producing
 	// duplicate values, means the v2 generation would map two cards to one
 	// token. Continuing past it is how a rotation corrupts an index quietly.
-	ErrUniqueViolation = errors.New("rotatesvc: unique violation during the v2 build")
+	ErrUniqueViolation = errors.New("rotatesvc: unique violation")
 
 	// ErrOrphanedMapping means a pan_index row has no vault row, so its PAN
 	// cannot be recovered and its v2 value cannot be computed.
@@ -102,10 +102,20 @@ type Config struct {
 	// and halves temp space."
 	ShardDir string
 
+	// LockTimeout is how long Verify waits for writes under way to end, each time,
+	// and RetryFor for how long it tries: new writes wait behind it.
+	LockTimeout, RetryFor time.Duration
+
 	Logger *slog.Logger
 }
 
 func (c *Config) setDefaults() error {
+	if c.LockTimeout <= 0 {
+		c.LockTimeout = 2 * time.Second
+	}
+	if c.RetryFor <= 0 {
+		c.RetryFor = 5 * time.Minute
+	}
 	if c.V1Table == "" {
 		c.V1Table = "pan_index"
 	}
@@ -155,6 +165,8 @@ type Rotator struct {
 	k2    *index.Hasher
 	k2Key *keys.Key
 	log   *slog.Logger
+
+	verified int64 // up to which token_id Verify found the two alike
 }
 
 // Keyset gives the rotator read access to every DEK version the vault still
@@ -289,6 +301,10 @@ func (r *Rotator) Build(ctx context.Context, watermark int64) (BuildStats, error
 	// Postgres. Step A4 exists to avoid a second full read of 500M rows.
 	var shards *shardBuilder
 	if r.cfg.ShardDir != "" {
+		// Said before the pass, and asked again when its files are written.
+		if err := shard.CheckSettled(r.cfg.ShardDir); err != nil {
+			return stats, err
+		}
 		var err error
 		shards, err = newShardBuilder(r.cfg.ShardDir, r.cfg.Partitions, watermark)
 		if err != nil {

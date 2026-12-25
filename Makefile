@@ -122,7 +122,7 @@ schema:
 # ordering rule in section 9 — that needs the DR topology below.
 .PHONY: db-up
 db-up:
-	@docker rm -f $(PG) >/dev/null 2>&1 || true
+	@docker rm -fv $(PG) >/dev/null 2>&1 || true
 	docker run -d --name $(PG) \
 		-e POSTGRES_PASSWORD=dev -e POSTGRES_DB=tokenization \
 		-p $(PGPORT):5432 postgres:17-alpine >/dev/null
@@ -231,7 +231,7 @@ test-rotation-stops:
 
 .PHONY: dr-down
 dr-down:
-	@docker rm -f $(DR_PRIMARY) $(DR_STANDBY) >/dev/null 2>&1 || true
+	@docker rm -fv $(DR_PRIMARY) $(DR_STANDBY) >/dev/null 2>&1 || true
 	@docker network rm $(DR_NET) >/dev/null 2>&1 || true
 	@docker volume rm $(DR_VOLUME) >/dev/null 2>&1 || true
 
@@ -255,7 +255,7 @@ db-reset:
 
 .PHONY: db-down
 db-down:
-	@docker rm -f $(PG) >/dev/null 2>&1 || true
+	@docker rm -fv $(PG) >/dev/null 2>&1 || true
 	@echo "database stopped"
 
 .PHONY: clean

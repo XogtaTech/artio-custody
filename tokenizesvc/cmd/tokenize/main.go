@@ -236,6 +236,9 @@ func run() error {
 		return err
 	}
 	defer releaseShards()
+	if err := shard.CheckSettled(*shardDir); err != nil {
+		return fmt.Errorf("refusing to start: %w", err)
+	}
 	if *dualWriteTable != "" {
 		if err := store.RequireDualWriteTable(ctx, *dualWriteTable); err != nil {
 			return err
@@ -495,7 +498,7 @@ func (c *compactor) run(ctx context.Context, reason string) {
 	// The Postgres write gets its own context: the compaction itself may
 	// outlast a cancelled watch, and its watermark must still be recorded.
 	w, err := c.shards.CompactAndRecord(context.WithoutCancel(ctx), c.dir, c.store)
-	if errors.Is(err, shard.ErrReplaced) || errors.Is(err, shard.ErrLocked) {
+	if errors.Is(err, shard.ErrReplaced) || errors.Is(err, shard.ErrLocked) || errors.Is(err, shard.ErrMoving) {
 		c.log.Warn("not compacted: a rotation is replacing the shards, or has. Nothing is lost: "+
 			"the next start reads these mappings from the database", "reason", reason, "mappings", n, "detail", err)
 		return

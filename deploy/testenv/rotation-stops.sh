@@ -152,11 +152,62 @@ after_rollback() {
   build && verify; card; swap || return 0; stop quiet
   must rollback -yes; serve "${K1[@]}"; all_known "rolled back"
   restart; verify && swap && k2; }
+rolled_back_after_use() { # the new key has taken cards of its own by then
+  build && verify; swap || return 0; stop quiet
+  hmac -key-version 2; serve; card; card; stop
+  rotate rollback -yes && bad "rolled back without the key the new cards need"
+  grep -q 'k1-version' "$W/rotate.log" || bad "refused without saying what it needs"
+  serve; all_known "after a refused rollback"; stop quiet
+  must rollback -yes -k1-version 1 || return 0
+  hmac -key-version 1 -dual-write-versions 2; serve "${K1[@]}"; all_known "rolled back"
+  restart; MARK=$("$W/bin/rotate" watermark -dsn-file "$W/dsn" -partitions "$PARTITIONS" 2>/dev/null)
+  build && verify && swap && k2; }
+half_a_card() { # a card whose request ends between its two writes, and is then asked for again
+  hold 'LOCK TABLE pan_index_v2 IN SHARE ROW EXCLUSIVE MODE'
+  (pans "$NEXT" 1 | post tokenize >/dev/null 2>&1 || true) & sleep 1
+  kill -9 "$TOKPID"; wait "$TOKPID" 2>/dev/null || true
+  docker exec "$PRIMARY" psql -U postgres -d "$DB" -Atqc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%pan_index_v2%' AND pid <> pg_backend_pid()" >/dev/null
+  release; serve "${K1[@]}"; card; }
+while_it_asks() { # the gate has passed, and rotate swap waits for its yes
+  build && verify; mkfifo "$W/yes"
+  "$W/bin/rotate" swap -dsn-file "$W/dsn" -partitions "$PARTITIONS" "${KEY[@]}" -shard-dir "$SHARDS" -k2-version 2 -sample 30 < "$W/yes" > "$W/rotate.log" 2>&1 & local s=$!
+  exec 8> "$W/yes"; for _ in $(seq 1 50); do grep -q "Type 'yes'" "$W/rotate.log" && break; sleep 0.2; done
+  half_a_card; echo yes >&8; exec 8>&-; rm "$W/yes"
+  wait "$s" && bad "swapped, and the second index lacks a card that has a token"
+  grep -q "verification gate failed" "$W/rotate.log" || bad "refused with: $(tail -n 1 "$W/rotate.log")"
+  restart; MARK=$("$W/bin/rotate" watermark -dsn-file "$W/dsn" -partitions "$PARTITIONS" 2>/dev/null)
+  build && verify && swap && k2; }
+killed() { # killed <phase> <flags>...: with its shards moved and its tables not
+  hold 'LOCK TABLE pan_index IN ACCESS SHARE MODE'
+  "$W/bin/rotate" "$@" -yes -lock-timeout 30s -dsn-file "$W/dsn" -partitions "$PARTITIONS" "${KEY[@]}" -shard-dir "$SHARDS" -k2-version 2 > "$W/rotate.log" 2>&1 & local s=$!
+  for _ in $(seq 1 100); do
+    if [ "$1" = swap ]; then compgen -G "$SHARDS/*.v2" || break; else compgen -G "$SHARDS/*.v1" || break; fi >/dev/null; sleep 0.05; done; sleep 0.3
+  kill -9 "$s"; wait "$s" 2>/dev/null || true; release; }
+swap_killed() { # and run again, or given up
+  build && verify; stop quiet
+  killed swap -sample 30; refused "cut short" "${K1[@]}"
+  rotate build -watermark "$MARK" && bad "built in the middle of a swap"
+  must rollback -yes; serve "${K1[@]}"; all_known "given up"; stop
+  killed swap -sample 30; swap && k2; }
+rollback_killed() { # the same, with cards that the new key took
+  build && verify; swap || return 0; stop quiet
+  hmac -key-version 2; serve; card; card; stop quiet
+  killed rollback -k1-version 1
+  rotate drop-v1 -yes && bad "dropped the old generation in the middle of a rollback"
+  refused "cut short"
+  must swap -yes; serve; all_known "the rollback given up"; stop
+  killed rollback -k1-version 1; must rollback -yes -k1-version 1 || return 0
+  hmac -key-version 1 -dual-write-versions 2; serve "${K1[@]}"; all_known "rolled back"
+  restart; MARK=$("$W/bin/rotate" watermark -dsn-file "$W/dsn" -partitions "$PARTITIONS" 2>/dev/null)
+  build && verify && swap && k2; must drop-v1 -yes || return 0
+  touch "$SHARDS/generation.moving"; stop quiet; must swap -yes; serve; all_known "a mark left after drop-v1 is cleared"
+  rotate swap -yes && bad "swapped, and there is no next index"
+  grep -q "no next index" "$W/rotate.log" || bad "refused with: $(tail -n 1 "$W/rotate.log")"; }
 built_twice() { # an operator runs build again, after a stop or a refused swap
   build; restart; build && verify && swap && k2; }
 
 SCENARIOS=("$@")
-[ $# -gt 0 ] || SCENARIOS=(no_stop before_build during_build after_build after_verify during_swap after_swap after_swap_new_card restarted_on_k1_after_swap after_rollback built_twice)
+[ $# -gt 0 ] || SCENARIOS=(no_stop before_build during_build after_build after_verify during_swap after_swap after_swap_new_card restarted_on_k1_after_swap after_rollback rolled_back_after_use while_it_asks swap_killed rollback_killed built_twice)
 for s in "${SCENARIOS[@]}"; do
   echo "== $s"; begin; "$s" || true
   [ "$SCENARIO_BAD" = 1 ] || echo "   ok: $NEXT cards, each with its token"
