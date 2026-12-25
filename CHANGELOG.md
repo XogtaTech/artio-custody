@@ -5,6 +5,8 @@ Earlier releases are described on the GitHub releases page.
 ## v1.6.6 (unreleased)
 
 ### Fixed
+- `vaultsvc -rotate-dek` was cut off 30 seconds after it started, with "context deadline
+  exceeded". Each run went on where the last one was, but a large vault needed many.
 - A vault whose primary was brought back from an older image went on taking cards.
   PostgreSQL confirms a commit once the standby has flushed that far, and a standby with
   newer rows had, so it confirmed tokens that it never records. A synchronous standby now
