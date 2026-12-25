@@ -387,6 +387,39 @@ runbooks. `runall.sh` runs the whole sequence.
 - `rotate.sh` rehearses A1–B5 against the test environment, and
   `rotation-stops.sh` a stop at each step.
 
+### After a dump and restore, and once on an upgrade: `rotate prove`
+- The database keeps what the live `k_index` makes of a number that is no card, by the
+  index table's oid. `pg_dump` and `pg_restore` make tables with other oids, and a
+  database from before v1.7.0 has none. `tokenize` then refuses to start. A physical copy
+  (`pg_basebackup`, a standby) keeps the oids and needs nothing.
+- Start `hmacsvc` with the live `k_index`, then
+  `rotate prove -hmac-socket /run/tokenization/hmac.sock` with the DEK's custody, then
+  `tokenize`. It compares a sample of the cards and says of how many. A key that passes is
+  the right one. A few cards under another key are not excluded by a sample: `-all`
+  compares every card, and takes as long as `build`.
+
+### When `rotate prove` finds two keys
+Some release before v1.6.6 ran with another `k_index` for a while (its CHANGELOG entry says
+how). Every known card that came in that time got a second token. Both tokens still open to
+the card; joins on the token miss each other. There is no command that repairs this.
+
+1. Leave `tokenize` stopped; detokenizing goes on. Neither key is right for every row, and each start on one of
+   them would give the cards under the other one more token.
+2. Find which key has the most rows: `rotate prove -all -misplaced <new file>` once with
+   each `k_index` version in `hmacsvc`. The one with few misplaced rows is the live one.
+3. That file has a line for each row the other key wrote: `token_id`, `created_at` and
+   token, and in the last three columns the same for the row its card has under the live
+   key. A line with them is **a card with two tokens**. One without is a card that was new
+   then, and has one token, under the wrong key.
+4. **Which token a file or a table in the lake has** follows from when it was written: the
+   row with the later `created_at` was given out from that time until `hmacsvc` had the
+   live key again, and the other one before and after. The printed first and last times
+   bound it. To be certain, join the table's token column with the two token columns of the
+   file: a value in the third column is the token the wrong key gave.
+5. The file has tokens and no card numbers. Keep it as you keep tokens. Which token stays,
+   and changing the lake to it, is a decision for the data's owner; ask for help before
+   changing a row of the vault or the index.
+
 ### DR — failover to the standby site
 - `drdrill.sh` — stand up a warm second site (B) against the read-only standby,
   lose site A entirely, promote B's database, confirm B serves both directions.

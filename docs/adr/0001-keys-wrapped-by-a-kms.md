@@ -68,8 +68,12 @@ is served:
   index and the newest ones, with the DEK's custody and without `k_index`, and records its
   key when every one of them is where it belongs. An installed vault needs it once, before
   the first start of this release, and so does a database that was dumped and restored,
-  because the check is kept by the table's oid. An index with cards under two keys is
-  refused under both. After that the services need
+  because the check is kept by the table's oid. A key that passes is the one the index was
+  built with. That no card is under another one it does not show: it compares a sample, half
+  of `-sample` from all over the index, half the newest, and 512 evenly along `token_id`. A
+  service that ran on the wrong key left a run of neighbouring ids, so a run of more than
+  one row in 512 is always met, and a shorter one can be missed. `-all` compares every card.
+  An index in which it meets a card under another key gets no check, under either. After that the services need
   only read the table, and their database role can be left with that; it belongs to the table and
   not to its name, so a swap and a rollback carry it.
 

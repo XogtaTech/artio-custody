@@ -131,3 +131,61 @@ func TestDropTakesTheCheckAlong(t *testing.T) {
 		t.Error(fmt.Sprint(n, " checks left, ", err))
 	}
 }
+
+// A service that ran on another key for a while left its rows next to each other, neither
+// among the newest nor all over the index. A run of more than one in 512 of them is met;
+// one row need not be, and with every card compared it is.
+func TestProveMeetsARun(t *testing.T) {
+	ctx := context.Background()
+	pool := newPool(t)
+	k1, dek := loadKey(t, keys.PurposeIndex, 1, 0x30), loadKey(t, keys.PurposeDEK, 1, 0x10)
+	const cards = 3000
+	seed(t, pool, cards, k1, dek)
+	r, _ := newRotator(t, pool, "")
+	other, right := with(t, 0x31), with(t, 0x30)
+	var first int64
+	if err := pool.QueryRow(ctx, "SELECT min(token_id) FROM pan_index").Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	// Under the other key: a card, by its place among the rows.
+	move := func(from, n int) {
+		t.Helper()
+		for i := from; i < from+n; i++ {
+			k, err := other([][]byte{testPAN(i)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, "UPDATE pan_index SET pan_hmac = $1 WHERE token_id = $2", k[0][:], first+int64(i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	all := func() (p rotatesvc.Proof, found []rotatesvc.Misplaced, err error) {
+		p, err = r.ProveAll(ctx, "pan_index", right, func(m rotatesvc.Misplaced) error { found = append(found, m); return nil })
+		return p, found, err
+	}
+	if p, found, err := all(); err != nil || p.Cards != cards || p.Same != cards || len(found) != 0 {
+		t.Fatalf("%+v, %d misplaced, %v", p, len(found), err)
+	}
+
+	move(1201, cards/rotatesvc.AlongIDs+2)
+	// With no luck from the other two samples: each is one card.
+	if p, err := r.Prove(ctx, "pan_index", 1, right); !errors.Is(err, rotatesvc.ErrOtherIndexKey) {
+		t.Errorf("a run was not met: %+v, %v", p, err)
+	}
+	// One of these cards came again under the right key: it has two tokens.
+	h, err := index.NewHasher(k1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := assign(t, pool, "pan_index", h, dek, testPAN(1202))
+	p, found, err := all()
+	if !errors.Is(err, rotatesvc.ErrOtherIndexKey) || p.Cards != cards+1 || len(found) != cards/rotatesvc.AlongIDs+2 {
+		t.Fatalf("%+v, %d misplaced, %v", p, len(found), err)
+	}
+	for i, m := range found {
+		if m.Row.ID != first+1201+int64(i) || (m.Other.ID != 0) != (i == 1) || (i == 1 && m.Other.Token != again) {
+			t.Errorf("%d: %+v", i, m)
+		}
+	}
+}
