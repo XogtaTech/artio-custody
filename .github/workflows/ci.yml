@@ -193,7 +193,9 @@ jobs:
 
       # Before test-dr, which kills the pair.
       - name: make test-rotation-stops
-        run: make test-rotation-stops
+        run: |
+          sudo prlimit --pid $$ --memlock=unlimited:unlimited
+          make test-rotation-stops
 
       - name: make test-dr
         run: make test-dr

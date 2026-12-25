@@ -3,6 +3,8 @@
 #
 #   make dr-up test-rotation-stops
 #
+# On Linux the services lock their memory, so run it with `ulimit -l unlimited`.
+#
 # hmacsvc, vaultsvc, tokenize and rotate run on this machine against the DR
 # pair. Each scenario is a whole rotation of its own database and shards with
 # one stop in it: SIGTERM, as systemd sends, which compacts the delta into the
