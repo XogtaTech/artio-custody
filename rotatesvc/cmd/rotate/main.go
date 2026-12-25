@@ -543,7 +543,7 @@ func run() error {
 
 // prove has the running hmacsvc's k_index compared with cards of the live index, or with
 // those of the next one for a version that is named. This process never has that key.
-func prove(ctx context.Context, log *slog.Logger, cfg rotatesvc.Config, pool *pgxpool.Pool, dek *rotatesvc.Keyset, socket string, version, n int, all bool, pairs string) (err error) {
+func prove(ctx context.Context, log *slog.Logger, cfg rotatesvc.Config, pool *pgxpool.Pool, dek *rotatesvc.Keyset, socket string, version, n int, all bool, pairs string) error {
 	if socket == "" {
 		return errors.New("-hmac-socket is required: it is the running hmacsvc's key that is proved")
 	}
@@ -596,9 +596,9 @@ func prove(ctx context.Context, log *slog.Logger, cfg rotatesvc.Config, pool *pg
 func proveAll(ctx context.Context, log *slog.Logger, r *rotatesvc.Rotator, table string, hash rotatesvc.Hash, pairs string) (err error) {
 	var out io.Writer = io.Discard
 	if pairs != "" {
-		f, err := os.OpenFile(pairs, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- -misplaced, the operator's own file; never an existing one
-		if err != nil {
-			return err
+		f, ferr := os.OpenFile(pairs, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- -misplaced, the operator's own file; never an existing one
+		if ferr != nil {
+			return ferr
 		}
 		defer func() { err = errors.Join(err, f.Close()) }()
 		out = f
