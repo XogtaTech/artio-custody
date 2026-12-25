@@ -39,6 +39,7 @@ type model struct {
 	cards map[string]string // what was given to callers
 	next  int
 
+	next2   int    // which index is the next one
 	phase   string // of a k_index rotation: "", dual, built, swapped
 	target  int    // and its version
 	mark    string
@@ -84,10 +85,18 @@ func newModel(t *testing.T, seed uint64) *model {
 
 func (m *model) highest(kind string) int { v := m.versions(kind); return v[len(v)-1] }
 
+// nextIndex is the table of the rotation there is, or of the next one.
+func (m *model) nextIndex() string { return fmt.Sprintf("pan_index_v%d", 2+m.next2) }
+
+// rotate is estate.rotate with that table.
+func (m *model) rotate(phase string, args ...string) (string, error) {
+	return m.estate.rotate(phase, append([]string{"-v2-table", m.nextIndex()}, args...)...)
+}
+
 // tokenizeFlags are the ones a rotation gives.
 func (m *model) tokenizeFlags() []string {
 	if m.phase == "dual" || m.phase == "built" {
-		return []string{"-dual-write-table", "pan_index_v2", "-dual-write-key-version", strconv.Itoa(m.target)}
+		return []string{"-dual-write-table", m.nextIndex(), "-dual-write-key-version", strconv.Itoa(m.target)}
 	}
 	return nil
 }
@@ -323,8 +332,9 @@ var steps = []step{
 	{"begin rotation", func(m *model) bool {
 		return m.phase == "" && m.highest("k_index") > int(m.sql("SELECT coalesce(max(version) FILTER (WHERE used), 0)::int8 FROM key_version WHERE kind = 'k_index'").(int64))
 	}, func(m *model) {
-		if m.sql("SELECT to_regclass('pan_index_v2') IS NULL") == true {
-			m.schema("_v2")
+		if m.sql("SELECT to_regclass($1) IS NULL", m.nextIndex()) == true {
+			m.next2++ // its partitions keep their names when it goes live, so each has new ones
+			m.schema(m.nextIndex()[len("pan_index"):])
 		}
 		m.mark = lastLines(m.must(m.rotate("watermark")))
 		m.phase, m.target = "dual", m.highest("k_index")
@@ -385,7 +395,7 @@ var steps = []step{
 
 	{"copy", func(m *model) bool { return len(m.copies) < 3 }, func(m *model) {
 		m.stop("tokenize", "vaultsvc")
-		c := &copied{db: m.database(m.db), base: m.path(fmt.Sprintf("keys-%d", len(m.done))), was: model{at: m.at, kept: m.kept, phase: m.phase, target: m.target, mark: m.mark}, cards: maps.Clone(m.cards)}
+		c := &copied{db: m.database(m.db), base: m.path(fmt.Sprintf("keys-%d", len(m.done))), was: model{at: m.at, kept: m.kept, phase: m.phase, target: m.target, mark: m.mark, next2: m.next2}, cards: maps.Clone(m.cards)}
 		m.ok(os.CopyFS(c.base, os.DirFS(m.base)))
 		m.copies = append(m.copies, c)
 		m.ok(m.serve())
@@ -517,7 +527,7 @@ func (m *model) cardsKey() int {
 	if m.phase == "swapped" || len(v) == 1 {
 		return v[len(v)-1]
 	}
-	if m.phase == "" && m.sql("SELECT coalesce(bool_or(used), false) FROM key_version WHERE kind = 'k_index' AND version = $1", v[len(v)-1]) == true && m.sql("SELECT to_regclass('pan_index_v2') IS NULL") == true {
+	if m.phase == "" && m.sql("SELECT coalesce(bool_or(used), false) FROM key_version WHERE kind = 'k_index' AND version = $1", v[len(v)-1]) == true && m.sql("SELECT to_regclass($1) IS NULL", m.nextIndex()) == true {
 		return v[len(v)-1]
 	}
 	return v[len(v)-2]
@@ -539,8 +549,8 @@ func (m *model) older(shards bool) {
 		}
 	}
 	cards := m.cards
-	phase, target, mark := m.phase, m.target, m.mark
-	m.cards, m.phase, m.target, m.mark = maps.Clone(c.cards), c.was.phase, c.was.target, c.was.mark
+	phase, target, mark, next2 := m.phase, m.target, m.mark, m.next2
+	m.cards, m.phase, m.target, m.mark, m.next2 = maps.Clone(c.cards), c.was.phase, c.was.target, c.was.mark, c.was.next2
 	m.stop("tokenize")
 	if shards {
 		if m.up["vaultsvc"] != nil {
@@ -584,7 +594,7 @@ func (m *model) older(shards bool) {
 	}
 	m.stop("tokenize", "vaultsvc", "hmacsvc")
 	m.use(newer)
-	m.cards, m.phase, m.target, m.mark = cards, phase, target, mark
+	m.cards, m.phase, m.target, m.mark, m.next2 = cards, phase, target, mark, next2
 	m.shardinit()
 	m.ok(m.serve())
 }

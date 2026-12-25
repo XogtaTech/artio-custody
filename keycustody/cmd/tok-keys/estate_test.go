@@ -44,6 +44,7 @@ type transit struct {
 	asked int
 	down  bool
 	stop  int // it dies when it has been asked this often, unless zero
+	onAsk func(n int)
 }
 
 func newTransit() *transit {
@@ -78,7 +79,11 @@ func (k *transit) key(name string) cipher.AEAD {
 func (k *transit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.asked++; k.down || (k.stop > 0 && k.asked >= k.stop) {
+	k.asked++
+	if k.onAsk != nil {
+		k.onAsk(k.asked)
+	}
+	if k.down || (k.stop > 0 && k.asked >= k.stop) {
 		k.down = true
 		panic(http.ErrAbortHandler)
 	}

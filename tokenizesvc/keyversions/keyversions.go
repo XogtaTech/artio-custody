@@ -191,8 +191,10 @@ func OfIndex(ctx context.Context, db DB, table string) (int, error) {
 	return v, explain(err)
 }
 
-// indexes are the tables an index can be: the live one, the retired and the next.
-const indexes = `unnest(ARRAY['pan_index', 'pan_index_v1', 'pan_index_v2']) t`
+// indexes are the tables an index can be: the live one, the retired and the next, which has
+// a name of its own in each rotation.
+const indexes = `(SELECT oid::regclass::text t FROM pg_class WHERE relkind IN ('p', 'r') AND relname ~ '^pan_index(_v[0-9]+)?$'
+	AND relnamespace = current_schema()::regnamespace) i`
 
 // Needed is whether anything in the database is under a version: a card sealed with that
 // DEK, which reads the whole vault when there is none, or an index built with that
@@ -219,8 +221,7 @@ func Needed(ctx context.Context, db DB, kind string, version int) (needed bool, 
 
 // Unproved are the index tables with cards and no check value.
 func Unproved(ctx context.Context, db DB) ([]string, error) {
-	rows, err := db.Query(ctx, `SELECT t FROM `+indexes+` WHERE to_regclass(t) IS NOT NULL
-		AND NOT EXISTS (SELECT 1 FROM index_key_check c WHERE c.generation = to_regclass(t)::oid)`)
+	rows, err := db.Query(ctx, `SELECT t FROM `+indexes+` WHERE NOT EXISTS (SELECT 1 FROM index_key_check c WHERE c.generation = to_regclass(t)::oid)`)
 	if err != nil {
 		return nil, explain(err)
 	}
@@ -231,7 +232,7 @@ func Unproved(ctx context.Context, db DB) ([]string, error) {
 	var out []string
 	for _, t := range tables {
 		var cards bool
-		if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+pgx.Identifier{t}.Sanitize()+`)`).Scan(&cards); err != nil {
+		if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+t+`)`).Scan(&cards); err != nil {
 			return nil, err
 		}
 		if cards {
