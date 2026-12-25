@@ -38,7 +38,6 @@ Earlier releases are described on the GitHub releases page.
 ## v1.6.6 (unreleased)
 
 ### Fixed
-<<<<<<< HEAD
 - **A card could get a second token when `hmacsvc` was started again under a running
   `tokenize`.** `hmacsvc` without `-key-version` serves the newest `k_index`. Once a
   rotation had written the next version, any restart of it served that one, and the
@@ -53,14 +52,12 @@ Earlier releases are described on the GitHub releases page.
   `k_index` was never rotated). It is right to do so on every version: a tokenize
   service that starts when `hmacsvc` has the wrong key already cannot know it.
   `rotate build` stops at a card that has two tokens.
-=======
 - A vault whose primary was brought back from an older image went on taking cards.
   PostgreSQL confirms a commit once the standby has flushed that far, and a standby with
   newer rows had, so it confirmed tokens that it never records. A synchronous standby now
   counts once it has replayed something written after it connected, and not at all if it is
   ahead. Without one, known cards are still answered and new ones are refused,
   as they are without a standby, and the reason names the cause.
->>>>>>> origin/gate-reads-positions
 - A clean stop of the tokenize service during a `k_index` rotation damaged the
   new generation. Such a stop compacts the delta into the shard files, and:
   - after `rotate build`, it wrote over the shards `rotate swap` was to put in
