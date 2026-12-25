@@ -535,6 +535,10 @@ func (m *model) older(shards bool) {
 		m.shardinit() // and here they are of the rows that are gone as well
 	}
 	err := m.serve()
+	if shards && err != nil && strings.Contains(err.Error(), "not of this database's history") {
+		m.shardinit() // as it says
+		err = m.serve()
+	}
 	if err == nil && len(lacks) == 0 {
 		// From here on this is the vault. A card that was lost comes again: whatever token it
 		// has now, the vault knows it.
