@@ -248,6 +248,10 @@ func run() error {
 		return err
 	}
 
+	still, err := store.Follow(ctx)
+	if err != nil {
+		return err
+	}
 	watermark, err := store.Watermark(ctx)
 	if err != nil {
 		return err
@@ -437,6 +441,23 @@ func run() error {
 		}
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
+		}
+	}()
+
+	go func() {
+		for {
+			select {
+			case <-compactCtx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+			ctx, cancel := context.WithTimeout(compactCtx, 5*time.Second)
+			err := still(ctx)
+			cancel()
+			if errors.Is(err, pgstore.ErrFailedOver) {
+				errCh <- fmt.Errorf("%w. Started again, it compares its shards with the database there is now", err)
+				return
+			}
 		}
 	}()
 

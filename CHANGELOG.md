@@ -9,7 +9,8 @@ Earlier releases are described on the GitHub releases page.
   a token that no vault opens.** The shard files on the tokenize service's machine still
   had the lost rows, and answered from them. `tokenize` now compares the shards with the
   database when it starts, and refuses shards of another history or another index. Restart
-  it after every failover. If it refuses, move the shard files away, run `tok-shardinit`
+  it after every failover; one that is running ends by itself within about a second of
+  reaching another primary, for its supervisor to start it. If it refuses, move the shard files away, run `tok-shardinit`
   and start it: it reads the index from the database.
 - A vault whose primary was brought back from an older image went on taking cards.
   PostgreSQL confirms a commit once the standby has flushed that far, and a standby with

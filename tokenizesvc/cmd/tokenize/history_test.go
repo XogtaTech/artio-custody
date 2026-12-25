@@ -91,3 +91,37 @@ func TestShardsAheadOfTheRecordAreTaken(t *testing.T) {
 		t.Errorf("%d %v, and they were %v", status, got, want)
 	}
 }
+
+// A service whose database fails over behind the same address ends, and does not go on
+// answering from rows that can be lost. Here the primary's position in its log goes back,
+// as an older copy's does; a promotion is told by its timeline in the same way.
+func TestARunningServiceSeesAnotherPrimary(t *testing.T) {
+	e := newEstate(t)
+	if _, err := e.pool.Exec(t.Context(), `CREATE TABLE position (at pg_lsn); INSERT INTO position SELECT pg_current_wal_flush_lsn() + 1000000000::numeric;
+		CREATE FUNCTION pg_current_wal_flush_lsn() RETURNS pg_lsn LANGUAGE sql AS 'SELECT at FROM position'`); err != nil {
+		t.Fatal(err)
+	}
+	e.file("dsn", e.dsn+",pg_catalog") // so that the function is found before PostgreSQL's own
+	e.hmacsvc()
+	e.vaultsvc()
+	e.start("tokenize", "tokenize service listening", onShards(e, "shards")...)
+	time.Sleep(2500 * time.Millisecond)
+	if _, status := e.ask("/v1/tokenize", "4000000000000002"); status != http.StatusOK {
+		t.Fatalf("it did not stay on the primary it began with:\n%s", e.log("tokenize"))
+	}
+	if _, err := e.pool.Exec(t.Context(), "UPDATE position SET at = at - 1000::numeric"); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	cmd := e.up["tokenize"]
+	go func() { ended <- cmd.Wait() }()
+	select {
+	case err := <-ended:
+		delete(e.up, "tokenize")
+		if err == nil || !strings.Contains(e.log("tokenize"), "failed over") {
+			t.Errorf("%v\n%s", err, e.log("tokenize"))
+		}
+	case <-time.After(10 * time.Second):
+		t.Errorf("it goes on:\n%s", e.log("tokenize"))
+	}
+}

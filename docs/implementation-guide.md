@@ -393,11 +393,12 @@ runbooks. `runall.sh` runs the whole sequence.
   blocked until a new standby exists or the risk is explicitly accepted
   (`-dev-allow-unreplicated`). The runbook, not the code, decides which.
 
-- **Restart `tokenize` after every failover**, also one that kept its address. If the new
-  primary lacks rows that the old one had, the shards on this machine still have them, and
-  their tokens are in no vault. `tokenize` compares the two when it starts and refuses such
-  shards; one that goes on running does not. Then: move the shard files away, `tok-shardinit`,
-  start.
+- **`tokenize` has to be started again after every failover.** If the new primary lacks
+  rows that the old one had, the shards on this machine still have them, and their tokens
+  are in no vault. A running one asks its database each second whether it is still the same
+  primary, and ends when it is not, for systemd to start it again. At its start it compares
+  the shards with the database, and refuses those of another history. Then: move the shard
+  files away, `tok-shardinit`, start.
 
 ### Failback to the primary site
 - `failback.sh` — `pg_rewind` the old primary against the promoted node and bring
