@@ -393,6 +393,31 @@ runbooks. `runall.sh` runs the whole sequence.
   blocked until a new standby exists or the risk is explicitly accepted
   (`-dev-allow-unreplicated`). The runbook, not the code, decides which.
 
+- **`tokenize` has to start again after every failover, and it sees to that itself.** If
+  the new primary lacks rows that the old one had, the shards and the memory of this
+  service still have them, and their tokens are in no vault. Each second, and before each
+  compaction, it asks whether the server is the one it began with. If not it ends with an
+  error, for systemd to start it. **Every restart of PostgreSQL costs one restart of
+  `tokenize`.** Its unit needs `Restart=on-failure` with `RestartSec=5s`, as the estate's
+  has: systemd's limit of five starts in ten seconds is then never met. A unit of your own
+  with a shorter pause needs `StartLimitIntervalSec=0`.
+- At its start it compares the shards with the database, and refuses those of another
+  history. The shards are then made anew. On an estate:
+
+  ```
+  systemctl stop xogta-tok-tokenize
+  mv /var/lib/tokenization/shards /var/lib/tokenization/shards.of-another-history
+  install -d -o tok -g tok -m 0700 /var/lib/tokenization/shards
+  sudo -u tok <install directory>/current/bin/tok-shardinit -dir /var/lib/tokenization/shards -partitions 64
+  sudo -u tok touch /var/lib/tokenization/shards/.initialised   # for the installer: they are there
+  systemctl start xogta-tok-tokenize
+  ```
+
+  `-partitions` is the number the unit has. This start reads the whole index into memory:
+  about 4 GB for each 100 million cards, and 6 GB while the first compaction runs (measured
+  with 50 million). Give the unit that much, or the start fails. The files that were moved
+  away have no card numbers; delete them when the service runs.
+
 ### Failback to the primary site
 - `failback.sh` — `pg_rewind` the old primary against the promoted node and bring
   it back as a standby, then switch back. Requires `wal_log_hints=on` and

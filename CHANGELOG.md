@@ -5,6 +5,14 @@ Earlier releases are described on the GitHub releases page.
 ## v1.6.6 (unreleased)
 
 ### Fixed
+- **After a failover that lost rows, or an older database put back, a card could be given
+  a token that no vault opens.** The shard files on the tokenize service's machine still
+  had the lost rows, and answered from them. `tokenize` now compares the shards with the
+  database when it starts, and refuses shards of another history or another index. One
+  that is running asks each second, and before each compaction, whether the server is the
+  one it began with, and ends if not, for systemd to start it: a restart of PostgreSQL
+  costs one restart of `tokenize`. If it refuses the shards, they are made anew
+  ([guide](docs/implementation-guide.md#dr--failover-to-the-standby-site)).
 - `vaultsvc -rotate-dek` was cut off 30 seconds after it started, with "context deadline
   exceeded". Each run went on where the last one was, but a large vault needed many.
 - A vault whose primary was brought back from an older image went on taking cards.
