@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -24,23 +25,28 @@ func VaultID(ctx context.Context, pool *pgxpool.Pool) (string, error) {
 // recordKeyCheck writes what the new generation's k_index makes of a number
 // that is no card, or finds that the generation was begun with another key. The
 // swap and a rollback rename the table, which keeps its oid, so the tokenize
-// service finds the right check under whichever generation is live.
+// service finds the right check under whichever generation is live. Rows that are there
+// with no check are proved first.
 func (r *Rotator) recordKeyCheck(ctx context.Context) error {
-	want := r.k2.Clone().Sum(index.CheckPAN)
+	h := r.k2.Clone()
+	want := h.Sum(index.CheckPAN)
 	var got []byte
-	err := r.pool.QueryRow(ctx, `
-		WITH new AS (INSERT INTO index_key_check (generation, check_hmac) VALUES ($1::regclass::oid, $2)
-		             ON CONFLICT (generation) DO NOTHING RETURNING check_hmac)
-		SELECT check_hmac FROM new
-		UNION ALL SELECT check_hmac FROM index_key_check WHERE generation = $1::regclass::oid LIMIT 1`,
-		r.cfg.V2Table, want[:]).Scan(&got)
+	err := r.pool.QueryRow(ctx, `SELECT check_hmac FROM index_key_check WHERE generation = $1::regclass::oid`, r.cfg.V2Table).Scan(&got)
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "42P01" { // undefined_table
-		r.log.Warn("this database has no index_key_check, so a service started with the wrong k_index would not be refused; apply `tok-schemagen -key-custody`")
+	switch {
+	case errors.As(err, &pgErr) && pgErr.Code == "42P01": // undefined_table
+		return errors.New("rotatesvc: this database has no index_key_check, and a service started with the wrong k_index would not be refused: apply `tok-schemagen -key-custody`")
+	case errors.Is(err, pgx.ErrNoRows):
+		// Of an empty table, no cards at all are the proof.
+		if _, err := r.Prove(ctx, r.cfg.V2Table, 1000, func(pans [][]byte) ([]index.Key, error) {
+			out := make([]index.Key, len(pans))
+			return out, h.SumBatch(out, pans)
+		}); err != nil {
+			return fmt.Errorf("%s was begun with another k_index than -k2-version names now: %w", r.cfg.V2Table, err)
+		}
 		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("rotatesvc: recording the new k_index's check: %w", err)
+	case err != nil:
+		return fmt.Errorf("rotatesvc: reading the new k_index's check: %w", err)
 	}
 	if !bytes.Equal(got, want[:]) {
 		return fmt.Errorf("rotatesvc: %s was begun with another k_index than -k2-version names now", r.cfg.V2Table)

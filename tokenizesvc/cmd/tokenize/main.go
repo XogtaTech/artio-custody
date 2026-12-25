@@ -484,8 +484,7 @@ func checkIndexKeys(ctx context.Context, log *slog.Logger, store *pgstore.Store,
 		}
 		args := []any{"kind", "k_index", "index", table, "result", string(did)}
 		if did == pgstore.IndexKeyUnknown {
-			log.Warn("key check: NOT CHECKED, nothing is recorded to check k_index by; "+
-				"on a primary, apply `tok-schemagen -key-custody` and restart", args...)
+			log.Warn("key check: NOT CHECKED, the index is empty and this is a standby", args...)
 			continue
 		}
 		log.Info("key check: k_index", args...)

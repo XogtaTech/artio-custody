@@ -673,29 +673,11 @@ func (r *Rotator) carryBack(ctx context.Context, tx pgx.Tx, since int64, k1 *key
 
 // keyOfRow opens a row's card and returns its index value under h.
 func (r *Rotator) keyOfRow(h *index.Hasher, id int64, rawTok, ct []byte, dekVersion *int32) (index.Key, error) {
-	var tok token.Token
-	copy(tok[:], rawTok)
-	if ct == nil || dekVersion == nil {
-		return index.Key{}, fmt.Errorf("%w: token_id %d (token %v)", ErrOrphanedMapping, id, tok)
-	}
-	aead, err := r.dek.aead(int(*dekVersion))
+	card, err := r.cardOfRow(id, rawTok, ct, dekVersion)
 	if err != nil {
 		return index.Key{}, err
 	}
-	nonce := tok.Nonce()
-	pt, err := aead.Open(nil, nonce[:], ct, nil)
-	if err != nil {
-		return index.Key{}, fmt.Errorf("rotatesvc: token_id %d failed to authenticate under DEK v%d: %w", id, *dekVersion, err)
-	}
-	var packed [pan.PackedLen]byte
-	defer clear(packed[:])
-	copy(packed[:], pt)
-	clear(pt)
-	card := make([]byte, 0, pan.MaxLen)
-	defer func() { pan.Zero(card[:cap(card)]) }()
-	if card, err = pan.Unpack(card, &packed); err != nil {
-		return index.Key{}, fmt.Errorf("rotatesvc: token_id %d: %w", id, err)
-	}
+	defer pan.Zero(card)
 	return h.Sum(card), nil
 }
 
@@ -812,7 +794,15 @@ func (r *Rotator) sampledRoundTripAgainst(ctx context.Context, n int, table stri
 // to save 95 GB."
 func (r *Rotator) DropRetiredTable(ctx context.Context) error {
 	retiredName := r.cfg.V1Table + "_v1"
-	if _, err := r.pool.Exec(ctx, fmt.Sprintf("DROP TABLE %s", retiredName)); err != nil {
+	// Its key's check goes with it: an oid is used again some day, by another table.
+	if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DO $$ BEGIN IF to_regclass('index_key_check') IS NOT NULL THEN
+			DELETE FROM index_key_check WHERE generation = '`+retiredName+`'::regclass::oid; END IF; END $$`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, fmt.Sprintf("DROP TABLE %s", retiredName))
+		return err
+	}); err != nil {
 		return fmt.Errorf("rotatesvc: dropping %s: %w", retiredName, err)
 	}
 	r.log.Warn("retired generation dropped; rollback now requires a rebuild from the vault",

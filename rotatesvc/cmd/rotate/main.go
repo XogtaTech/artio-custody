@@ -11,6 +11,7 @@
 //	smoke      B5  confirm the live generation answers under k2
 //	rollback   abort — put v1 back, with the cards first seen since the swap
 //	drop-v1    C4  release the retired generation
+//	prove          compare the k_index of the running hmacsvc with cards, and record it
 //
 // # This process holds both keys
 //
@@ -32,6 +33,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -39,6 +41,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/xogtatech/artio-custody/core/hmacwire"
+	"github.com/xogtatech/artio-custody/core/index"
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/shard"
@@ -74,6 +78,8 @@ phases:
   smoke       B5  confirm the live generation answers under k2
   rollback        abort a swap and put v1 back
   drop-v1     C4  drop the retired generation
+  prove           compare the k_index of the running hmacsvc with cards, and record it
+                  for an index that has none (-hmac-socket); it holds the DEK alone
 
 Run with -h after a phase for its flags.
 `)
@@ -114,6 +120,7 @@ func run() error {
 
 		watermark  = fs.Int64("watermark", 0, "token_id boundary from phase A1")
 		sampleSize = fs.Int("sample", 1000, "sampled round-trips in the verify gate")
+		hmacSocket = fs.String("hmac-socket", "", "with prove: the socket of the hmacsvc whose k_index is to be proved")
 
 		lockTimeout = fs.Duration("lock-timeout", 2*time.Second,
 			"per-attempt lock timeout for the rename; short by design")
@@ -218,7 +225,7 @@ func run() error {
 	}
 
 	// Everything below needs real keys.
-	if *k2Version == 0 {
+	if *k2Version == 0 && phase != "prove" {
 		return errors.New("-k2-version is required: the new k_index generation")
 	}
 
@@ -296,6 +303,11 @@ func run() error {
 	keyset, err := rotatesvc.NewKeyset(dekKeys...)
 	if err != nil {
 		return err
+	}
+
+	if phase == "prove" {
+		closeCustody()
+		return prove(ctx, log, cfg, pool, keyset, *hmacSocket, *k2Version, *sampleSize)
 	}
 
 	indexRing, err := keys.NewRing(keys.PurposeIndex, report.Supported)
@@ -523,6 +535,41 @@ func run() error {
 		usage()
 		return fmt.Errorf("unknown phase %q", phase)
 	}
+}
+
+// prove has the running hmacsvc's k_index compared with cards of the live index, or with
+// those of the next one for a version that is named. This process never has that key.
+func prove(ctx context.Context, log *slog.Logger, cfg rotatesvc.Config, pool *pgxpool.Pool, dek *rotatesvc.Keyset, socket string, version, n int) error {
+	if socket == "" {
+		return errors.New("-hmac-socket is required: it is the running hmacsvc's key that is proved")
+	}
+	if version < 0 || version > math.MaxUint16 {
+		return errors.New("-k2-version is not a version")
+	}
+	r, err := rotatesvc.New(cfg, pool, dek, mustDummyK2())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = r.Destroy() }()
+	c, err := hmacwire.Dial(socket, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	table := cfg.V1Table
+	if version != 0 {
+		table = cfg.V2Table
+	}
+	p, err := r.Prove(ctx, table, n, func(pans [][]byte) ([]index.Key, error) {
+		out := make([]index.Key, len(pans))
+		return out, c.SumBatchVersions(out, nil, pans, uint16(version), 0) // #nosec G115 -- checked above
+	})
+	if err != nil {
+		return err
+	}
+	log.Info("k_index proved and recorded", "index", table, "cards", p.Cards)
+	fmt.Printf("%s: %d cards are where this k_index puts them\n", table, p.Cards)
+	return nil
 }
 
 // confirm requires an explicit yes on stdin.
