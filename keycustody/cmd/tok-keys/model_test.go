@@ -229,7 +229,7 @@ func (m *model) hasRetiredShards() bool {
 }
 
 // further are the steps that take a rotation further.
-var further = map[string]bool{"new k_index": true, "begin rotation": true, "build": true, "swap": true, "rollback": true, "drop": true, "new dek": true, "rotate dek": true, "rotate and remove dek": true, "remove dek": true}
+var further = map[string]bool{"new k_index": true, "begin rotation": true, "build": true, "swap": true, "rollback": true, "drop": true, "remove k_index": true, "retire": true, "new dek": true, "rotate dek": true, "rotate and remove dek": true, "remove dek": true}
 
 func always(*model) bool { return true }
 
@@ -402,8 +402,13 @@ var steps = []step{
 	}},
 	{"remove k_index", func(m *model) bool { return len(m.versions("k_index")) > 1 }, func(m *model) {
 		v := m.versions("k_index")
-		if err := m.change("remove", "-key", fmt.Sprintf("k_index.%d", v[m.r.IntN(len(v))])); err != nil && !refused(err) {
+		n := v[m.r.IntN(len(v))]
+		err := m.change("remove", "-key", fmt.Sprintf("k_index.%d", n))
+		if err != nil && !refused(err) {
 			m.fail("%v", err)
+		}
+		if err == nil && m.phase == "swapped" {
+			m.fail("removed k_index.%d, and a rollback needs the last two", n)
 		}
 	}},
 
