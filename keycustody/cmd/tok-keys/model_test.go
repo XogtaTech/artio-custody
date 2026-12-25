@@ -315,14 +315,19 @@ var steps = []step{
 		old := m.versions("dek")
 		m.restart("vaultsvc")
 		m.must(m.run("vaultsvc", "-dsn-file", m.path("dsn"), "-key-set", m.set(), "-current-dek", strconv.Itoa(m.highest("dek")), "-rotate-dek", "-rotate-operator", "model", "-dev-allow-unreplicated", unprotected))
-		m.writing(func() {
+		remove := func() {
 			for _, v := range old[:len(old)-1] {
 				if err := m.change("remove", "-key", fmt.Sprintf("dek.%d", v)); err != nil && !refused(err) {
 					m.fail("%v", err)
 				}
 			}
-			time.Sleep(20 * time.Millisecond)
-		})
+		}
+		if m.r.IntN(2) == 0 {
+			m.writing(remove)
+		} else {
+			remove() // and its next card comes when the key is gone
+			_ = m.issued(2)
+		}
 		m.settle()
 	}},
 
