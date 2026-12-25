@@ -232,7 +232,10 @@ cp -R "$BASE/active/current" "$W/old"
 change "$BASE" add -kind dek -custodian "$W/custodian.d" || die "a new DEK"
 start -- -dek-versions 1,2 --
 remove() { change "$BASE" remove -key "$1" -dsn-file "$W/dsn"; }
-remove dek.1 && die "removed a DEK that cards are sealed with"
+needed() { # needed <key> <what it is>: it is not removed, and because rows need it
+  : > "$W/tok-keys.log"; remove "$1" && die "removed $2"
+  grep -q "rows of the vault still need $1" "$W/tok-keys.log" || die "$1 was not removed for another reason"; }
+needed dek.1 "a DEK that cards are sealed with"
 (vaultsvc rotate-dek 0 "$DSNFILE" -dek-versions 1,2 -rotate-dek -rotate-from 1 -rotate-operator test) || die "rotating the DEK"
 same_cards "$VS"
 stop
@@ -260,10 +263,10 @@ rotate verify "${ROT[@]}" -sample 40 >/dev/null
 stop
 rotate swap "${ROT[@]}" -sample 40 -yes
 rotate rollback "${ROT[@]}" -yes -k1-version 1 # and forward again
-remove k_index.1 && die "removed the k_index of the live index"
+needed k_index.1 "the k_index of the live index"
 rotate swap "${ROT[@]}" -sample 40 -yes
 rotate smoke "${ROT[@]}" -sample 40 >/dev/null
-remove k_index.1 && die "removed the k_index of the retired index, which a rollback needs"
+needed k_index.1 "the k_index of the retired index, which a rollback needs"
 (hmacsvc -key-version 1) & PIDS+=($!); up listening "$W/hmacsvc.log" $!
 refuses "this is not the k_index the index was built with" tokenize tokenize "$DSNFILE" "$SHARDS"
 stop

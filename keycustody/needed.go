@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xogtatech/artio-custody/core/index"
 	"github.com/xogtatech/artio-custody/core/keys"
@@ -16,7 +17,7 @@ import (
 // sealed with that DEK, or an index built with that k_index. The index does not record a
 // version. It has what its own k_index makes of a number that is no card, so the key is
 // needed to ask, and an index without that answer counts as one that needs it.
-func Needed(ctx context.Context, db *pgx.Conn, n set.Key, key []byte) (needed bool, err error) {
+func Needed(ctx context.Context, db *pgxpool.Pool, n set.Key, key []byte) (needed bool, err error) {
 	if n.Kind == string(keys.PurposeDEK) {
 		if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM vault WHERE dek_version = $1)`, n.Version).Scan(&needed); err != nil {
 			return true, fmt.Errorf("asking for cards under %s: %w", n, err)

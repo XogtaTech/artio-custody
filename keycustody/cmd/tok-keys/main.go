@@ -23,7 +23,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/netproxy"
@@ -146,11 +146,11 @@ func run(args []string) error {
 				if err != nil {
 					return true, fmt.Errorf("-dsn-file: %w", err)
 				}
-				db, err := pgx.Connect(ctx, string(dsn))
+				db, err := pgxpool.New(ctx, string(dsn))
 				if err != nil {
 					return true, err
 				}
-				defer db.Close(ctx)
+				defer db.Close()
 				return keycustody.Needed(ctx, db, n, key)
 			},
 			Plain: func(ctx context.Context) (string, set.Keys, error) {

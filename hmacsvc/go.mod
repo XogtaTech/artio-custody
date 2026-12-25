@@ -17,7 +17,7 @@ require (
 	github.com/jcmturner/gokrb5/v8 v8.4.4 // indirect
 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
 	github.com/xogtatech/artio-ingest/artio-secrets v1.6.0 // indirect
-	github.com/xogtatech/artio-keyring/kms v0.0.0-20261225051613-1886f5d8bc3f // indirect
+	github.com/xogtatech/artio-keyring/kms v0.0.0-20261225052845-192d25d16bcb // indirect
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
