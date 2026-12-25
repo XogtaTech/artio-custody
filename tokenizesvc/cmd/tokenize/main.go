@@ -236,6 +236,9 @@ func run() error {
 		return err
 	}
 	defer releaseShards()
+	if err := shard.CheckSettled(*shardDir); err != nil {
+		return fmt.Errorf("refusing to start: %w", err)
+	}
 	if *dualWriteTable != "" {
 		if err := store.RequireDualWriteTable(ctx, *dualWriteTable); err != nil {
 			return err

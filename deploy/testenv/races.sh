@@ -146,7 +146,7 @@ rot() {
     xogtatech/artio-custody-rotate "$@" >/dev/null
   docker network connect tok-secrets "$name"
   docker start -a "$name" 2>&1
-  docker rm -f "$name" >/dev/null 2>&1
+  docker rm -fv "$name" >/dev/null 2>&1
 }
 VA=("${VAULT_LINK[@]}" -vault-role-id "$ROTATE_RID"
     -partitions "$PARTITIONS" -shard-dir /shards)

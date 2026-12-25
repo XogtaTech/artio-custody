@@ -325,6 +325,58 @@ func run() error {
 		log.Info("k_index and DEK zeroized")
 	}()
 
+	// both moves the shards and then the tables. Until both have moved, or neither has,
+	// nobody may open the shard directory: a tokenize service that started in between
+	// would pair one generation's shards with the other's table.
+	//
+	// Which generation is live is asked once nobody else can change it. A swap or a
+	// rollback that was killed has moved shards and not tables; the same command
+	// finishes it, and the other undoes it.
+	both := func(toSwapped bool, move, back func(string, int) error, change func() error) error {
+		tables := func() error {
+			swapped, err := r.Swapped(ctx)
+			if err != nil {
+				return err
+			}
+			if swapped == toSwapped {
+				log.Info("the tables were moved already; the shards are now with them")
+				return nil
+			}
+			return change()
+		}
+		if *shardDir == "" {
+			return tables()
+		}
+		release, err := shard.LockGeneration(*shardDir)
+		if err != nil {
+			return err
+		}
+		defer release()
+		// Shards first: an atomic swap of which files are mmap'd, no database lock, and
+		// the cheaper half to reverse.
+		if err := move(*shardDir, *partitions); err != nil {
+			return err
+		}
+		log.Info("shards moved")
+		if err := tables(); err != nil {
+			// It can have been done all the same: a connection lost at the commit says
+			// nothing. Not knowing, the shards stay, and no service starts on them.
+			swapped, serr := r.Swapped(context.WithoutCancel(ctx))
+			if serr != nil {
+				return errors.Join(err, serr, shard.ErrMoving)
+			}
+			if swapped == toSwapped {
+				log.Warn("the tables were moved, although their transaction ended with an error", "error", err)
+				return shard.Settled(*shardDir)
+			}
+			log.Warn("moving the shards back, as the tables stay")
+			if berr := back(*shardDir, *partitions); berr != nil {
+				return errors.Join(err, berr)
+			}
+			return errors.Join(err, shard.Settled(*shardDir))
+		}
+		return shard.Settled(*shardDir)
+	}
 	switch phase {
 	case "build":
 		w := *watermark
@@ -354,6 +406,14 @@ func run() error {
 		return nil
 
 	case "swap":
+		swapped, err := r.Swapped(ctx)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			// No gate: there is nothing left to compare. Its shards may have to follow.
+			return both(true, rotatesvc.PromoteShards, rotatesvc.RollbackShards, nil)
+		}
 		// The gate again, immediately before the swap. Section 10.1's abort
 		// criteria are all "abort before swap", so re-running the check here
 		// costs seconds and removes the chance of swapping on a stale verdict.
@@ -363,29 +423,9 @@ func run() error {
 		if !*yes && !confirm("swap the live generation to v2") {
 			return errors.New("aborted")
 		}
-		if *shardDir != "" {
-			// From here until the tables are renamed, or the shards are back,
-			// nobody may open this directory: a tokenize service that started in
-			// between would pair one generation's shards with the other's table.
-			release, err := shard.LockGeneration(*shardDir)
-			if err != nil {
-				return err
-			}
-			defer release()
-			// Shard pointer first: an atomic swap of which files are mmap'd,
-			// no database lock, and the cheaper half to reverse.
-			if err := rotatesvc.PromoteShards(*shardDir, *partitions); err != nil {
-				return err
-			}
-			log.Info("B4: v2 shards promoted")
-		}
-		if err := r.Swap(ctx, *lockTimeout, *retryFor); err != nil {
-			if *shardDir != "" {
-				log.Warn("rolling the shard pointer back after a failed rename")
-				if rbErr := rotatesvc.RollbackShards(*shardDir, *partitions); rbErr != nil {
-					log.Error("shard rollback failed", "error", rbErr)
-				}
-			}
+		if err := both(true, rotatesvc.PromoteShards, rotatesvc.RollbackShards, func() error {
+			return r.Swap(ctx, *lockTimeout, *retryFor)
+		}); err != nil {
 			return err
 		}
 		log.Info("B4 complete — resume writes under k2 only")
@@ -402,34 +442,23 @@ func run() error {
 		if !*yes && !confirm("roll back to v1") {
 			return errors.New("aborted")
 		}
-		given, err := r.GivenSinceSwap(ctx)
+		swapped, err := r.Swapped(ctx)
 		if err != nil {
 			return err
+		}
+		var given int64
+		if swapped { // or else it is a swap that was killed before its tables moved
+			if given, err = r.GivenSinceSwap(ctx); err != nil {
+				return err
+			}
 		}
 		if given > 0 && k1 == nil {
 			return fmt.Errorf("%d cards were first seen since the swap, and their tokens have to go back with them: "+
 				"give -k1-version, the k_index the old index was built with. Nothing has been changed", given)
 		}
-		if *shardDir != "" {
-			release, err := shard.LockGeneration(*shardDir)
-			if err != nil {
-				return err
-			}
-			defer release()
-			if err := rotatesvc.RollbackShards(*shardDir, *partitions); err != nil {
-				return fmt.Errorf("shard rollback failed, and the tables were not touched: %w", err)
-			}
-		}
-		if err := r.Rollback(ctx, *lockTimeout, k1); err != nil {
-			if *shardDir != "" {
-				log.Warn("putting the new generation's shards back, as the tables stay")
-				if perr := rotatesvc.PromoteShards(*shardDir, *partitions); perr != nil {
-					log.Error("shard promotion failed", "error", perr)
-				}
-			}
-			return err
-		}
-		return nil
+		return both(false, rotatesvc.RollbackShards, rotatesvc.PromoteShards, func() error {
+			return r.Rollback(ctx, *lockTimeout, k1)
+		})
 
 	case "drop-v1":
 		// Section 10.1 is emphatic that this is the wrong place to save space.
@@ -438,7 +467,24 @@ func run() error {
 		if !*yes && !confirm("drop the retired v1 generation") {
 			return errors.New("aborted")
 		}
+		// Asked after the answer, which can take its time: what is dropped has to be the
+		// generation that is not in use.
+		retired, _, err := r.Tables(ctx)
+		if err != nil {
+			return err
+		}
+		if !retired {
+			return errors.New("the tables are not swapped, so there is no retired generation; nothing has been dropped")
+		}
 		if *shardDir != "" {
+			release, err := shard.LockGeneration(*shardDir)
+			if err != nil {
+				return err
+			}
+			defer release()
+			if err := shard.CheckSettled(*shardDir); err != nil {
+				return fmt.Errorf("nothing has been dropped: %w", err)
+			}
 			if err := rotatesvc.DropRetainedShards(*shardDir, *partitions); err != nil {
 				return err
 			}

@@ -365,7 +365,9 @@ runbooks. `runall.sh` runs the whole sequence.
   first seen since the swap with it, each with the token it was given. Stop the
   tokenize service first. To rotate again after that: a new `watermark`, `build`,
   `verify`, `swap`.
-- If `verify` finds rows missing in v2 (a service was killed between its two
+- A `swap` or `rollback` that was killed part way: run the same command again to finish
+  it, or the other to undo it. The tokenize service does not start until then.
+- If `verify` or `swap` finds rows missing in v2 (a service was killed between its two
   writes), run `build` again with a new `watermark`: it adds what is not there.
 - `rotate.sh` rehearses A1–B5 against the test environment, and
   `rotation-stops.sh` a stop at each step.

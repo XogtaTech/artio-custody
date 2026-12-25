@@ -2,6 +2,8 @@ package rotatesvc_test
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/pan"
 	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-custody/rotatesvc"
 )
 
 // assign gives a card a token the way the tokenize service does: sealed into the
@@ -77,14 +80,14 @@ func TestRollbackKeepsTheTokensGivenSinceTheSwap(t *testing.T) {
 	if _, err := r.Build(ctx, n); err != nil {
 		t.Fatal(err)
 	}
-	// A request that failed between its two writes: the old index has the card and
-	// the new one does not. Its token was given to nobody, and its token_id is the
-	// next one the new index will use.
-	half := testPAN(5000)
-	neverGiven := assign(t, pool, "pan_index", h1, dek, half)
 	if err := r.Swap(ctx, 2*time.Second, 30*time.Second); err != nil {
 		t.Fatal(err)
 	}
+	// What a swap by an earlier release could leave: a request that failed between its
+	// two writes, so that the old index has the card and the new one does not. Its token
+	// was given to nobody, and its token_id is the next one the new index will use.
+	half := testPAN(5000)
+	neverGiven := assign(t, pool, "pan_index_v1", h1, dek, half)
 	var since string
 	if err := pool.QueryRow(ctx, `SELECT obj_description('pan_index_v1'::regclass, 'pg_class')`).Scan(&since); err != nil || since != "retired by a rotation at token_id 100" {
 		t.Errorf("the retired index says %q, %v", since, err)
@@ -143,4 +146,72 @@ func TestRollbackKeepsTheTokensGivenSinceTheSwap(t *testing.T) {
 	}
 	// The next card does not meet an id that is taken.
 	assign(t, pool, "pan_index", h1, dek, testPAN(7000))
+}
+
+// A card that has its token in the first index alone when the swap comes, however late,
+// would get another one from the second.
+func TestSwapRefusesACardOnlyTheFirstIndexHas(t *testing.T) {
+	pool := newPool(t)
+	ctx := context.Background()
+	k1, dek := loadKey(t, keys.PurposeIndex, 1, 0x20), loadKey(t, keys.PurposeDEK, 1, 0x10)
+	defer k1.Destroy()
+	defer dek.Destroy()
+	seed(t, pool, 50, k1, dek)
+	r, k2 := newRotator(t, pool, "")
+	defer k2.Destroy()
+	h1, err := index.NewHasher(k1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Build(ctx, 50); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Verify(ctx, 50); err != nil {
+		t.Fatal(err)
+	}
+	given := assign(t, pool, "pan_index", h1, dek, testPAN(900)) // after the gate
+	if err := r.Swap(ctx, time.Second, 30*time.Second); !errors.Is(err, rotatesvc.ErrVerificationFailed) {
+		t.Fatalf("Swap = %v, want ErrVerificationFailed", err)
+	}
+	if swapped, err := r.Swapped(ctx); err != nil || swapped {
+		t.Fatalf("Swapped = %v, %v", swapped, err)
+	}
+	if got, ok := tokenOf(t, pool, h1, testPAN(900)); !ok || got != given {
+		t.Error("the live index changed")
+	}
+}
+
+// Two rows of the live index can be one card, from a release that let that happen.
+func TestRollbackNamesACardThatIsThereTwice(t *testing.T) {
+	pool := newPool(t)
+	ctx := context.Background()
+	k1, dek := loadKey(t, keys.PurposeIndex, 1, 0x20), loadKey(t, keys.PurposeDEK, 1, 0x10)
+	defer k1.Destroy()
+	defer dek.Destroy()
+	seed(t, pool, 10, k1, dek)
+	r, k2 := newRotator(t, pool, "")
+	defer k2.Destroy()
+	h1, err := index.NewHasher(k1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, err := index.NewHasher(k2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Build(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Swap(ctx, time.Second, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	assign(t, pool, "pan_index", h2, dek, testPAN(900))
+	assign(t, pool, "pan_index", h1, dek, testPAN(900)) // by a service on the old key
+	err = r.Rollback(ctx, time.Second, k1)
+	if !errors.Is(err, rotatesvc.ErrUniqueViolation) || !strings.Contains(err.Error(), "one card twice, with two tokens (token_id 11 and 12)") {
+		t.Fatalf("Rollback = %v", err)
+	}
+	if swapped, err := r.Swapped(ctx); err != nil || !swapped {
+		t.Errorf("Swapped = %v, %v after a refused rollback", swapped, err)
+	}
 }

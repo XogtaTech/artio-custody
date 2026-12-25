@@ -65,7 +65,7 @@ say "stand up site B — a warm DR site against the read-only standby"
 #
 # Its own processes, its own key fetch. If an AppRole or a policy only works
 # from the primary site, it fails here rather than during a real incident.
-docker rm -f tok-b-hmac tok-b-vaultsvc tok-b-tokenize tok-b-gateway >/dev/null 2>&1
+docker rm -fv tok-b-hmac tok-b-vaultsvc tok-b-tokenize tok-b-gateway >/dev/null 2>&1
 docker volume rm tok-b-run >/dev/null 2>&1; docker volume create tok-b-run >/dev/null
 docker volume rm tok-b-shards >/dev/null 2>&1; docker volume create tok-b-shards >/dev/null
 docker run --rm -v tok-b-run:/r -v tok-b-shards:/s alpine \
@@ -161,7 +161,7 @@ say "does the warm site take over without a restart?"
 # The honest question. Site B's tokenize service has been running against a
 # read-only database and rebuilt its delta when it started — so it may be
 # missing anything site A assigned since. This checks rather than assumes.
-docker rm -f tok-b-tokenize >/dev/null 2>&1
+docker rm -fv tok-b-tokenize >/dev/null 2>&1
 docker create --name tok-b-tokenize "${TLS_MOUNT[@]}" --network tok-app \
   -v tok-b-run:/run/tok -v tok-b-shards:/var/lib/tokenization/shards \
   -v tok-b-cred-tokenize:/run/secrets:ro \

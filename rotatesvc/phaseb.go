@@ -249,7 +249,35 @@ func (r *Rotator) sampledRoundTrip(ctx context.Context, n int) (checked int, mis
 	return checked, mismatches, nil
 }
 
+// Tables is which there are beside the live one: a retired generation, and a next one.
+func (r *Rotator) Tables(ctx context.Context) (retired, next bool, err error) {
+	if err := r.pool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL, to_regclass($2) IS NOT NULL`,
+		r.cfg.V1Table+"_v1", r.cfg.V2Table).Scan(&retired, &next); err != nil {
+		return false, false, fmt.Errorf("rotatesvc: reading which tables there are: %w", err)
+	}
+	return retired, next, nil
+}
+
+// Swapped is whether the tables are: the retired one is there and the next one is not.
+// Both there is a rotation begun while the one before is still kept, which has no
+// name left to retire the live table to.
+func (r *Rotator) Swapped(ctx context.Context) (bool, error) {
+	retired, next, err := r.Tables(ctx)
+	if err != nil {
+		return false, err
+	}
+	if retired && next {
+		return false, fmt.Errorf("rotatesvc: there are both %s_v1, which an earlier rotation retired, and %s; "+
+			"finish the earlier one with drop-v1 first", r.cfg.V1Table, r.cfg.V2Table)
+	}
+	return retired, nil
+}
+
 // Swap renames the two generations, at step B4.
+//
+// With writes stopped it counts both again first. The gate's verdict can be old by
+// then: a card whose write to the first index went through and to the second did not
+// has a token since that the second one does not know, and would get another.
 //
 // Section 10.1: the rename is metadata-only and sub-second when it lands, but
 // ACCESS EXCLUSIVE "queues ahead of new readers, so one long-running query
@@ -269,7 +297,7 @@ func (r *Rotator) Swap(ctx context.Context, lockTimeout, retryFor time.Duration)
 
 	retiredName := r.cfg.V1Table + "_v1"
 	deadline := time.Now().Add(retryFor)
-	attempt := 0
+	attempt, differed := 0, 0
 
 	for {
 		attempt++
@@ -282,6 +310,14 @@ func (r *Rotator) Swap(ctx context.Context, lockTimeout, retryFor time.Duration)
 			return nil
 		}
 
+		// A write under way has done its first half and waits for this one's lock to do
+		// the second. It gets the chance; a row that stays alone is a refusal.
+		if errors.Is(err, ErrVerificationFailed) {
+			if differed++; differed > 5 {
+				return fmt.Errorf("%w. Nothing has been swapped. A card can have got its token in the first index alone, "+
+					"when its request was cut short. Run watermark, build with that, and verify, and then swap again", err)
+			}
+		}
 		if time.Now().After(deadline) {
 			// Section 10.1's abort criterion: "Rename cannot acquire lock
 			// after 5 minutes of retries — roll back pointer flip, abort."
@@ -310,6 +346,21 @@ func (r *Rotator) trySwap(ctx context.Context, lockTimeout time.Duration, retire
 	if _, err := tx.Exec(ctx,
 		fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", lockTimeout.Milliseconds())); err != nil {
 		return err
+	}
+	// Reads go on while the two are compared.
+	if _, err := tx.Exec(ctx, fmt.Sprintf("LOCK TABLE %s, %s IN SHARE ROW EXCLUSIVE MODE", r.cfg.V1Table, r.cfg.V2Table)); err != nil {
+		return err
+	}
+	var first, second [4]string
+	for table, c := range map[string]*[4]string{r.cfg.V1Table: &first, r.cfg.V2Table: &second} {
+		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*)::text, coalesce(sum(token_id), 0)::text,
+			coalesce(min(token_id), 0)::text, coalesce(max(token_id), 0)::text FROM %s`, table)).Scan(&c[0], &c[1], &c[2], &c[3]); err != nil {
+			return fmt.Errorf("rotatesvc: counting %s: %w", table, err)
+		}
+	}
+	if first != second {
+		return fmt.Errorf("%w: with writes stopped, count, sum and range of token_id are %v in %s and %v in %s",
+			ErrVerificationFailed, first, r.cfg.V1Table, second, r.cfg.V2Table)
 	}
 	if _, err := tx.Exec(ctx,
 		fmt.Sprintf("ALTER TABLE %s RENAME TO %s", r.cfg.V1Table, retiredName)); err != nil {
@@ -348,9 +399,11 @@ func (r *Rotator) trySwap(ctx context.Context, lockTimeout time.Duration, retire
 const swappedAt = "retired by a rotation at token_id "
 
 // sinceSwap reads that mark; zero, every row, when an earlier release swapped.
-func (r *Rotator) sinceSwap(ctx context.Context) (int64, error) {
+func (r *Rotator) sinceSwap(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) (int64, error) {
 	var mark *string
-	if err := r.pool.QueryRow(ctx, `SELECT obj_description(to_regclass($1), 'pg_class')`, r.cfg.V1Table+"_v1").Scan(&mark); err != nil {
+	if err := q.QueryRow(ctx, `SELECT obj_description(to_regclass($1), 'pg_class')`, r.cfg.V1Table+"_v1").Scan(&mark); err != nil {
 		return 0, fmt.Errorf("rotatesvc: reading when %s was retired: %w", r.cfg.V1Table+"_v1", err)
 	}
 	if mark == nil {
@@ -370,7 +423,7 @@ const missingFromRetired = `FROM %[1]s p WHERE p.token_id > $1
 
 // GivenSinceSwap counts the cards whose token only the new generation has.
 func (r *Rotator) GivenSinceSwap(ctx context.Context) (n int64, err error) {
-	since, err := r.sinceSwap(ctx)
+	since, err := r.sinceSwap(ctx, r.pool)
 	if err != nil {
 		return 0, err
 	}
@@ -395,10 +448,6 @@ func (r *Rotator) Rollback(ctx context.Context, lockTimeout time.Duration, k1 *k
 		lockTimeout = 2 * time.Second
 	}
 	retiredName := r.cfg.V1Table + "_v1"
-	since, err := r.sinceSwap(ctx)
-	if err != nil {
-		return err
-	}
 
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -413,6 +462,17 @@ func (r *Rotator) Rollback(ctx context.Context, lockTimeout time.Duration, k1 *k
 	if _, err := tx.Exec(ctx, fmt.Sprintf("LOCK TABLE %s, %s IN SHARE ROW EXCLUSIVE MODE", r.cfg.V1Table, retiredName)); err != nil {
 		return fmt.Errorf("rotatesvc: stopping writes to %s: %w", r.cfg.V1Table, err)
 	}
+	since, err := r.sinceSwap(ctx, tx)
+	if err != nil {
+		return err
+	}
+	// Above what either generation used, before any row is carried: the recorded delta
+	// watermark, which they share, may not be ahead of one, or the service that reads
+	// the rows after it would not know the card.
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`SELECT setval(pg_get_serial_sequence('%[2]s', 'token_id'),
+		GREATEST((SELECT max(token_id) FROM %[1]s), (SELECT max(token_id) FROM %[2]s), 1))`, r.cfg.V1Table, retiredName)); err != nil {
+		return fmt.Errorf("rotatesvc: advancing the retired index's sequence: %w", err)
+	}
 	carried, err := r.carryBack(ctx, tx, since, k1)
 	if err != nil {
 		return err
@@ -426,11 +486,6 @@ func (r *Rotator) Rollback(ctx context.Context, lockTimeout time.Duration, k1 *k
 			return fmt.Errorf("rotatesvc: clearing the carried rows from the retired build: %w", err)
 		}
 	}
-	var highest int64
-	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT GREATEST((SELECT max(token_id) FROM %s), (SELECT max(token_id) FROM %s), 1)`,
-		r.cfg.V1Table, retiredName)).Scan(&highest); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx,
 		fmt.Sprintf("ALTER TABLE %s RENAME TO %s", r.cfg.V1Table, r.cfg.V2Table)); err != nil {
 		return err
@@ -440,11 +495,6 @@ func (r *Rotator) Rollback(ctx context.Context, lockTimeout time.Duration, k1 *k
 		return err
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf("COMMENT ON TABLE %s IS NULL", r.cfg.V1Table)); err != nil {
-		return err
-	}
-	// Above what either generation used, so that the recorded delta watermark, which
-	// they share, is never ahead of a new row.
-	if _, err := tx.Exec(ctx, `SELECT setval(pg_get_serial_sequence($1, 'token_id'), $2)`, r.cfg.V1Table, highest); err != nil {
 		return err
 	}
 
@@ -471,6 +521,7 @@ func (r *Rotator) carryBack(ctx context.Context, tx pgx.Tx, since int64, k1 *key
 		}
 	}
 	var total int64
+	first := map[index.Key]int64{}
 	for cursor := since; ; {
 		rows, err := tx.Query(ctx, fmt.Sprintf(`
 			SELECT m.token_id, m.token, m.batch_id, m.created_at, v.pan_ct, v.dek_version
@@ -501,6 +552,11 @@ func (r *Rotator) carryBack(ctx context.Context, tx pgx.Tx, since int64, k1 *key
 				rows.Close()
 				return total, err
 			}
+			if other, ok := first[key]; ok {
+				rows.Close()
+				return total, fmt.Errorf("%w: the live index has one card twice, with two tokens (token_id %d and %d), so it cannot go back under one", ErrUniqueViolation, other, id)
+			}
+			first[key] = id
 			hmacs, toks = append(hmacs, key[:]), append(toks, bytes.Clone(tok))
 			batches, times = append(batches, batch), append(times, at)
 		}
@@ -668,7 +724,7 @@ func (r *Rotator) sampledRoundTripAgainst(ctx context.Context, n int, table stri
 // to save 95 GB."
 func (r *Rotator) DropRetiredTable(ctx context.Context) error {
 	retiredName := r.cfg.V1Table + "_v1"
-	if _, err := r.pool.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", retiredName)); err != nil {
+	if _, err := r.pool.Exec(ctx, fmt.Sprintf("DROP TABLE %s", retiredName)); err != nil {
 		return fmt.Errorf("rotatesvc: dropping %s: %w", retiredName, err)
 	}
 	r.log.Warn("retired generation dropped; rollback now requires a rebuild from the vault",

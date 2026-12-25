@@ -25,7 +25,7 @@ TOKENIZE_URL="https://tok-tokenize:8081"
 VAULT_URL="https://tok-vaultsvc:8443"
 
 WORK="$(mktemp -d "${HOME}/.tok-filepath.XXXXXX")"
-trap 'rm -rf "$WORK"; docker rm -f tok-filejob tok-exportjob >/dev/null 2>&1' EXIT
+trap 'rm -rf "$WORK"; docker rm -fv tok-filejob tok-exportjob >/dev/null 2>&1' EXIT
 chmod 0777 "$WORK"
 
 PASS=0; FAIL=0
@@ -54,7 +54,7 @@ run_parser() { # image name -- <args...>
   case "$image" in *-filetokenize)
     vols+=("${BATCH_CLIENT_MOUNT[@]}"); tls+=("${BATCH_CLIENT_CERT[@]}") ;;
   esac
-  docker rm -f tok-filejob >/dev/null 2>&1
+  docker rm -fv tok-filejob >/dev/null 2>&1
   docker run --rm --name tok-filejob --network tok-app "${vols[@]}" \
     -v "$WORK":/data ${cred[@]+"${cred[@]}"} "$image" "$@" "${tls[@]}" >"$WORK/.job.out" 2>&1
   echo $?
@@ -70,7 +70,7 @@ docker create --name tok-filejob --network tok-app -v "$WORK":/data \
   xogtatech/artio-custody-filetokenize -in /data/x -out /data/y -endpoint "$TOKENIZE_URL" >/dev/null 2>&1
 nets=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' tok-filejob)
 mounts=$(docker inspect -f '{{range .Mounts}}{{.Name}}{{.Source}} {{end}}' tok-filejob)
-docker rm -f tok-filejob >/dev/null 2>&1
+docker rm -fv tok-filejob >/dev/null 2>&1
 case "$nets" in
   *tok-data*|*tok-secrets*) fail "parser is on a privileged network: [$nets]" ;;
   *tok-app*)                pass "parser is on [$nets] — not data, not secrets" ;;
