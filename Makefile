@@ -227,11 +227,29 @@ test-dr:
 # The keys in a KMS, against that pair, whose standby it promotes at the end: a
 # real Vault Transit, or a real Ranger KMS (3 GB of memory, a 650 MB download;
 # RANGER_DIR=<dir> uses one that is up).
-.PHONY: test-kms test-ranger
+#
+# Before it, on the same database: the programs with simulated KMSs, in random orders of
+# moves, rotations, kills and older copies (keycustody/cmd/tok-keys/model_test.go), and a
+# move between two real Vaults.
+KEYS_TEST = TOKENIZATION_TEST_PROGRAMS=1 TOKENIZATION_TEST_DSN='postgres://postgres:dev@localhost:$(DR_PORT)/tokenization?sslmode=disable' \
+	$(GO) test ./keycustody/cmd/tok-keys -count=1 -v
+.PHONY: test-kms test-ranger test-kms-switch
 test-kms:
+	$(KEYS_TEST) -timeout 20m -run 'TestModel|TestAChange'
+	@$(MAKE) --no-print-directory test-kms-switch
 	@deploy/testenv/kms.sh
 test-ranger:
 	@KMS=ranger-kms deploy/testenv/kms.sh
+
+# A vault moved between two real KMSs and back, every card read back at each step. FROM and
+# TO are vault or ranger-kms (4 GB of memory, a 650 MB download).
+FROM ?= vault
+TO   ?= vault
+test-kms-switch:
+	@cd keycustody && $(GO) mod download
+	TOKENIZATION_KMS_FROM=$(FROM) TOKENIZATION_KMS_TO=$(TO) \
+	TOKENIZATION_KMS_TESTENV="$$(cd keycustody && $(GO) list -m -f '{{.Dir}}' github.com/xogtatech/artio-keyring/kms)/testenv" \
+		$(KEYS_TEST) -timeout 15m -run TestLiveSwitch
 
 # A clean stop of tokenize at each step of a k_index rotation, and hmacsvc started again
 # under a running tokenize.

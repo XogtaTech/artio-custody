@@ -5,18 +5,22 @@ Earlier releases are described on the GitHub releases page.
 ## v1.7.0 (unreleased)
 
 ### Added
-- `k_index` and the DEK can be kept in a KMS. `-key-custody vault-transit`,
-  `ranger-kms` or `aws-kms` makes `hmacsvc`, `vaultsvc` and `rotate` read their
-  key wrapped from `-wrapped-keys` and have the KMS open it once, at start. Each
-  wrapped key is bound to its vault, key and version. `vaultsvc` refuses to start
-  on a DEK that opens none of a sample of the rows recorded under its version.
-  The default, Vault's KV, is unchanged
-  ([ADR 0001](docs/adr/0001-keys-wrapped-by-a-kms.md)).
-- `tok-keys` makes such a key, moves one from the present custody, and wraps one
-  again. An installed vault moves with no row and no token changed. `tok-keys
-  match` opens a wrapped key and compares it with the one in Vault's KV, which is
-  what the KV's copy may be deleted on. `tok-keys open` says whether one opens now, as
-  the identity given.
+- `k_index` and the DEK can be kept in a KMS: HashiCorp Vault Transit, Ranger KMS, AWS KMS,
+  Google Cloud KMS or Azure Key Vault. `-key-set <directory>` makes `hmacsvc`, `vaultsvc`
+  and `rotate` take their key from the vault's key set, ciphertext that a KMS opens once, at
+  start. A service's login opens its own key and no other. The default, Vault's KV, is
+  unchanged ([ADR 0001](docs/adr/0001-keys-wrapped-by-a-kms.md)). Google Cloud KMS, Azure Key
+  Vault and AWS KMS are tested, in Artio Keyring, against simulated servers and not yet
+  against the real services.
+- **The vault moves from one KMS to another** with `tok-keys set switch`, which needs the
+  signature of the approver of the KMS it leaves, and back with `tok-keys set back`, which
+  needs the previous KMS alone. No row and no token changes. `tok-keys set` also makes the
+  set from the present custody, and adds, removes and wraps keys again. `tok-keys match`
+  says when the present custody's copy may be destroyed.
+- **The database keeps every version the keys have had** (`key_version`), under every custody.
+  A service that comes with another key under a known number is refused, and a new key never
+  gets a used number.
+- `rotate abandon` gives up a `k_index` rotation before its swap, or after a rollback.
 - `tokenize` refuses to start with a `k_index` the index was not built with,
   under any custody. The first start on an empty index records what it needs for that.
 - `rotate prove` compares the `k_index` of the running `hmacsvc` with cards, and records
@@ -30,7 +34,15 @@ Earlier releases are described on the GitHub releases page.
 - `vaultsvc` checks its DEKs against stored rows under every custody: it refuses
   to start when a DEK opens none of a sample of its rows, or when a row is
   recorded under a version above all the DEKs it was given.
-- **Upgrade:** a database made before this release gets two small tables from
+- `tokenize` asks `hmacsvc` for a `k_index` by its version, which the database knows, and
+  `hmacsvc` refuses a request without one when it has more than one key. Both have to be of
+  this release.
+- `rotate`, except `watermark`, and `vaultsvc -rotate-dek` refuse to run without a confirmed
+  synchronous standby. `-dev-allow-unreplicated` is for tests.
+- `rotate build` refuses a `k_index` that is not newer than the live one's.
+- `vaultsvc` writes no card under a DEK that was retired, and says at start when a DEK of
+  this vault is missing.
+- **Upgrade:** a database made before this release gets three small tables from
   `tok-schemagen -key-custody`, and then `rotate prove -hmac-socket …` once, with
   `hmacsvc` running and before `tokenize` starts. Until then `tokenize` refuses to start.
   The same is needed after a dump and restore.

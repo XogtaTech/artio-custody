@@ -108,7 +108,7 @@ Three key values, three completely different lifecycles (section 10):
 | `pan_hmac` / `k_index` | expensively | full recompute, dual-write both generations (section 10.1) |
 
 Keys live in HashiCorp Vault (KV v2), one AppRole per service, unless
-`-key-custody` puts them in a KMS ([ADR 0001](adr/0001-keys-wrapped-by-a-kms.md)):
+`-key-set` puts them in a KMS ([ADR 0001](adr/0001-keys-wrapped-by-a-kms.md)):
 
 - `hmacsvc` AppRole → read `k_index` only.
 - `vaultsvc` AppRole → read the DEK only.
@@ -345,11 +345,16 @@ runbooks. `runall.sh` runs the whole sequence.
   logs). Run after every `up.sh`.
 
 ### DEK rotation (online, section 10)
-- `vaultsvc.Vault.Rotate` re-encrypts the vault table from one DEK version to
-  another, online and resumable, with vaultsvc run as `-dek-versions 1,2
-  -current-dek 2` (`TestDEKRotation`, `TestRotationIsResumable`). It is a
-  library call: no command, route or testenv script drives it yet. Tokens and
-  the index do not move.
+- **From the first install on, name the DEK** once there is more than one: `-dek-versions 1,2
+  -current-dek 1`. Without that, `vaultsvc` on Vault's KV takes the newest when it is
+  started again. With a key set it holds every version and seals under the newest that was
+  used before.
+- Write the next DEK, and start `vaultsvc` again **at every site** with both, still sealing
+  under the old one. One that does not hold the new DEK cannot open the rows that move.
+- `vaultsvc -rotate-dek -current-dek 2 -rotate-operator <who>` with the same flags: online,
+  and it can be stopped and run again. It refuses without a synchronous standby
+  (`-dev-allow-unreplicated` for a test). Then start `vaultsvc` with `-current-dek 2`, and
+  run it once more for what was sealed meanwhile. Tokens and the index do not move.
 
 ### `k_index` recompute (section 10.1)
 - The expensive rotation, run with the `rotate` tool (`rotatesvc/cmd/rotate`):
@@ -359,11 +364,18 @@ runbooks. `runall.sh` runs the whole sequence.
   rows, plus a sampled round trip); `swap` (B4), which runs that again and compares
   what was written since, with writes stopped; `smoke` (B5); `rollback`;
   `drop-v1` (C4). Destroying `k1` (C5) is done in Vault.
-- **Before the next `k_index` is written, run `hmacsvc` with `-key-version` and the live
-  version, and keep it there until the swap.** Without it `hmacsvc` serves the newest, so
-  any restart would serve the next one. A running tokenize service refuses that: it is
-  held to the keys `hmacsvc` had when it began, is not ready, and has to be started again
-  once `hmacsvc` has the right ones. One that starts then has nothing to compare with.
+- **Run `hmacsvc` with `-key-version` and the live version from the first install on**, and
+  keep it there until the swap. Without it, on Vault's KV, a restart after the next version
+  was written serves that one alone. `tokenize` asks for the version its index was built
+  with by number, which the database knows, so it is then refused and not ready, and goes on
+  when `hmacsvc` has the right one again. If `hmacsvc` has two versions and the database
+  does not know yet which is the live one, name it once: `tokenize -key-version 1`.
+- `rotate` and `vaultsvc -rotate-dek` refuse to start a step, and to drop anything, without
+  a synchronous standby that has this database's history.
+- **To give a rotation up before its swap** (or after a rollback): start `tokenize` without
+  the dual-write flags, then `rotate abandon` with `-shard-dir`. The next one takes a new
+  `k_index` and a next index of a new name (`tok-schemagen -suffix _v3`, `-v2-table
+  pan_index_v3`, `-dual-write-table pan_index_v3`), as every further rotation does.
 - The tokenize service may be stopped and restarted at any step, with the flags it
   has. A stop compacts; it does not touch the generation being built, nor the one
   that replaced its own. After `swap` it and `hmacsvc` start on the new `k_index`,
