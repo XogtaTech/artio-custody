@@ -640,8 +640,8 @@ func prove(ctx context.Context, log *slog.Logger, cfg rotatesvc.Config, pool *pg
 		log.Info("k_index proved and recorded", "index", table, "cards", p.Cards, "of", rows)
 		fmt.Printf("%s: %d of %d cards were compared, and all are where this k_index puts them, so it is the one the index was built with.\n", table, p.Cards, rows)
 		if int64(p.Cards) < rows {
-			fmt.Printf("They are from all over the index, the newest, and %d evenly along token_id: %d or more next to each other under another key would have been met. "+
-				"Fewer are not excluded; -all compares every card.\n", rotatesvc.AlongIDs, rows/rotatesvc.AlongIDs+2)
+			fmt.Printf("They are from all over the index, the newest, and %[1]d evenly along token_id: a run under another key that spans more than 1/%[1]d of the ids would have been met. "+
+				"A shorter one is not excluded; -all compares every card.\n", rotatesvc.AlongIDs)
 		}
 		return nil
 	}

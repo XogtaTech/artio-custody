@@ -210,7 +210,7 @@ func (m *model) hasRetiredShards() bool {
 }
 
 // further are the steps that take a rotation further.
-var further = map[string]bool{"new k_index": true, "begin rotation": true, "build": true, "swap": true, "rollback": true, "drop": true, "new dek": true, "rotate dek": true, "remove dek": true}
+var further = map[string]bool{"new k_index": true, "begin rotation": true, "build": true, "swap": true, "rollback": true, "drop": true, "new dek": true, "rotate dek": true, "rotate and remove dek": true, "remove dek": true}
 
 func always(*model) bool { return true }
 
@@ -296,6 +296,23 @@ var steps = []step{
 			if err := m.change("remove", "-key", fmt.Sprintf("dek.%d", n)); err != nil && !refused(err) {
 				m.fail("%v", err)
 			}
+		})
+		m.settle()
+	}},
+
+	// The same with no card coming while the rows move, so that nothing is left under the old
+	// one, and a vault service that was told nothing and still seals under it while it goes.
+	{"rotate and remove dek", func(m *model) bool { return m.newer() }, func(m *model) {
+		old := m.versions("dek")
+		m.restart("vaultsvc")
+		m.must(m.run("vaultsvc", "-dsn-file", m.path("dsn"), "-key-set", m.set(), "-current-dek", strconv.Itoa(m.highest("dek")), "-rotate-dek", "-rotate-operator", "model", "-dev-allow-unreplicated", unprotected))
+		m.writing(func() {
+			for _, v := range old[:len(old)-1] {
+				if err := m.change("remove", "-key", fmt.Sprintf("dek.%d", v)); err != nil && !refused(err) {
+					m.fail("%v", err)
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
 		})
 		m.settle()
 	}},
