@@ -13,6 +13,8 @@ Earlier releases are described on the GitHub releases page.
   one it began with, and ends if not, for systemd to start it: a restart of PostgreSQL
   costs one restart of `tokenize`. If it refuses the shards, they are made anew
   ([guide](docs/implementation-guide.md#dr--failover-to-the-standby-site)).
+- `vaultsvc -rotate-dek` was cut off 30 seconds after it started, with "context deadline
+  exceeded". Each run went on where the last one was, but a large vault needed many.
 - A vault whose primary was brought back from an older image went on taking cards.
   PostgreSQL confirms a commit once the standby has flushed that far, and a standby with
   newer rows had, so it confirmed tokens that it never records. A synchronous standby now
