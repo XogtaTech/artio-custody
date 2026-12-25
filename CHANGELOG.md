@@ -16,8 +16,8 @@ Earlier releases are described on the GitHub releases page.
   - during or after the swap, it wrote the old generation over the new one, with
     the same result for every card.
 
-  The index in the database held every row throughout, and no card was given a
-  second token for this reason. A vault with the second closes the gap at its next
+  The index in the database held every row throughout, and these three gave no card a
+  second token. A vault with the second closes the gap at its next
   start. One with the third needs new shards: stop the service, move the shard
   files away, run `shardinit` and start it, and it reads the index again.
   - A rotation's files are named `.v2`, and a compaction leaves shards alone that
@@ -29,7 +29,10 @@ Earlier releases are described on the GitHub releases page.
 - A tokenize service that a swap went past, or that was restarted on the old
   `k_index` with its dual-write flags after one, wrote a row under the old key into
   the new index for each new card, or each card, it was asked for, and then failed
-  the request. It refuses to assign, or to start, and says what to change.
+  the request. **Such a card could end up with two tokens:** the service, stopped and
+  started once more on the old flags, read that row back and answered with its token,
+  and under the new `k_index` the card got another, or the one it had before. It
+  refuses to assign, or to start, and says what to change.
 - `rotate build`, run again after an interruption, wrote shards with only the rows
   of its last run. They hold every row of the generation, which it now counts.
 
