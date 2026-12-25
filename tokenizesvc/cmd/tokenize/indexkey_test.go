@@ -145,6 +145,9 @@ func (e *estate) start(name, until string, args ...string) {
 	for range 200 {
 		if b, _ := os.ReadFile(log.Name()); bytes.Contains(b, []byte(until)) {
 			return
+		} else if bytes.Contains(b, []byte("RLIMIT_MEMLOCK")) && os.Getenv("TOKENIZATION_TEST_PROGRAMS") == "" {
+			// As it should be: a program that holds a key does not run where it cannot lock it.
+			e.t.Skipf("%s may not lock its memory here, and refuses to hold a key; `make test-rotation-stops` runs this where it may", name)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
