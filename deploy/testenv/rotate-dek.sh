@@ -55,7 +55,7 @@ by_version() {
 }
 # The vault service, as up.sh starts it, with the DEK versions given.
 vaultsvc_with() {
-  docker rm -f tok-vaultsvc >/dev/null
+  docker rm -fv tok-vaultsvc >/dev/null
   docker create --name tok-vaultsvc "${TLS_MOUNT[@]}" --network tok-app \
     --cap-add IPC_LOCK --ulimit memlock=-1 \
     -v tok-conf:/etc/tok:ro -v tok-cred-vaultsvc:/run/secrets:ro \
@@ -136,7 +136,7 @@ set +e
 docker start -a "$name" 2>/tmp/dek-rotate.err | sed 's/^/   /'
 code=${PIPESTATUS[0]}
 set -e
-docker rm -f "$name" >/dev/null 2>&1
+docker rm -fv "$name" >/dev/null 2>&1
 if [ "$code" != 0 ]; then
   tail -5 /tmp/dek-rotate.err | sed 's/^/   /'
   echo "   RESULT: rotation failed (exit $code)"; exit 1

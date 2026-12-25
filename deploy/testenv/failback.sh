@@ -137,7 +137,7 @@ say "planned switchover back to site A"
 # Unlike the failover, this one is orderly: quiesce, promote, repoint. The
 # ordering rule still applies — nothing may be assigned on A until it has a
 # standby of its own.
-docker rm -f tok-b-tokenize >/dev/null 2>&1
+docker rm -fv tok-b-tokenize >/dev/null 2>&1
 ok "site B assignment quiesced"
 
 docker exec tok-pg psql -U postgres -c "SELECT pg_promote(wait := true, wait_seconds := 60);" >/dev/null 2>&1
@@ -148,7 +148,7 @@ done
 [ "$r" = "f" ] && ok "site A promoted back to primary" || bad "site A promotion failed"
 
 # Bring site A's platform back up against it.
-docker rm -f tok-hmac tok-vaultsvc tok-tokenize tok-gateway >/dev/null 2>&1
+docker rm -fv tok-hmac tok-vaultsvc tok-tokenize tok-gateway >/dev/null 2>&1
 site_secrets   # site A's DSN files name tok-pg
 docker run -d --name tok-hmac "${CA_MOUNT[@]}" --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \

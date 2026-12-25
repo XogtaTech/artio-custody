@@ -43,13 +43,13 @@ KMS_GRANTS=(
 KMSDIR=$(cd keycustody && go mod download && go list -m -f '{{.Dir}}' github.com/xogtatech/artio-keyring/kms)
 # shellcheck source=/dev/null # in the module cache
 . "$KMSDIR/testenv/${KMS:-vault}.sh"
-trap 'stop; kms_stop; docker rm -f "$KV" >/dev/null 2>&1 || true; docker exec "$PRIMARY" dropdb -U postgres --if-exists --force "${DB:-none}" >/dev/null 2>&1 || true; rm -rf "$W"' EXIT
+trap 'stop; kms_stop; docker rm -fv "$KV" >/dev/null 2>&1 || true; docker exec "$PRIMARY" dropdb -U postgres --if-exists --force "${DB:-none}" >/dev/null 2>&1 || true; rm -rf "$W"' EXIT
 
 say "$KMS_NAME, and the Vault that holds the keys now"
 kms_start
 KDEK=$(kms_name custody-dek) KIDX=$(kms_name custody-index)
 openssl rand -hex 16 > "$W/kv-token"
-docker rm -f "$KV" >/dev/null 2>&1 || true
+docker rm -fv "$KV" >/dev/null 2>&1 || true
 docker run -d --name "$KV" --cap-add IPC_LOCK -p "127.0.0.1:$KV_PORT:8200" -e "VAULT_DEV_ROOT_TOKEN_ID=$(cat "$W/kv-token")" \
   hashicorp/vault@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6 \
   server -dev -dev-tls -dev-tls-cert-dir=/tmp -dev-tls-san=127.0.0.1 -dev-listen-address=0.0.0.0:8200 >/dev/null
@@ -193,7 +193,7 @@ matches dek 1 "$CHANGED" vault && die "matched another key"
 echo garbage > "$CHANGED/k_index.1"; matches k_index 1 "$CHANGED" hmac && die "matched garbage"
 matches dek 2 "$KEYS" vault && die "matched a version there is none of"
 matches k_index 1 "$KEYS" vault && die "vaultsvc's identity opened k_index"
-docker rm -f "$KV" >/dev/null # nothing reads it again
+docker rm -fv "$KV" >/dev/null # nothing reads it again
 in_kms; start -- --
 (vaultsvc standby "$VS_STANDBY" "$W/dsn-standby") & PIDS+=($!); up "vault service listening" "$W/standby.log" $!
 same_tokens; same_cards "$VS"; same_cards "$VS_STANDBY"
