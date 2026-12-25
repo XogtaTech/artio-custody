@@ -92,7 +92,8 @@ on the crypto node and do not leave it running.
 ```sh
 export ROTATE_DSN_FILE=/run/credentials/rotate/dsn   # owner-only, mode 0400
 W=$(rotate watermark -partitions 64)                       # A1
-# A2: hmacsvc -dual-write-versions 2
+# before k_index v2 is written to Vault: hmacsvc -key-version 1, or a restart serves v2
+# A2: hmacsvc -key-version 1 -dual-write-versions 2
 #     tokenize -dual-write-table pan_index_v2 -dual-write-key-version 2
 rotate build   -watermark $W -k2-version 2 -shard-dir ...  # A3-A5, online
 rotate verify  -k2-version 2 -sample 1000                  # B3

@@ -18,7 +18,9 @@ Earlier releases are described on the GitHub releases page.
   what the KV's copy may be deleted on. `tok-keys open` says whether one opens now, as
   the identity given.
 - `tokenize` refuses to start with a `k_index` the index was not built with,
-  under any custody. The first start records what it needs for that.
+  under any custody. The first start on an empty index records what it needs for that.
+- `rotate prove` compares the `k_index` of the running `hmacsvc` with cards, and records
+  it for an index that has cards and no record. It holds the DEK alone.
 - `SIGHUP` makes `vaultsvc` move to the database its DSN file names now, so a
   failover needs no restart.
 
@@ -27,13 +29,27 @@ Earlier releases are described on the GitHub releases page.
   to start when a DEK opens none of a sample of its rows, or when a row is
   recorded under a version above all the DEKs it was given.
 - **Upgrade:** a database made before this release gets two small tables from
-  `tok-schemagen -key-custody`. Without them everything runs as it did, the check
-  of `k_index` logs that it was not made, and `-key-custody` and `SIGHUP` are
-  refused.
+  `tok-schemagen -key-custody`, and then `rotate prove -hmac-socket …` once, with
+  `hmacsvc` running and before `tokenize` starts. Until then `tokenize` refuses to start.
+  The same is needed after a dump and restore.
 
 ## v1.6.6 (unreleased)
 
 ### Fixed
+- **A card could get a second token when `hmacsvc` was started again under a running
+  `tokenize`.** `hmacsvc` without `-key-version` serves the newest `k_index`. Once a
+  rotation had written the next version, any restart of it served that one, and the
+  tokenize service, which reconnects by itself, was not told: every known card looked
+  new and got another token. The same happened with a `-key-version` other than the
+  live one. Each request now carries a number that is no card, and the answer is taken
+  only if `hmacsvc` has the keys it had when the tokenize service began, both of them in
+  a dual write. On a mismatch nothing is looked up or tokenized, `/ready` names
+  `k_index`, and the tokenize service has to be started again.
+  **On v1.6.5 and before, start `hmacsvc` with `-key-version` and the live version,
+  before the next one is written to Vault** (its log has it as `primary_version`; 1 if
+  `k_index` was never rotated). It is right to do so on every version: a tokenize
+  service that starts when `hmacsvc` has the wrong key already cannot know it.
+  `rotate build` stops at a card that has two tokens.
 - A clean stop of the tokenize service during a `k_index` rotation damaged the
   new generation. Such a stop compacts the delta into the shard files, and:
   - after `rotate build`, it wrote over the shards `rotate swap` was to put in

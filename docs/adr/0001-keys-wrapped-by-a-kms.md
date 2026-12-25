@@ -61,8 +61,15 @@ is served:
   (`index_key_check`). `hmacsvc` cannot do this itself: checking `k_index`
   against real rows takes card numbers, which it never holds. This check runs
   under every custody. With the wrong `k_index` every card looks new, so a
-  mismatch refuses to start. The value is recorded by the first start that finds
-  none, and by `rotate build` for a new generation. After that the services need
+  mismatch refuses to start. The value is recorded by the first start for an **empty**
+  index, and by `rotate build` for a new generation. An index that has cards and no value
+  is refused: the key in use is as likely the wrong one, and would be certified for good.
+  `rotate prove` asks the running `hmacsvc` for the values of cards from all over the
+  index and the newest ones, with the DEK's custody and without `k_index`, and records its
+  key when every one of them is where it belongs. An installed vault needs it once, before
+  the first start of this release, and so does a database that was dumped and restored,
+  because the check is kept by the table's oid. An index with cards under two keys is
+  refused under both. After that the services need
   only read the table, and their database role can be left with that; it belongs to the table and
   not to its name, so a swap and a rollback carry it.
 
@@ -94,7 +101,8 @@ vault id and is promoted, so a database failover needs no restart and no KMS.
 ### Moving an installed vault
 
 1. `tok-schemagen -key-custody` applied to the database: two small tables.
-2. Start `tokenize` once under the present custody. It records `k_index`'s check.
+2. `rotate prove -hmac-socket …` under the present custody, with `hmacsvc` running. It
+   compares `k_index` with cards and records its check.
 3. Create the two KMS keys and the identities below.
 4. `tok-keys move -key k_index -version N`, and the same for `dek`, for every
    version in use. It reads Vault's KV, wraps, and writes the file. It prints no

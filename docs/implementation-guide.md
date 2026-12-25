@@ -359,6 +359,11 @@ runbooks. `runall.sh` runs the whole sequence.
   rows, plus a sampled round trip); `swap` (B4), which runs that again and compares
   what was written since, with writes stopped; `smoke` (B5); `rollback`;
   `drop-v1` (C4). Destroying `k1` (C5) is done in Vault.
+- **Before the next `k_index` is written, run `hmacsvc` with `-key-version` and the live
+  version, and keep it there until the swap.** Without it `hmacsvc` serves the newest, so
+  any restart would serve the next one. A running tokenize service refuses that: it is
+  held to the keys `hmacsvc` had when it began, is not ready, and has to be started again
+  once `hmacsvc` has the right ones. One that starts then has nothing to compare with.
 - The tokenize service may be stopped and restarted at any step, with the flags it
   has. A stop compacts; it does not touch the generation being built, nor the one
   that replaced its own. After `swap` it and `hmacsvc` start on the new `k_index`,
