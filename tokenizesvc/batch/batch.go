@@ -122,8 +122,8 @@ func (c *Config) setDefaults() error {
 	if c.Workers <= 0 {
 		c.Workers = runtime.GOMAXPROCS(0)
 	}
-	if c.HMACBatchSize <= 0 || c.HMACBatchSize > hmacwire.MaxBatch {
-		c.HMACBatchSize = hmacwire.MaxBatch
+	if c.HMACBatchSize <= 0 || c.HMACBatchSize > hmacwire.MaxPANs {
+		c.HMACBatchSize = hmacwire.MaxPANs
 	}
 	if c.Logger == nil {
 		c.Logger = slog.Default()

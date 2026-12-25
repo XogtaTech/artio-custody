@@ -299,6 +299,10 @@ func run() error {
 		return fmt.Errorf("connecting to the HMAC service: %w", err)
 	}
 	defer hmacClient.Close()
+	// What it has now is what every answer from here on is held to.
+	if err := hmacClient.Check(dualWriteVersion); err != nil {
+		return fmt.Errorf("asking the HMAC service which k_index it holds: %w", err)
+	}
 
 	loopbackHTTP, err := tlsconf.LoopbackHTTPAllowed(*allowLoopbackHTTP)
 	if err != nil {
@@ -344,9 +348,9 @@ func run() error {
 	}
 	defer apiServer.Close()
 
-	// Readiness: the database and the vault upstream. The HMAC service has
-	// no probe on its socket protocol; a failed hash surfaces on the first
-	// request, and the error metric shows it.
+	// Readiness: the HMAC service, with the k_index it had when this process
+	// began, the database and the vault upstream.
+	rt.Ready.Add("k_index", func(context.Context) error { return hmacClient.Check(dualWriteVersion) })
 	rt.Ready.Add("database", func(ctx context.Context) error { return pool.Ping(ctx) })
 	// Through the vault client, so the probe presents the same estate CA and
 	// client certificate as the traffic it is vouching for. Built by hand with

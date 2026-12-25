@@ -167,3 +167,8 @@ func (h *Hasher) SumBatch(dst []Key, pans [][]byte) error {
 	}
 	return nil
 }
+
+// CheckPAN is no card: twelve zeros. Its value under k_index tells one k_index from
+// another without a card number, to whoever began with one and must not go on with
+// another (hmacwire). It says no more about k_index than any row of the index does.
+var CheckPAN = []byte("000000000000")

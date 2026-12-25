@@ -26,13 +26,15 @@ import (
 // what is under test is what happens between processes, when one of them is started
 // again and another goes on.
 type estate struct {
-	t    *testing.T
-	dir  string
-	bin  string
-	dsn  string
-	pool *pgxpool.Pool
-	http string // where tokenize answers
-	up   map[string]*exec.Cmd
+	t     *testing.T
+	dir   string
+	bin   string
+	dsn   string
+	pool  *pgxpool.Pool
+	http  string // where tokenize answers
+	admin string // and where it says whether it is ready
+	vault string
+	up    map[string]*exec.Cmd
 }
 
 const (
@@ -168,14 +170,26 @@ func (e *estate) vaultsvc() string {
 	addr := freeAddr(e.t)
 	e.start("vaultsvc", "vault service listening", "-addr", addr, "-dsn-file", filepath.Join(e.dir, "dsn"), "-key-file", filepath.Join(e.dir, "keys"),
 		"-principals", filepath.Join(e.dir, "principals"), "-dev-allow-plaintext")
-	return "http://" + addr
+	e.vault = "http://" + addr
+	return e.vault
+}
+
+func (e *estate) ready() (status int, said string) {
+	e.t.Helper()
+	resp, err := http.Get(e.admin + "/ready")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
 }
 
 func (e *estate) tokenize(vault string, args ...string) {
 	e.t.Helper()
-	addr := freeAddr(e.t)
-	e.http = "http://" + addr
-	e.start("tokenize", "tokenize service listening", append([]string{"-addr", addr, "-dsn-file", filepath.Join(e.dir, "dsn"),
+	addr, admin := freeAddr(e.t), freeAddr(e.t)
+	e.http, e.admin = "http://"+addr, "http://"+admin
+	e.start("tokenize", "tokenize service listening", append([]string{"-addr", addr, "-admin-addr", admin, "-dsn-file", filepath.Join(e.dir, "dsn"),
 		"-hmac-socket", filepath.Join(e.dir, "h.sock"), "-hmac-conns", "3", "-shard-dir", filepath.Join(e.dir, "shards"), "-partitions", "8",
 		"-vault-endpoint", vault, "-vault-credential-file", filepath.Join(e.dir, "credential"), "-allow-loopback-http",
 		"-dev-allow-plaintext", "-dev-allow-unreplicated"}, args...)...)
@@ -270,8 +284,25 @@ func TestAnHMACServiceStartedAgainWithAnotherKeyGivesNoSecondToken(t *testing.T)
 				t.Errorf("%d rows in the index, and there were %d", n, before)
 			}
 
-			// With the right key again it goes on by itself.
-			e.hmacsvc("-key-version", "1", "-dual-write-versions", "2")
+			// It says so, and goes on saying so when hmacsvc has the right key again: which
+			// key is right is for whoever starts it to have settled.
+			for range 2 {
+				if status, said := e.ready(); status == http.StatusOK || !strings.Contains(said, "k_index") {
+					t.Errorf("ready: %d %s", status, said)
+				}
+				e.hmacsvc("-key-version", "1", "-dual-write-versions", "2")
+				if got, status := e.ask("/v1/tokenize", cards...); status == http.StatusOK {
+					t.Errorf("answered %v before it was started again", got)
+				}
+			}
+			if !strings.Contains(e.log("tokenize"), "started again with another k_index") {
+				t.Errorf("the log does not say why:\n%s", e.log("tokenize"))
+			}
+			e.stop("tokenize")
+			e.tokenize(e.vault, c.tokenize...)
+			if status, said := e.ready(); status != http.StatusOK {
+				t.Errorf("ready: %d %s", status, said)
+			}
 			got, status := e.ask("/v1/tokenize", cards...)
 			if status != http.StatusOK || !slices.Equal(got, want) {
 				t.Errorf("with the right key again: %d, %v and not %v\n%s", status, got, want, e.log("tokenize"))
