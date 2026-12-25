@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
@@ -124,19 +126,32 @@ func run(args []string) error {
 		// On an approver's machine there may be no memory protection to have. What it
 		// holds for a moment is the approver's own key.
 		from := present{dev: len(args) > 1 && strings.HasPrefix(args[1], "approve")}
-		vaultID := ""
+		vaultID, dsnFile := "", ""
 		return set.Command{
 			Program: "tok-keys set", Kinds: keycustody.Kinds, Log: log,
 			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 			Flags: func(fs *flag.FlagSet) {
 				from.flags(fs)
 				fs.StringVar(&vaultID, "vault-id", "", "with init, which vault the keys are for (SELECT vault_id FROM custody_vault)")
+				fs.StringVar(&dsnFile, "dsn-file", "", "with remove, the file with the DSN of the vault's database, which is asked what still needs a key")
 			},
 			Before: func() error { _, err := hygiene.MustApply(from.dev); return err },
 			New: func(string) ([]byte, error) {
 				k := make([]byte, keys.Size)
 				_, err := rand.Read(k)
 				return k, err
+			},
+			Needed: func(ctx context.Context, n set.Key, key []byte) (bool, error) {
+				dsn, err := keys.ReadSecretFile(dsnFile)
+				if err != nil {
+					return true, fmt.Errorf("-dsn-file: %w", err)
+				}
+				db, err := pgx.Connect(ctx, string(dsn))
+				if err != nil {
+					return true, err
+				}
+				defer db.Close(ctx)
+				return keycustody.Needed(ctx, db, n, key)
 			},
 			Plain: func(ctx context.Context) (string, set.Keys, error) {
 				if vaultID == "" {

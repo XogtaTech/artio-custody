@@ -231,6 +231,8 @@ say "the DEK rotates online"
 cp -R "$BASE/active/current" "$W/old"
 change "$BASE" add -kind dek -custodian "$W/custodian.d" || die "a new DEK"
 start -- -dek-versions 1,2 --
+remove() { change "$BASE" remove -key "$1" -dsn-file "$W/dsn"; }
+remove dek.1 && die "removed a DEK that cards are sealed with"
 (vaultsvc rotate-dek 0 "$DSNFILE" -dek-versions 1,2 -rotate-dek -rotate-from 1 -rotate-operator test) || die "rotating the DEK"
 same_cards "$VS"
 stop
@@ -238,6 +240,7 @@ stop
 start -- -dek-versions 2 --
 same_tokens; same_cards "$VS"
 stop
+remove dek.1 || die "removing the DEK no card is under"
 in_kms "$W/old" # dek.2 was not brought
 refuses "a row is recorded under DEK v2, above v1" vaultsvc vaultsvc vaultsvc "$VS" "$DSNFILE"
 in_kms
@@ -257,8 +260,10 @@ rotate verify "${ROT[@]}" -sample 40 >/dev/null
 stop
 rotate swap "${ROT[@]}" -sample 40 -yes
 rotate rollback "${ROT[@]}" -yes -k1-version 1 # and forward again
+remove k_index.1 && die "removed the k_index of the live index"
 rotate swap "${ROT[@]}" -sample 40 -yes
 rotate smoke "${ROT[@]}" -sample 40 >/dev/null
+remove k_index.1 && die "removed the k_index of the retired index, which a rollback needs"
 (hmacsvc -key-version 1) & PIDS+=($!); up listening "$W/hmacsvc.log" $!
 refuses "this is not the k_index the index was built with" tokenize tokenize "$DSNFILE" "$SHARDS"
 stop
@@ -266,6 +271,7 @@ start -key-version 2 -- -dek-versions 2 --
 same_tokens; same_cards "$VS"
 CARDS=$later TOKENS=$latertok same_tokens
 stop
+rotate drop-v1 "${ROT[@]}" -yes; remove k_index.1 || die "removing the k_index no index has"
 echo "   every card has the token it had, under k_index v2 alone"
 
 say "a failover while the KMS is down"
