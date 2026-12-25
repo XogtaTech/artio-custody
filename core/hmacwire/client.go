@@ -31,8 +31,11 @@ type Client struct {
 	// is zeroed after every exchange rather than merely reused.
 	reqBuf  []byte
 	respBuf []byte
+	slots   [][]byte
 
 	timeout time.Duration
+
+	held *heldKeys
 }
 
 // Dial connects to the HMAC service.
@@ -41,7 +44,7 @@ func Dial(socketPath string, timeout time.Duration) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("hmacwire: dial %s: %w", socketPath, err)
 	}
-	return &Client{socketPath: socketPath, conn: conn, timeout: timeout}, nil
+	return &Client{socketPath: socketPath, conn: conn, timeout: timeout, held: &heldKeys{}}, nil
 }
 
 // redial replaces a dead connection. Caller holds mu.
@@ -73,7 +76,7 @@ func (c *Client) redial() error {
 // NewClient wraps an existing connection, for tests and for a supervisor that
 // passes the socket in.
 func NewClient(conn net.Conn, timeout time.Duration) *Client {
-	return &Client{conn: conn, timeout: timeout}
+	return &Client{conn: conn, timeout: timeout, held: &heldKeys{}}
 }
 
 // SumBatch sends a batch of PANs and fills dst with their pan_hmac values under
@@ -95,6 +98,10 @@ func (c *Client) SumBatch(dst []index.Key, pans [][]byte) error {
 // is trying to minimise.
 //
 // dstB and keyB may be nil and zero for the ordinary single-version case.
+//
+// index.CheckPAN goes along in every request, and the answer is taken only if the
+// service has the k_index it had before (ErrOtherKey). It is one request, on one
+// connection, to one process, so what it says of the key holds for every value in it.
 func (c *Client) SumBatchVersions(dstA, dstB []index.Key, pans [][]byte, keyA, keyB uint16) error {
 	if len(dstA) != len(pans) {
 		return fmt.Errorf("hmacwire: dst has %d slots for %d PANs", len(dstA), len(pans))
@@ -109,11 +116,24 @@ func (c *Client) SumBatchVersions(dstA, dstB []index.Key, pans [][]byte, keyA, k
 	if len(pans) == 0 {
 		return nil
 	}
+	return c.sum(dstA, dstB, pans, keyA, keyB)
+}
+
+// sum is SumBatchVersions; with no PANs it asks about the keys alone.
+func (c *Client) sum(dstA, dstB []index.Key, pans [][]byte, keyA, keyB uint16) error {
+	if len(pans) > MaxPANs {
+		return fmt.Errorf("%w: %d PANs, limit %d", ErrTooLarge, len(pans), MaxPANs)
+	}
+	if err := c.held.failed(); err != nil {
+		return err
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	req, err := EncodeRequest(c.reqBuf, pans, keyA, keyB)
+	c.slots = append(append(c.slots[:0], pans...), index.CheckPAN)
+	defer clear(c.slots) // they alias the caller's card numbers
+	req, err := EncodeRequest(c.reqBuf, c.slots, keyA, keyB)
 	if err != nil {
 		return err
 	}
@@ -126,14 +146,14 @@ func (c *Client) SumBatchVersions(dstA, dstB []index.Key, pans [][]byte, keyA, k
 	// One retry, on transport failure only. Hashing is idempotent, so
 	// resending a batch is safe; a protocol-level rejection is not retried
 	// because the second attempt would be rejected identically.
-	err = c.exchange(dstA, dstB, req, len(pans))
+	err = c.exchange(dstA, dstB, req, keyA, keyB)
 	if err == nil || !isTransportError(err) {
 		return err
 	}
 	if rerr := c.redial(); rerr != nil {
 		return fmt.Errorf("%w (after %v)", rerr, err)
 	}
-	return c.exchange(dstA, dstB, req, len(pans))
+	return c.exchange(dstA, dstB, req, keyA, keyB)
 }
 
 // isTransportError reports whether an error means the connection is unusable,
@@ -152,8 +172,10 @@ func isTransportError(err error) bool {
 	return errors.As(err, &ne)
 }
 
-// exchange performs one request/response round trip on the current connection.
-func (c *Client) exchange(dstA, dstB []index.Key, req []byte, count int) error {
+// exchange performs one request/response round trip on the current connection. The
+// answer has one key more than the caller's, for index.CheckPAN, and nothing of it is
+// handed over before that one is the right one, of both versions in a dual write.
+func (c *Client) exchange(dstA, dstB []index.Key, req []byte, keyA, keyB uint16) error {
 	if c.conn == nil {
 		if err := c.redial(); err != nil {
 			return err
@@ -181,11 +203,11 @@ func (c *Client) exchange(dstA, dstB []index.Key, req []byte, count int) error {
 	if status != StatusOK {
 		return StatusError{Status: status}
 	}
-	if gotCount != len(dstA) {
-		return fmt.Errorf("hmacwire: service returned %d keys for %d PANs", gotCount, len(dstA))
+	if gotCount != len(dstA)+1 {
+		return fmt.Errorf("hmacwire: service returned %d keys for %d PANs and the check", gotCount, len(dstA))
 	}
 	wantBlocks := 1
-	if dstB != nil {
+	if keyB != 0 {
 		wantBlocks = 2
 	}
 	if blocks != wantBlocks {
@@ -202,11 +224,17 @@ func (c *Client) exchange(dstA, dstB []index.Key, req []byte, count int) error {
 	}
 
 	blockLen := gotCount * index.Len
-	if err := DecodeKeys(dstA, c.respBuf[:blockLen]); err != nil {
+	cards := blockLen - index.Len
+	for i, version := range []uint16{keyA, keyB}[:blocks] {
+		if err := c.held.check(version, c.respBuf[i*blockLen+cards:(i+1)*blockLen]); err != nil {
+			return err
+		}
+	}
+	if err := DecodeKeys(dstA, c.respBuf[:cards]); err != nil {
 		return err
 	}
-	if dstB != nil {
-		return DecodeKeys(dstB, c.respBuf[blockLen:blockLen*2])
+	if keyB != 0 {
+		return DecodeKeys(dstB, c.respBuf[blockLen:blockLen+cards])
 	}
 	return nil
 }

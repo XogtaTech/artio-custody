@@ -65,6 +65,10 @@ const (
 	// turning into an allocation.
 	MaxBatch = 65536
 
+	// MaxPANs is how many of a request's slots are a caller's: the client keeps the
+	// last one for index.CheckPAN.
+	MaxPANs = MaxBatch - 1
+
 	requestHeaderLen  = 12
 	responseHeaderLen = 16
 
