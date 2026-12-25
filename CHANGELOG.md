@@ -5,6 +5,12 @@ Earlier releases are described on the GitHub releases page.
 ## v1.6.6 (unreleased)
 
 ### Fixed
+- **After a failover that lost rows, or an older database put back, a card could be given
+  a token that no vault opens.** The shard files on the tokenize service's machine still
+  had the lost rows, and answered from them. `tokenize` now compares the shards with the
+  database when it starts, and refuses shards of another history or another index. Restart
+  it after every failover. If it refuses, move the shard files away, run `tok-shardinit`
+  and start it: it reads the index from the database.
 - A vault whose primary was brought back from an older image went on taking cards.
   PostgreSQL confirms a commit once the standby has flushed that far, and a standby with
   newer rows had, so it confirmed tokens that it never records. A synchronous standby now
