@@ -30,6 +30,7 @@ KMS_GRANTS=("custodian custody-index create" "custodian custody-dek create" "hma
   "approver custody-approver create" "approver custody-approver open")
 . "$1"; shift
 if [ "$1" = var ]; then printf '%s\n' "${!2}"; else "$@"; fi`, "bash", filepath.Join(k.dir, k.name+".sh")}, args...)...)
+	cmd.Dir = filepath.Dir(k.work) // where "kms" is the module: a simulated cloud is built from it
 	cmd.Env = append(os.Environ(), "W="+k.work, "VAULT=artio-custody-switch-"+k.side, "LOCALKMS=artio-custody-switch-"+k.side+"-aws", "VAULT_PORT="+k.port)
 	return cmd
 }
@@ -55,16 +56,21 @@ func (k *liveKMS) site(e *estate) *site {
 	}, func(key string) string { return k.run("kms_name", key) })
 }
 
-// A vault moves between two real KMSs, both ways, with every card read back at each step:
+// A vault moves between two real KMSs, or clouds as artio-keyring simulates them, both ways, with every card read back at each step:
 //
 //	make dr-up test-kms-switch                          # two Vaults
 //	make dr-up test-kms-switch FROM=vault TO=ranger-kms
+//	make dr-up test-kms-switch FROM=gcp-kms TO=azure-keyvault
 func TestLiveSwitch(t *testing.T) {
 	from, to, dir := os.Getenv("TOKENIZATION_KMS_FROM"), os.Getenv("TOKENIZATION_KMS_TO"), os.Getenv("TOKENIZATION_KMS_TESTENV")
 	if from == "" {
 		t.Skip("TOKENIZATION_KMS_FROM is not set; run `make test-kms-switch`")
 	}
 	e := newEstate(t)
+	if err := os.Symlink(filepath.Dir(dir), e.path("kms")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARTIO_ALLOW_LOOPBACK_HTTP", "1") // a simulated cloud answers on this machine
 	var kms []*liveKMS
 	for i, name := range []string{from, to} {
 		k := &liveKMS{t: t, dir: dir, work: filepath.Join(e.dir, fmt.Sprint("kms", i)), name: name, side: string(rune('a' + i)), port: fmt.Sprint(18594 + i)}

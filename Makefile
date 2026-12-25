@@ -237,12 +237,14 @@ KEYS_TEST = TOKENIZATION_TEST_PROGRAMS=1 TOKENIZATION_TEST_DSN='postgres://postg
 test-kms:
 	$(KEYS_TEST) -timeout 20m -run 'TestModel|TestAChange'
 	@$(MAKE) --no-print-directory test-kms-switch
+	@$(MAKE) --no-print-directory test-kms-switch FROM=gcp-kms TO=azure-keyvault
 	@deploy/testenv/kms.sh
 test-ranger:
 	@KMS=ranger-kms deploy/testenv/kms.sh
 
 # A vault moved between two real KMSs and back, every card read back at each step. FROM and
-# TO are vault or ranger-kms (4 GB of memory, a 650 MB download).
+# TO are vault or ranger-kms (4 GB of memory, a 650 MB download), or a cloud's name for one
+# simulated on this machine: no cloud is asked.
 FROM ?= vault
 TO   ?= vault
 test-kms-switch:
