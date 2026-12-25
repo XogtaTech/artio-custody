@@ -229,6 +229,23 @@ func run() error {
 		return fmt.Errorf("refusing to start: %w", err)
 	}
 
+	// Until the delta is built, nobody may change which generation the shards and
+	// the table are: opened on either side of a rotation's swap, they would not
+	// belong together. A swap in progress is waited for.
+	releaseShards, err := shard.LockGeneration(*shardDir)
+	if err != nil {
+		return err
+	}
+	defer releaseShards()
+	if *dualWriteTable != "" {
+		if err := store.RequireDualWriteTable(ctx, *dualWriteTable); err != nil {
+			return err
+		}
+	}
+	if err := store.PinIndex(ctx); err != nil {
+		return err
+	}
+
 	watermark, err := store.Watermark(ctx)
 	if err != nil {
 		return err
@@ -248,6 +265,15 @@ func run() error {
 			"partitions", missing)
 	}
 
+	// The shards may stop short of the recorded watermark: those a rotation built
+	// hold the rows up to its own, and compactions during it moved the recorded one
+	// on. The rows in between are in neither unless they are read here.
+	if held := shards.Watermark(); held < watermark {
+		log.Info("the shards stop before the recorded watermark; reading the rows after theirs",
+			"shards", held, "recorded", watermark)
+		watermark = held
+	}
+
 	rebuildStart := time.Now()
 	if err := delta.Rebuild(store, watermark); err != nil {
 		return fmt.Errorf("rebuilding the delta above watermark %d: %w", watermark, err)
@@ -257,6 +283,7 @@ func run() error {
 		"mappings", delta.Len(),
 		"highest_token_id", delta.Highest(),
 		"duration", time.Since(rebuildStart))
+	releaseShards()
 
 	// The HMAC service, as a pool. A single client is one connection behind
 	// one mutex, and under load every batch queued on it while hmacsvc sat
@@ -509,6 +536,11 @@ func (c *compactor) run(ctx context.Context, reason string) {
 	// The Postgres write gets its own context: the compaction itself may
 	// outlast a cancelled watch, and its watermark must still be recorded.
 	w, err := c.shards.CompactAndRecord(context.WithoutCancel(ctx), c.dir, c.store)
+	if errors.Is(err, shard.ErrReplaced) || errors.Is(err, shard.ErrLocked) {
+		c.log.Warn("not compacted: a rotation is replacing the shards, or has. Nothing is lost: "+
+			"the next start reads these mappings from the database", "reason", reason, "mappings", n, "detail", err)
+		return
+	}
 	if err != nil {
 		c.log.Error("compaction failed", "reason", reason, "error", err,
 			"duration", time.Since(start))

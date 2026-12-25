@@ -268,9 +268,6 @@ start -key-version 1 -dual-write-versions 2 -- -dek-versions 2 -- -dual-write-ta
 later=$(cards 2000 5); latertok=$(issue <<<"$later")
 rotate build "${ROT[@]}" -watermark "$mark"
 rotate verify "${ROT[@]}" -sample 40 >/dev/null
-# Not a clean stop, which compacts, and a compaction writes over the shards that
-# build left for the swap. rotate.sh ends it the same way.
-pkill -9 -f "$W/bin/tokenize" || true
 stop
 rotate swap "${ROT[@]}" -sample 40 -yes
 rotate smoke "${ROT[@]}" -sample 40 >/dev/null

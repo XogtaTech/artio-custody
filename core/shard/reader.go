@@ -16,6 +16,7 @@ import (
 // every request.
 type Reader struct {
 	path   string
+	file   os.FileInfo // which file path was when it was opened
 	mapped []byte
 	hdr    header
 
@@ -39,6 +40,10 @@ func Open(path string) (*Reader, error) {
 	// and what keeps the process's open file count independent of shard count.
 	defer f.Close()
 
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("shard: stat %s: %w", path, err)
+	}
 	mapped, err := mapFile(f)
 	if err != nil {
 		return nil, err
@@ -62,6 +67,7 @@ func Open(path string) (*Reader, error) {
 
 	return &Reader{
 		path:   path,
+		file:   info,
 		mapped: mapped,
 		hdr:    hdr,
 		data:   mapped[HeaderLen:dataEnd],

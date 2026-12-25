@@ -15,7 +15,8 @@ Earlier releases are described on the GitHub releases page.
 - `tok-keys` makes such a key, moves one from the present custody, and wraps one
   again. An installed vault moves with no row and no token changed. `tok-keys
   match` opens a wrapped key and compares it with the one in Vault's KV, which is
-  what the KV's copy may be deleted on.
+  what the KV's copy may be deleted on. `tok-keys open` says whether one opens now, as
+  the identity given.
 - `tokenize` refuses to start with a `k_index` the index was not built with,
   under any custody. The first start records what it needs for that.
 - `SIGHUP` makes `vaultsvc` move to the database its DSN file names now, so a
@@ -29,6 +30,44 @@ Earlier releases are described on the GitHub releases page.
   `tok-schemagen -key-custody`. Without them everything runs as it did, the check
   of `k_index` logs that it was not made, and `-key-custody` and `SIGHUP` are
   refused.
+
+## v1.6.6 (unreleased)
+
+### Fixed
+- A clean stop of the tokenize service during a `k_index` rotation damaged the
+  new generation. Such a stop compacts the delta into the shard files, and:
+  - after `rotate build`, it wrote over the shards `rotate swap` was to put in
+    place, under the same `.new` name, and the swap refused;
+  - at any time before the swap, or when the service compacted on its own
+    because its delta was large, it moved the recorded watermark past where the new
+    shards end. The swap succeeded, and the cards in between were answered
+    "unknown" by `/v1/lookup` and with a 500 by `/v1/tokenize`;
+  - during or after the swap, it wrote the old generation over the new one, with
+    the same result for every card.
+
+  The index in the database held every row throughout, and these three gave no card a
+  second token. A vault with the second closes the gap at its next
+  start. One with the third needs new shards: stop the service, move the shard
+  files away, run `shardinit` and start it, and it reads the index again.
+  - A rotation's files are named `.v2`, and a compaction leaves shards alone that
+    are not the ones the service opened.
+  - The service reads rows from where its shards end, if that is before the
+    recorded watermark.
+  - `rotate swap` and `rollback` hold the shard directory until the tables are
+    renamed too, and a tokenize service that starts then waits.
+- A tokenize service that a swap went past, or that was restarted on the old
+  `k_index` with its dual-write flags after one, wrote a row under the old key into
+  the new index for each new card, or each card, it was asked for, and then failed
+  the request. **Such a card could end up with two tokens:** the service, stopped and
+  started once more on the old flags, read that row back and answered with its token,
+  and under the new `k_index` the card got another, or the one it had before. It
+  refuses to assign, or to start, and says what to change.
+- `rotate build`, run again after an interruption, wrote shards with only the rows
+  of its last run. They hold every row of the generation, which it now counts.
+
+### Changed
+- A rotation under way when this is installed has shards under the old name. Run
+  `rotate build` again before `rotate swap`, which otherwise refuses.
 
 ## v1.6.5
 

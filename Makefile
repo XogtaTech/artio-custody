@@ -233,6 +233,11 @@ test-kms:
 test-ranger:
 	@KMS=ranger-kms deploy/testenv/kms.sh
 
+# A clean stop of tokenize at each step of a k_index rotation.
+.PHONY: test-rotation-stops
+test-rotation-stops:
+	PRIMARY='$(DR_PRIMARY)' PORT='$(DR_PORT)' deploy/testenv/rotation-stops.sh
+
 .PHONY: dr-down
 dr-down:
 	@docker rm -f $(DR_PRIMARY) $(DR_STANDBY) >/dev/null 2>&1 || true
