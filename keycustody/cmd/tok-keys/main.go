@@ -168,12 +168,11 @@ func run(args []string) error {
 				}
 				return vaultID, got, err
 			},
-			Highest:     data.highest,
-			Needed:      data.needed,
-			Disposable:  data.disposable,
-			StillNeeded: data.stillNeeded,
-			Activating:  data.activating,
-			PlainIs:     "the custody they were in before the key set, Vault's KV or a key file",
+			Highest:    data.highest,
+			Needed:     data.needed,
+			Disposable: data.disposable,
+			Activating: data.activating,
+			PlainIs:    "the custody they were in before the key set, Vault's KV or a key file",
 		}.Run(ctx, args[1:])
 	case "match":
 		var from present

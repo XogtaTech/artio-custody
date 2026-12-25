@@ -146,14 +146,6 @@ func (d *database) disposable(ctx context.Context, n set.Key) (bool, error) {
 	return !v.Used || (n.Kind == keyversions.Index && v.Retired), nil // rotate abandon retires it
 }
 
-func (d *database) stillNeeded(ctx context.Context, n set.Key) (bool, error) {
-	defer d.asked()()
-	if err := d.settled(ctx); err != nil {
-		return true, err
-	}
-	return keyversions.Needed(ctx, d.pool, n.Kind, n.Version)
-}
-
 // activating records the keys that come, once each is tried on what is under its number, and
 // releases again the ones that go: rows can have come since the set was prepared.
 func (d *database) activating(ctx context.Context, vault string, added set.Keys, removed []set.Key) error {

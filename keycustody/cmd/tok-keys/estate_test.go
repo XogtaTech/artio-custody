@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -478,15 +479,43 @@ func (e *estate) start(name, until string, args ...string) error {
 	return fmt.Errorf("%s neither serves nor ends:\n%s", name, lastLines(e.log(name)))
 }
 
+// addresses picks free ports below the ones an operating system hands out: those can be
+// somebody's connection by the time a service listens.
 func (e *estate) addresses() {
-	for _, a := range []*string{&e.tok, &e.vault, &e.ready} {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			e.t.Fatal(err)
+	taken := []net.Listener{}
+	defer func() {
+		for _, l := range taken {
+			_ = l.Close()
 		}
-		*a = l.Addr().String()
-		_ = l.Close()
+	}()
+	for _, a := range []*string{&e.tok, &e.vault, &e.ready} {
+		for {
+			port, err := rand.Int(rand.Reader, big.NewInt(12000))
+			if err != nil {
+				e.t.Fatal(err)
+			}
+			*a = fmt.Sprintf("127.0.0.1:%d", 20000+port.Int64())
+			if l, err := net.Listen("tcp", *a); err == nil {
+				taken = append(taken, l)
+				break
+			}
+		}
 	}
+}
+
+// answers waits until a service that says it listens does.
+func answers(address string, err error) error {
+	for range 100 {
+		if err != nil {
+			return err
+		}
+		conn, derr := net.Dial("tcp", address)
+		if derr == nil {
+			return conn.Close()
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return fmt.Errorf("nothing listens at %s", address)
 }
 
 func (e *estate) hmacsvc(args ...string) error {
@@ -496,16 +525,16 @@ func (e *estate) hmacsvc(args ...string) error {
 
 func (e *estate) vaultsvc(args ...string) error {
 	e.stop("vaultsvc")
-	return e.start("vaultsvc", "vault service listening", append([]string{"-addr", e.vault, "-dsn-file", e.path("dsn"), "-principals", e.path("principals"),
-		"-key-set", e.set(), "-dev-allow-plaintext", unprotected}, args...)...)
+	return answers(e.vault, e.start("vaultsvc", "vault service listening", append([]string{"-addr", e.vault, "-dsn-file", e.path("dsn"), "-principals", e.path("principals"),
+		"-key-set", e.set(), "-dev-allow-plaintext", unprotected}, args...)...))
 }
 
 func (e *estate) tokenize(args ...string) error {
 	e.stop("tokenize")
-	return e.start("tokenize", "tokenize service listening", append([]string{"-addr", e.tok, "-admin-addr", e.ready, "-dsn-file", e.path("dsn"),
+	return answers(e.tok, e.start("tokenize", "tokenize service listening", append([]string{"-addr", e.tok, "-admin-addr", e.ready, "-dsn-file", e.path("dsn"),
 		"-hmac-socket", e.path("h.sock"), "-hmac-conns", "2", "-shard-dir", e.path("shards"), "-partitions", strconv.Itoa(partitions),
 		"-vault-endpoint", "http://" + e.vault, "-vault-credential-file", e.path("credential"), "-allow-loopback-http",
-		"-dev-allow-plaintext", "-dev-allow-unreplicated"}, args...)...)
+		"-dev-allow-plaintext", "-dev-allow-unreplicated"}, args...)...))
 }
 
 func (e *estate) rotate(phase string, args ...string) (string, error) {

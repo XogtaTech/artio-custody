@@ -127,9 +127,10 @@ mkdir -p "$W/id/k_index" "$W/id/dek" "$W/custodian.d" "$W/approver.d"
 cp "$W/hmac.env" "$W/id/k_index/kms.env"; cp "$W/vault.env" "$W/id/dek/kms.env"
 cp "$W/custodian.env" "$W/custodian.d/kms.env"; cp "$W/approver.env" "$W/approver.d/kms.env"
 key_set() { "$W/bin/tok-keys" set "$@" 2>>"$W/tok-keys.log"; }
+DB_ASKED=("${DEV[@]}" -dsn-file "$W/dsn") # which versions there were, and what is under them
 change() { # change <base> <command> <flag>...: prepare, activate, tidy
   local base=$1 cmd=$2 d; shift 2
-  d=$(key_set "$cmd" -base "$base" "${DEV[@]}" "$@") && key_set activate -base "$base" "${DEV[@]}" -prepared "$d" && key_set tidy -base "$base" "${DEV[@]}"; }
+  d=$(key_set "$cmd" -base "$base" "${DB_ASKED[@]}" "$@") && key_set activate -base "$base" "${DB_ASKED[@]}" -prepared "$d" && key_set tidy -base "$base" "${DB_ASKED[@]}"; }
 APPROVER=$(key_set approver-new -kms "$KMS_NAME" -kms-key "$(kms_name custody-approver)" -identity "$W/approver.d" -approver-key "$W/approver.key") || die "no approver"
 TARGET=(-kms "$KMS_NAME" -kms-key "k_index=$KIDX" -kms-key "dek=$KDEK" -identity "$W/id" -custodian "$W/custodian.d" -approver "$APPROVER")
 cards() { # cards <first> <count>: Luhn-valid test numbers, as {"pans":[...]}
@@ -173,13 +174,12 @@ stop; before=$(rows)
 say "moved to the KMS"
 FROM=(-from-vault-addr "https://127.0.0.1:$KV_PORT" -from-vault-ca-cert "$W/kv-ca.pem" -from-vault-token-file "$W/kv-token" -from k_index.1 -from dek.1)
 change "$BASE" init "${TARGET[@]}" -vault-id "$ID" "${FROM[@]}" || die "making the key set"
-matches() { "$W/bin/tok-keys" match -key-set "$1" "${DEV[@]}" "${FROM[@]}" "${@:2}" 2>>"$W/tok-keys.log"; }
+matches() { "$W/bin/tok-keys" match -key-set "$1" "${DB_ASKED[@]}" "${FROM[@]}" "${@:2}" 2>>"$W/tok-keys.log"; }
 matches "$BASE/active/current" | sed 's/^/   /' || die "the keys did not match"
 # Another vault's keys, wrapped for this one, and what a copy could be damaged to.
 for s in idx1 dek1; do openssl rand -hex 32 | tr -d '\n' > "$W/other-$s"; done
 { echo "k_index:1:$(cat "$W/other-idx1")"; echo "dek:1:$(cat "$W/other-dek1")"; } > "$W/other-keys"
-mkdir "$W/other"; change "$W/other" init "${TARGET[@]}" -vault-id "$ID" -from-key-file "$W/other-keys" -from k_index.1 -from dek.1 || die "a set of other keys"
-matches "$W/other/active/current" && die "matched other keys"
+mkdir "$W/other"; change "$W/other" init "${TARGET[@]}" -vault-id "$ID" -from-key-file "$W/other-keys" -from k_index.1 -from dek.1 && die "made a set of keys that open no card"
 matches "$BASE/active/current" -from dek.2 && die "matched a version there is none of"
 bad() { rm -rf "${W:?}/bad"; cp -R "$BASE/active/current" "$W/bad"; chmod -R u+w "$W/bad"; cd "$W/bad"; }
 (bad; echo garbage > k_index.1); matches "$W/bad" && die "matched garbage"
@@ -212,10 +212,10 @@ in_kms "$W/bad"
 (bad; sed 's/\.k_index\./.dek./' k_index.1 > dek.1); refuses "opening dek.1" vaultsvc vaultsvc vaultsvc "$VS" "$DSNFILE"
 (bad; cp "$W/dek1" dek.1); refuses "not a wrapped key" vaultsvc vaultsvc vaultsvc "$VS" "$DSNFILE"
 (bad; cp identity/k_index/kms.env identity/dek/kms.env); refuses "$KMS_DENIED" vaultsvc vaultsvc vaultsvc "$VS" "$DSNFILE"
-in_kms "$W/other/active/current"
-refuses "it is not the key that sealed them" vaultsvc vaultsvc vaultsvc "$VS" "$DSNFILE"
+HMACKEYS=(-key-file "$W/other-keys") VAULTKEYS=(-key-file "$W/other-keys")
+refuses "recorded with another key" vaultsvc vaultsvc vaultsvc "$VS" "$DSNFILE"
 (hmacsvc) & PIDS+=($!); up listening "$W/hmacsvc.log" $!
-refuses "this is not the k_index the index was built with" tokenize tokenize "$DSNFILE" "$SHARDS"
+refuses "recorded with another key" tokenize tokenize "$DSNFILE" "$SHARDS"
 stop
 in_kms
 
@@ -231,7 +231,7 @@ say "the DEK rotates online"
 cp -R "$BASE/active/current" "$W/old"
 change "$BASE" add -kind dek -custodian "$W/custodian.d" || die "a new DEK"
 start -- -dek-versions 1,2 --
-remove() { change "$BASE" remove -key "$1" -dsn-file "$W/dsn"; }
+remove() { change "$BASE" remove -key "$1"; }
 needed() { # needed <key> <what it is>: it is not removed, and because rows need it
   : > "$W/tok-keys.log"; remove "$1" && die "removed $2"
   grep -q "rows of the vault still need $1" "$W/tok-keys.log" || die "$1 was not removed for another reason"; }
@@ -245,7 +245,7 @@ same_tokens; same_cards "$VS"
 stop
 remove dek.1 || die "removing the DEK no card is under"
 in_kms "$W/old" # dek.2 was not brought
-refuses "a row is recorded under DEK v2, above v1" vaultsvc vaultsvc vaultsvc "$VS" "$DSNFILE"
+refuses "a DEK of this vault is missing here: v2 was in use" vaultsvc vaultsvc vaultsvc "$VS" "$DSNFILE"
 in_kms
 echo "   every card opens under DEK v2 alone, by the token it had"
 
@@ -268,7 +268,7 @@ rotate swap "${ROT[@]}" -sample 40 -yes
 rotate smoke "${ROT[@]}" -sample 40 >/dev/null
 needed k_index.1 "the k_index of the retired index, which a rollback needs"
 (hmacsvc -key-version 1) & PIDS+=($!); up listening "$W/hmacsvc.log" $!
-refuses "this is not the k_index the index was built with" tokenize tokenize "$DSNFILE" "$SHARDS"
+refuses "does not have the k_index version asked for" tokenize tokenize "$DSNFILE" "$SHARDS"
 stop
 start -key-version 2 -- -dek-versions 2 --
 same_tokens; same_cards "$VS"

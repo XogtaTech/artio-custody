@@ -46,6 +46,7 @@ type model struct {
 	numbers map[string]string
 	copies  []*copied
 	done    []string
+	over    bool // nothing more can be asked of this vault
 }
 
 // copied is a copy of the database or the key directory, and what the model knew then.
@@ -203,6 +204,14 @@ type step struct {
 	do   func(m *model)
 }
 
+func (m *model) hasRetiredShards() bool {
+	old, _ := filepath.Glob(m.path("shards/*.v1")) // none after shards were made anew
+	return len(old) == partitions
+}
+
+// further are the steps that take a rotation further.
+var further = map[string]bool{"new k_index": true, "begin rotation": true, "build": true, "swap": true, "rollback": true, "drop": true, "new dek": true, "rotate dek": true, "remove dek": true}
+
 func always(*model) bool { return true }
 
 // newer is whether the set has a DEK that no card was sealed under yet.
@@ -267,8 +276,11 @@ var steps = []step{
 	{"rotate dek", func(m *model) bool { return m.newer() }, func(m *model) {
 		n := strconv.Itoa(m.highest("dek"))
 		if m.r.IntN(2) == 0 {
-			m.restart("vaultsvc") // or it does not hold the new one yet, and cannot open what moves
-			m.stop("tokenize")
+			// From before the new key was made. It cannot open what moves, and says so, until
+			// it is started again; what it seals meanwhile is under the old one.
+			defer m.restart("vaultsvc")
+		} else {
+			m.restart("vaultsvc") // which has both, and goes on under the old one
 		}
 		m.writing(func() {
 			_, err := m.run("vaultsvc", "-dsn-file", m.path("dsn"), "-key-set", m.set(), "-current-dek", n, "-rotate-dek", "-rotate-operator", "model", "-dev-allow-unreplicated", unprotected)
@@ -276,7 +288,6 @@ var steps = []step{
 				m.fail("%v", err)
 			}
 		})
-		m.ok(m.serve())
 	}},
 	{"remove dek", func(m *model) bool { return len(m.versions("dek")) > 1 }, func(m *model) {
 		v := m.versions("dek")
@@ -321,7 +332,7 @@ var steps = []step{
 		m.phase = "swapped"
 		m.ok(m.serve())
 	}},
-	{"rollback", func(m *model) bool { return m.phase == "swapped" }, func(m *model) {
+	{"rollback", func(m *model) bool { return m.phase == "swapped" && m.hasRetiredShards() }, func(m *model) {
 		m.stop("tokenize")
 		v := m.versions("k_index")
 		m.must(m.rotate("rollback", "-k2-version", strconv.Itoa(m.target), "-k1-version", strconv.Itoa(v[len(v)-2])))
@@ -376,16 +387,40 @@ var steps = []step{
 			_ = m.issued(2)
 			m.check()
 		}
+		reused := map[string]int{}
 		for _, kind := range []string{"dek", "k_index"} {
 			before := int(m.sql("SELECT max(version)::int8 FROM key_version WHERE kind = $1", kind).(int64))
-			if err := m.change("add", append([]string{"-kind", kind}, m.custodians()...)...); err == nil && m.highest(kind) != before+1 {
-				m.fail("a new %s got the number %d, and there were %d", kind, m.highest(kind), before)
+			if err := m.change("add", append([]string{"-kind", kind}, m.custodians()...)...); err == nil {
+				n := m.highest(kind)
+				if n <= before {
+					m.fail("a new %s got the number %d, and there were %d", kind, n, before)
+				}
+				if _, err := os.Stat(filepath.Join(now, "active", "current", fmt.Sprintf("%s.%d", kind, n))); err == nil {
+					reused[kind] = n
+				}
 			}
 		}
 		m.stop("tokenize", "vaultsvc", "hmacsvc")
 		m.ok(os.RemoveAll(m.base))
 		m.ok(os.Rename(now, m.base))
 		m.at, m.kept = at, kept
+		if len(reused) > 0 {
+			// This database is an older one too, and did not know a number that the newer
+			// keys have. Nothing can know that then. It has two keys now, and that is said by
+			// whatever comes to it first.
+			m.over = true
+			if reused["dek"] != 0 {
+				if err := m.serve(); err == nil || !strings.Contains(err.Error(), "recorded with another key") {
+					m.fail("dek.%d has two keys, and: %v", reused["dek"], err)
+				}
+			}
+			if n := reused["k_index"]; n != 0 {
+				if _, err := m.rotate("build", "-k2-version", strconv.Itoa(n)); err == nil || !strings.Contains(err.Error(), "recorded with another key") {
+					m.fail("k_index.%d has two keys, and: %v", n, err)
+				}
+			}
+			return
+		}
 		m.settle()
 	}},
 	// An older copy of the database with the keys there are; the cards since are gone, and
@@ -465,7 +500,7 @@ func (m *model) cardsKey() int {
 	if m.phase == "swapped" || len(v) == 1 {
 		return v[len(v)-1]
 	}
-	if m.phase == "" && m.sql("SELECT used FROM key_version WHERE kind = 'k_index' AND version = $1", v[len(v)-1]) == true && m.sql("SELECT to_regclass('pan_index_v2') IS NULL") == true {
+	if m.phase == "" && m.sql("SELECT coalesce(bool_or(used), false) FROM key_version WHERE kind = 'k_index' AND version = $1", v[len(v)-1]) == true && m.sql("SELECT to_regclass('pan_index_v2') IS NULL") == true {
 		return v[len(v)-1]
 	}
 	return v[len(v)-2]
@@ -497,11 +532,26 @@ func (m *model) older(shards bool) {
 		}
 	} else {
 		m.stop("vaultsvc", "hmacsvc")
+		m.shardinit() // and here they are of the rows that are gone as well
 	}
-	m.shardinit()
 	err := m.serve()
 	if err == nil && len(lacks) == 0 {
-		return // from here on this is the vault
+		// From here on this is the vault. A card that was lost comes again: whatever token it
+		// has now, the vault knows it.
+		for card := range cards {
+			if m.cards[card] != "" {
+				continue
+			}
+			toks, err := m.ask(card)
+			if err != nil {
+				m.fail("a card whose rows are gone: %v", err)
+			}
+			if opened, err := m.open(toks...); err != nil || opened[toks[0]] != card {
+				m.fail("a card whose rows are gone was given the token %s, which the vault does not open: %v", toks[0], err)
+			}
+			m.cards[card] = toks[0]
+		}
+		return
 	}
 	// A key that is needed is gone from the keys. It is refused, and the operator goes back
 	// to the newer database.
@@ -525,21 +575,32 @@ func TestModel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var counted sync.Mutex
 	ran := map[string]int{}
+	t.Cleanup(func() { t.Log(ran) })
 	for seed := from; seed <= to; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
 			m := newModel(t, seed)
 			for range length {
 				var can []step
 				for _, s := range steps {
 					if s.can(m) {
 						can = append(can, s)
+						if further[s.name] { // or a rotation is seldom seen to its end
+							can = append(can, s, s, s)
+						}
 					}
 				}
 				s := can[m.r.IntN(len(can))]
 				m.done = append(m.done, s.name)
 				s.do(m)
+				counted.Lock()
 				ran[s.name]++
+				counted.Unlock()
+				if m.over {
+					return
+				}
 				m.check()
 			}
 			m.stop("tokenize", "vaultsvc", "hmacsvc")
@@ -547,5 +608,4 @@ func TestModel(t *testing.T) {
 			m.check()
 		})
 	}
-	t.Log(ran)
 }
