@@ -186,6 +186,7 @@ killed() { # killed <phase> <flags>...: with its shards moved and its tables not
 swap_killed() { # and run again, or given up
   build && verify; stop quiet
   killed swap -sample 30; refused "cut short" "${K1[@]}"
+  rotate build -watermark "$MARK" && bad "built in the middle of a swap"
   must rollback -yes; serve "${K1[@]}"; all_known "given up"; stop
   killed swap -sample 30; swap && k2; }
 rollback_killed() { # the same, with cards that the new key took

@@ -355,8 +355,9 @@ runbooks. `runall.sh` runs the whole sequence.
 - The expensive rotation, run with the `rotate` tool (`rotatesvc/cmd/rotate`):
   `watermark` (A1); dual-write enabled with `hmacsvc -dual-write-versions` and
   tokenize `-dual-write-table`/`-dual-write-key-version` (A2); `build` (A3–A5);
-  `verify` (B3: whole-generation count, `sum(token_id)`, min/max and distinct
-  tokens, plus a sampled round trip); `swap` (B4); `smoke` (B5); `rollback`;
+  `verify` (B3: count, `sum(token_id)`, min/max, distinct tokens and a hash over all
+  rows, plus a sampled round trip); `swap` (B4), which runs that again and compares
+  what was written since, with writes stopped; `smoke` (B5); `rollback`;
   `drop-v1` (C4). Destroying `k1` (C5) is done in Vault.
 - The tokenize service may be stopped and restarted at any step, with the flags it
   has. A stop compacts; it does not touch the generation being built, nor the one
@@ -367,7 +368,15 @@ runbooks. `runall.sh` runs the whole sequence.
   tokenize service first. To rotate again after that: a new `watermark`, `build`,
   `verify`, `swap`.
 - A `swap` or `rollback` that was killed part way: run the same command again to finish
-  it, or the other to undo it. The tokenize service does not start until then.
+  it, or the other to undo it. The tokenize service, `build` and `drop-v1` refuse until
+  then, by a file `generation.moving` in the shard directory. Never delete it by hand:
+  a service that starts on one generation's shards and the other's table writes the
+  one into the other. If it is still there after `drop-v1`, `swap` clears it.
+- `rotate` moves the shards of the directory it is given. A second host that runs the
+  tokenize service has its own, of the old generation, and nothing marks them: until
+  they are made anew its service answers with errors. After the swap, stop that service,
+  move its shard files away, run `shardinit` and start it on the new `k_index`; it reads
+  the index again.
 - If `verify` or `swap` finds rows missing in v2 (a service was killed between its two
   writes), run `build` again with a new `watermark`: it adds what is not there.
 - `rotate.sh` rehearses A1–B5 against the test environment, and

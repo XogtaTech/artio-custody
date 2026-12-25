@@ -215,3 +215,28 @@ func TestRollbackNamesACardThatIsThereTwice(t *testing.T) {
 		t.Errorf("Swapped = %v, %v after a refused rollback", swapped, err)
 	}
 }
+
+// Two cards with each other's token have the ids, and the tokens, that they should.
+func TestVerifyComparesWhichTokenARowHas(t *testing.T) {
+	pool := newPool(t)
+	ctx := context.Background()
+	k1, dek := loadKey(t, keys.PurposeIndex, 1, 0x20), loadKey(t, keys.PurposeDEK, 1, 0x10)
+	defer k1.Destroy()
+	defer dek.Destroy()
+	seed(t, pool, 20, k1, dek)
+	r, k2 := newRotator(t, pool, "")
+	defer k2.Destroy()
+	if _, err := r.Build(ctx, 20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Verify(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE pan_index_v2 a SET token = b.token FROM pan_index_v2 b
+		WHERE (a.token_id, b.token_id) IN ((3, 4), (4, 3))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Verify(ctx, 0); !errors.Is(err, rotatesvc.ErrVerificationFailed) {
+		t.Errorf("Verify = %v, want ErrVerificationFailed", err)
+	}
+}

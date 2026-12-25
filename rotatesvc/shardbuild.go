@@ -89,6 +89,16 @@ func (b *shardBuilder) finish() error {
 	if b.done {
 		return nil
 	}
+	// In the middle of a swap or a rollback the suffix these files get is on ones that
+	// are still to be moved.
+	release, err := shard.LockGeneration(b.dir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := shard.CheckSettled(b.dir); err != nil {
+		return err
+	}
 
 	for p := 0; p < b.partitions; p++ {
 		entries := b.buckets[p]
@@ -180,6 +190,10 @@ func moveShards(dir string, partitions int, from, aside string) error {
 	// answers "not found" for the cards of the other one rather than raising an error.
 	for p := range partitions {
 		live := shard.ShardPath(dir, p, partitions)
+		if has(live) && has(live+from) && has(live+aside) {
+			return fmt.Errorf("rotatesvc: %s is there in three generations (%s and %s beside it), and moving one would write over another; "+
+				"nothing was moved", live, from, aside)
+		}
 		if !has(live+from) && !(has(live) && has(live+aside)) {
 			return fmt.Errorf("rotatesvc: %s is missing, so the shards were left as they are; "+
 				"it would need a rebuild from Postgres", live+from)

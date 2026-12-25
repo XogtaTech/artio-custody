@@ -155,6 +155,8 @@ type Rotator struct {
 	k2    *index.Hasher
 	k2Key *keys.Key
 	log   *slog.Logger
+
+	verified int64 // up to which token_id Verify found the two alike
 }
 
 // Keyset gives the rotator read access to every DEK version the vault still
@@ -293,6 +295,10 @@ func (r *Rotator) Build(ctx context.Context, watermark int64) (BuildStats, error
 	// Postgres. Step A4 exists to avoid a second full read of 500M rows.
 	var shards *shardBuilder
 	if r.cfg.ShardDir != "" {
+		// Said before the pass, and asked again when its files are written.
+		if err := shard.CheckSettled(r.cfg.ShardDir); err != nil {
+			return stats, err
+		}
 		var err error
 		shards, err = newShardBuilder(r.cfg.ShardDir, r.cfg.Partitions, watermark)
 		if err != nil {

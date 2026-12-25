@@ -73,11 +73,13 @@ Earlier releases are described on the GitHub releases page.
   `build` again, with a new watermark, before another `swap`.
 - **`rotate swap` could give a card a second token.** It checked the two indexes and
   then asked for a yes. A request cut short while it waited left its card in the first
-  index alone. The two are now counted again inside the swap, with writes stopped, and
-  a difference is a refusal.
+  index alone. The rows since the check are now compared inside the swap, with writes
+  stopped, and a difference is a refusal. The check compares tokens and not only ids.
+- `rotate swap` held writes up for most of the time that it waited for a long query on
+  the index. It now waits four times as long between attempts as in one.
 - `rotate swap` and `rotate rollback` that were killed between the shards and the tables
   could not be run again. Now the same command finishes the change and the other one
-  undoes it. Until then `drop-v1` and the tokenize service refuse: a service that ran
+  undoes it. Until then `build`, `drop-v1` and the tokenize service refuse: a service that ran
   on one generation's shards and the other's table wrote the one into the other.
 
 ### Changed

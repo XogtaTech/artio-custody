@@ -32,7 +32,8 @@ const movingFile = "generation.moving"
 // ErrMoving means that a rotation was cut short with the shards moved and the table
 // not. A service that opened the pair would write the rows of one generation into the
 // shards of the other when it compacts.
-var ErrMoving = errors.New("shard: a swap or a rollback was cut short; run rotate swap or rotate rollback, whichever is to stand, before the service starts")
+var ErrMoving = errors.New("shard: a swap or a rollback was cut short, and the shards and the index table are not known to be of one generation. " +
+	"Run rotate swap or rotate rollback, whichever is to stand. Do not delete " + movingFile)
 
 // MarkMoving records that the files are about to move, Settled that files and table
 // belong together again, and CheckSettled returns ErrMoving in between. Their callers

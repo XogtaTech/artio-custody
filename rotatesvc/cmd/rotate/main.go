@@ -459,6 +459,11 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		if retired, _, err := r.Tables(ctx); err != nil {
+			return err
+		} else if swapped && !retired {
+			return errors.New("there is no retired index to go back to: the tables were never swapped, or drop-v1 has dropped it. Nothing has been changed")
+		}
 		var given int64
 		if swapped { // or else it is a swap that was killed before its tables moved
 			if given, err = r.GivenSinceSwap(ctx); err != nil {

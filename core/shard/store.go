@@ -404,6 +404,9 @@ func (s *Store) Compact(dir string) (newWatermark int64, err error) {
 		return 0, err
 	}
 	defer release()
+	if err := CheckSettled(dir); err != nil {
+		return 0, err
+	}
 	if err := replaced(s.shards, paths); err != nil {
 		return 0, err
 	}
