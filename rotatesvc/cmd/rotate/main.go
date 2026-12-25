@@ -195,6 +195,7 @@ func run() error {
 		V1Table: *v1Table, V2Table: *v2Table, VaultTable: *vaultTable,
 		Partitions: *partitions, Workers: *workers, BatchSize: *batchSize,
 		ShardDir: *shardDir, Logger: log,
+		LockTimeout: *lockTimeout, RetryFor: *retryFor,
 	}
 
 	// Phases that need no keys are handled before any key is fetched. The
@@ -345,7 +346,7 @@ func run() error {
 	// Which generation is live is asked once nobody else can change it. A swap or a
 	// rollback that was killed has moved shards and not tables; the same command
 	// finishes it, and the other undoes it.
-	both := func(toSwapped bool, move, back func(string, int) error, change func() error) error {
+	both := func(toSwapped bool, move, back func(string, int, bool) error, change func() error) error {
 		tables := func() error {
 			swapped, err := r.Swapped(ctx)
 			if err != nil {
@@ -367,7 +368,11 @@ func run() error {
 		defer release()
 		// Shards first: an atomic swap of which files are mmap'd, no database lock, and
 		// the cheaper half to reverse.
-		if err := move(*shardDir, *partitions); err != nil {
+		swapped, err := r.Swapped(ctx)
+		if err != nil {
+			return err
+		}
+		if err := move(*shardDir, *partitions, swapped == toSwapped); err != nil {
 			return err
 		}
 		log.Info("shards moved")
@@ -383,7 +388,7 @@ func run() error {
 				return shard.Settled(*shardDir)
 			}
 			log.Warn("moving the shards back, as the tables stay")
-			if berr := back(*shardDir, *partitions); berr != nil {
+			if berr := back(*shardDir, *partitions, false); berr != nil {
 				return errors.Join(err, berr)
 			}
 			return errors.Join(err, shard.Settled(*shardDir))
@@ -422,6 +427,11 @@ func run() error {
 		swapped, err := r.Swapped(ctx)
 		if err != nil {
 			return err
+		}
+		if retired, _, err := r.Tables(ctx); err != nil {
+			return err
+		} else if swapped && !retired && (*shardDir == "" || shard.CheckSettled(*shardDir) == nil) {
+			return fmt.Errorf("there is no next index %s to swap to; nothing has been changed", *v2Table)
 		}
 		if swapped {
 			// No gate: there is nothing left to compare. Its shards may have to follow.

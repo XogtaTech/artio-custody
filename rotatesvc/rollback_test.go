@@ -240,3 +240,51 @@ func TestVerifyComparesWhichTokenARowHas(t *testing.T) {
 		t.Errorf("Verify = %v, want ErrVerificationFailed", err)
 	}
 }
+
+// A session with a write it has not ended, forgotten perhaps, makes Verify give up and
+// name it. New cards do not wait behind Verify for longer than a moment.
+func TestVerifyDoesNotHoldWritesUp(t *testing.T) {
+	pool := newPool(t)
+	ctx := context.Background()
+	k1, dek := loadKey(t, keys.PurposeIndex, 1, 0x20), loadKey(t, keys.PurposeDEK, 1, 0x10)
+	defer k1.Destroy()
+	defer dek.Destroy()
+	seed(t, pool, 10, k1, dek)
+	r, k2 := newRotator(t, pool, "")
+	defer k2.Destroy()
+	h1, err := index.NewHasher(k1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Build(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	k := h1.Sum(testPAN(800))
+	if _, err := tx.Exec(ctx, `INSERT INTO pan_index (pan_hmac, token, batch_id) VALUES ($1, '\x0102030405060708', 9)`, k[:]); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := r.Verify(ctx, 0); done <- err }()
+	var worst time.Duration
+	for i := 900; ; i++ {
+		start := time.Now()
+		assign(t, pool, "pan_index", h1, dek, testPAN(i))
+		worst = max(worst, time.Since(start))
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "the oldest is process") {
+				t.Errorf("Verify = %v, want the session it waited for", err)
+			}
+			if worst > time.Second {
+				t.Errorf("a card waited %v behind Verify", worst)
+			}
+			return
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}

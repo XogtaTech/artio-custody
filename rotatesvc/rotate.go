@@ -102,10 +102,20 @@ type Config struct {
 	// and halves temp space."
 	ShardDir string
 
+	// LockTimeout is how long Verify waits for writes under way to end, each time,
+	// and RetryFor for how long it tries: new writes wait behind it.
+	LockTimeout, RetryFor time.Duration
+
 	Logger *slog.Logger
 }
 
 func (c *Config) setDefaults() error {
+	if c.LockTimeout <= 0 {
+		c.LockTimeout = 2 * time.Second
+	}
+	if c.RetryFor <= 0 {
+		c.RetryFor = 5 * time.Minute
+	}
 	if c.V1Table == "" {
 		c.V1Table = "pan_index"
 	}

@@ -199,7 +199,10 @@ rollback_killed() { # the same, with cards that the new key took
   killed rollback -k1-version 1; must rollback -yes -k1-version 1 || return 0
   hmac -key-version 1 -dual-write-versions 2; serve "${K1[@]}"; all_known "rolled back"
   restart; MARK=$("$W/bin/rotate" watermark -dsn-file "$W/dsn" -partitions "$PARTITIONS" 2>/dev/null)
-  build && verify && swap && k2; must drop-v1 -yes || true; }
+  build && verify && swap && k2; must drop-v1 -yes || return 0
+  touch "$SHARDS/generation.moving"; stop quiet; must swap -yes; serve; all_known "a mark left after drop-v1 is cleared"
+  rotate swap -yes && bad "swapped, and there is no next index"
+  grep -q "no next index" "$W/rotate.log" || bad "refused with: $(tail -n 1 "$W/rotate.log")"; }
 built_twice() { # an operator runs build again, after a stop or a refused swap
   build; restart; build && verify && swap && k2; }
 

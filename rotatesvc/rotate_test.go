@@ -206,6 +206,9 @@ func newRotator(t *testing.T, pool *pgxpool.Pool, shardDir string) (*rotatesvc.R
 		BatchSize:  64,
 		ShardDir:   shardDir,
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+
+		LockTimeout: 100 * time.Millisecond,
+		RetryFor:    2 * time.Second,
 	}, pool, ks, k2)
 	if err != nil {
 		t.Fatal(err)
@@ -298,7 +301,7 @@ func TestRotationPreservesEveryMapping(t *testing.T) {
 	}
 
 	// And the v2 shard generation must agree with the table.
-	if err := rotatesvc.PromoteShards(shardDir, partitions); err != nil {
+	if err := rotatesvc.PromoteShards(shardDir, partitions, false); err != nil {
 		t.Fatal(err)
 	}
 	store, err := shard.OpenStore(shardDir, shard.NewDelta(watermark))
@@ -511,7 +514,7 @@ func TestBuildIsResumable(t *testing.T) {
 
 	// The shards are written anew by every pass, and have to hold what an earlier
 	// one loaded: a card they lack is answered "unknown".
-	if err := rotatesvc.PromoteShards(shardDir, partitions); err != nil {
+	if err := rotatesvc.PromoteShards(shardDir, partitions, false); err != nil {
 		t.Fatal(err)
 	}
 	store, err := shard.OpenStore(shardDir, shard.NewDelta(watermark))
@@ -710,7 +713,7 @@ func TestShardPromotionRefusesAPartialGeneration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := rotatesvc.PromoteShards(dir, partitions); err == nil {
+	if err := rotatesvc.PromoteShards(dir, partitions, false); err == nil {
 		t.Error("promoted a generation missing a partition")
 	}
 }

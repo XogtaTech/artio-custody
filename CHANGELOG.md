@@ -77,6 +77,7 @@ Earlier releases are described on the GitHub releases page.
   stopped, and a difference is a refusal. The check compares tokens and not only ids.
 - `rotate swap` held writes up for most of the time that it waited for a long query on
   the index. It now waits four times as long between attempts as in one.
+- `rotate swap` with no next index refuses, and did not without `-shard-dir`.
 - `rotate swap` and `rotate rollback` that were killed between the shards and the tables
   could not be run again. Now the same command finishes the change and the other one
   undoes it. Until then `build`, `drop-v1` and the tokenize service refuse: a service that ran
