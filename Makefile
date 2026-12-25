@@ -229,6 +229,16 @@ test-dr:
 test-rotation-stops:
 	PRIMARY='$(DR_PRIMARY)' PORT='$(DR_PORT)' deploy/testenv/rotation-stops.sh
 
+# The primary's host brought back from an older image. It needs a fresh pair, and leaves
+# one that is no pair.
+.PHONY: test-older-image
+test-older-image:
+	TOKENIZATION_DR_PRIMARY_DSN='postgres://postgres:dev@localhost:$(DR_PORT)/tokenization' \
+	TOKENIZATION_DR_STANDBY_DSN='postgres://postgres:dev@localhost:$(DR_PORT_STANDBY)/tokenization' \
+	TOKENIZATION_DR_PRIMARY_CONTAINER='$(DR_PRIMARY)' \
+	TOKENIZATION_DR_STANDBY_CONTAINER='$(DR_STANDBY)' \
+		$(GO) test ./tokenizesvc/batch/ -run 'TestAnOlderImage' -v -count=1 -timeout 5m
+
 .PHONY: dr-down
 dr-down:
 	@docker rm -fv $(DR_PRIMARY) $(DR_STANDBY) >/dev/null 2>&1 || true

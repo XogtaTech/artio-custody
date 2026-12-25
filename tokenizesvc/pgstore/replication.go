@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Section 9's ordering rule:
@@ -48,9 +49,15 @@ type ReplicationStatus struct {
 	// SyncStandbys is usually a name mismatch with synchronous_standby_names.
 	AsyncStandbys []string
 
+	// AheadStandbys are synchronous and of another history, and UnprovedStandbys have
+	// not yet shown that they are not (standby.go). Neither counts.
+	AheadStandbys, UnprovedStandbys []string
+
 	// InRecovery is true on a standby. The assignment path must never run
 	// against one — tokens are assigned once, at the primary.
 	InRecovery bool
+
+	version int // server_version_num
 }
 
 // Enforcing reports whether a commit will actually wait for a standby to make
@@ -69,7 +76,7 @@ func (r ReplicationStatus) Enforcing() bool {
 	}
 	switch r.SynchronousCommit {
 	case "remote_apply", "on":
-		return len(r.SyncStandbys) > 0
+		return len(r.SyncStandbys) > 0 && len(r.AheadStandbys) == 0
 	default:
 		// local and off acknowledge on the primary's own flush; remote_write on
 		// the standby's OS buffers, which a standby crash loses.
@@ -92,6 +99,13 @@ func (r ReplicationStatus) Explain() string {
 	case r.SynchronousCommit == "remote_write":
 		return `synchronous_commit is "remote_write", which guarantees only that the ` +
 			`standby's OS buffers hold the WAL; a standby OS crash loses it. "on" is the floor`
+	case len(r.AheadStandbys) > 0:
+		return fmt.Sprintf("standby %v is ahead of this primary, so it has rows that this one lacks, and would confirm "+
+			"commits that it never applies. This primary's host may have been brought back from an older image. "+
+			"Do not assign here: the newer rows are on the standby", r.AheadStandbys)
+	case len(r.SyncStandbys) == 0 && len(r.UnprovedStandbys) > 0:
+		return fmt.Sprintf("standby %v is connected and has not yet applied what this primary had written when it connected. "+
+			"It counts once it has. If it never does, its replay is paused, or it is of another history than this primary", r.UnprovedStandbys)
 	case len(r.SyncStandbys) == 0 && len(r.AsyncStandbys) > 0:
 		return fmt.Sprintf("standbys %v are connected but none is in sync state; "+
 			"synchronous_standby_names is %q — check the application_name each standby reports",
@@ -112,8 +126,8 @@ func (s *Store) ReplicationStatus(ctx context.Context) (ReplicationStatus, error
 	err := s.pool.QueryRow(ctx, `
 		SELECT current_setting('synchronous_commit', true),
 		       current_setting('synchronous_standby_names', true),
-		       pg_is_in_recovery()`).
-		Scan(&r.SynchronousCommit, &r.SynchronousStandbyNames, &r.InRecovery)
+		       pg_is_in_recovery(), current_setting('server_version_num')::int`).
+		Scan(&r.SynchronousCommit, &r.SynchronousStandbyNames, &r.InRecovery, &r.version)
 	if err != nil {
 		return r, fmt.Errorf("pgstore: reading replication settings: %w", err)
 	}
@@ -123,27 +137,64 @@ func (s *Store) ReplicationStatus(ctx context.Context) (ReplicationStatus, error
 		return r, nil
 	}
 
+	// The standbys' positions first and the primary's after them, or one that keeps up
+	// would seem to be ahead: the rows are read before a result is computed from them.
 	rows, err := s.pool.Query(ctx,
-		`SELECT coalesce(application_name, ''), coalesce(sync_state, 'unknown')
+		`SELECT coalesce(application_name, ''), coalesce(sync_state, 'unknown'),
+		        pid, coalesce(backend_start, 'epoch'),
+		        coalesce(flush_lsn - '0/0', 0)::bigint, coalesce(replay_lsn - '0/0', 0)::bigint,
+		        (pg_current_wal_flush_lsn() - '0/0')::bigint
 		   FROM pg_stat_replication`)
 	if err != nil {
 		return r, fmt.Errorf("pgstore: reading pg_stat_replication: %w", err)
 	}
 	defer rows.Close()
 
+	var synced []standbyNow
+	var primary int64
 	for rows.Next() {
-		var name, state string
-		if err := rows.Scan(&name, &state); err != nil {
+		var n standbyNow
+		if err := rows.Scan(&n.name, &n.state, &n.conn.pid, &n.conn.since, &n.flush, &n.replay, &primary); err != nil {
 			return r, fmt.Errorf("pgstore: scanning pg_stat_replication: %w", err)
 		}
-		switch state {
+		switch n.state {
 		case "sync", "quorum":
-			r.SyncStandbys = append(r.SyncStandbys, name)
+			synced = append(synced, n)
 		default:
-			r.AsyncStandbys = append(r.AsyncStandbys, name)
+			r.AsyncStandbys = append(r.AsyncStandbys, n.name)
 		}
 	}
-	return r, rows.Err()
+	if err := rows.Err(); err != nil {
+		return r, err
+	}
+	r.SyncStandbys, r.AheadStandbys, r.UnprovedStandbys = s.standbys.judge(synced, primary)
+	return r, nil
+}
+
+// standbyWait is how long a batch waits for a standby that has just connected to show
+// that it follows. One that keeps up needs moments; a caller that is refused tries again.
+const standbyWait = 2 * time.Second
+
+// settledStatus is ReplicationStatus, asked again for a while when all that is missing is
+// that proof.
+func (s *Store) settledStatus(ctx context.Context) (ReplicationStatus, error) {
+	for deadline := time.Now().Add(standbyWait); ; {
+		r, err := s.ReplicationStatus(ctx)
+		if err != nil || r.Enforcing() || len(r.UnprovedStandbys) == 0 || len(r.AheadStandbys) > 0 || time.Now().After(deadline) {
+			return r, err
+		}
+		if r.version >= 170000 && s.standbys.push() {
+			// In no table and of no transaction, so a refusal after it has changed nothing.
+			if _, err := s.pool.Exec(ctx, `SELECT pg_logical_emit_message(false, 'artio-custody', '', true)`); err != nil {
+				return r, fmt.Errorf("pgstore: asking the standby how far it is: %w", err)
+			}
+		}
+		select {
+		case <-time.After(20 * time.Millisecond):
+		case <-ctx.Done():
+			return r, ctx.Err()
+		}
+	}
 }
 
 // RequireSynchronousReplication fails unless a commit would actually wait for a
@@ -161,7 +212,7 @@ func (s *Store) RequireSynchronousReplication(ctx context.Context) error {
 	if s.skipReplicationGate {
 		return nil
 	}
-	status, err := s.ReplicationStatus(ctx)
+	status, err := s.settledStatus(ctx)
 	if err != nil {
 		return err
 	}
