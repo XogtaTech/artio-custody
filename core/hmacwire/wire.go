@@ -21,7 +21,7 @@
 //
 //	request   magic 'HMQ1' | count uint32 | keyA uint16 | keyB uint16 | slots
 //	slot      length uint8 (12..19) | 19 bytes of ASCII digits
-//	response  magic 'HMR1' | status uint32 | count uint32 | blocks uint32 | data
+//	response  magic 'HMR2' | status uint32 | count uint32 | blocks uint32 | keyA uint16 | keyB uint16 | data
 //	data      blocks × count × 12 bytes, keyA's block first
 //
 // All integers are little-endian. Batched, because per-row IPC at these rates
@@ -38,7 +38,9 @@
 // a request may name two key versions and the response carries both blocks from
 // one pass over one copy of the batch.
 //
-// keyB of zero means a single version, which is the steady-state case.
+// keyB of zero means a single version, which is the steady-state case. keyA of zero is the
+// one version of a service that has no other. One with two refuses it: which of them the
+// caller's index was built with is not its to guess. The answer names the versions it is of.
 package hmacwire
 
 import (
@@ -65,8 +67,12 @@ const (
 	// turning into an allocation.
 	MaxBatch = 65536
 
+	// MaxPANs is how many of a request's slots are a caller's: the client keeps the
+	// last one for index.CheckPAN.
+	MaxPANs = MaxBatch - 1
+
 	requestHeaderLen  = 12
-	responseHeaderLen = 16
+	responseHeaderLen = 20
 
 	// MaxKeyVersions is how many k_index versions one request may name.
 	// Rotation needs exactly two; there is no case for more, and bounding it
@@ -76,7 +82,7 @@ const (
 
 var (
 	requestMagic  = [4]byte{'H', 'M', 'Q', '1'}
-	responseMagic = [4]byte{'H', 'M', 'R', '1'}
+	responseMagic = [4]byte{'H', 'M', 'R', '2'}
 )
 
 // Status codes. The service reports failures as a status rather than closing
@@ -86,6 +92,9 @@ const (
 	StatusBadRequest
 	StatusInvalidPAN
 	StatusInternal
+	// StatusVersion is a k_index version that the service does not have, or none named to
+	// a service that has more than one.
+	StatusVersion
 )
 
 var (
@@ -106,6 +115,8 @@ func (e StatusError) Error() string {
 		return "hmacwire: batch contained a malformed PAN"
 	case StatusInternal:
 		return "hmacwire: service reported an internal error"
+	case StatusVersion:
+		return "hmacwire: the service does not have the k_index version asked for, or has more than one and was asked for none by number"
 	default:
 		return fmt.Sprintf("hmacwire: service returned status %d", e.Status)
 	}
@@ -223,8 +234,9 @@ const RequestHeaderLen = requestHeaderLen
 // EncodeResponse writes a response frame into buf.
 //
 // blocks is one slice of keys per requested key version, in the order the
-// request named them. A single-version request produces one block.
-func EncodeResponse(buf []byte, status uint32, blocks ...[]index.Key) []byte {
+// request named them. A single-version request produces one block. keyA and keyB are the
+// versions they are of.
+func EncodeResponse(buf []byte, status uint32, keyA, keyB uint16, blocks ...[]index.Key) []byte {
 	count := 0
 	if len(blocks) > 0 {
 		count = len(blocks[0])
@@ -239,6 +251,8 @@ func EncodeResponse(buf []byte, status uint32, blocks ...[]index.Key) []byte {
 	binary.LittleEndian.PutUint32(buf[4:8], status)
 	binary.LittleEndian.PutUint32(buf[8:12], uint32(count))
 	binary.LittleEndian.PutUint32(buf[12:16], uint32(len(blocks))) // #nosec G115 -- one block per key version in the request: callers in hmacsvc pass one or two
+	binary.LittleEndian.PutUint16(buf[16:18], keyA)
+	binary.LittleEndian.PutUint16(buf[18:20], keyB)
 
 	off := responseHeaderLen
 	for _, block := range blocks {
@@ -274,6 +288,11 @@ func DecodeResponseHeader(header []byte) (status uint32, count, blocks int, err 
 		return 0, 0, 0, fmt.Errorf("%w: %d blocks", ErrTooLarge, blocks)
 	}
 	return status, count, blocks, nil
+}
+
+// ResponseVersions are the versions a response header, which was decoded, says it is of.
+func ResponseVersions(header []byte) (keyA, keyB uint16) {
+	return binary.LittleEndian.Uint16(header[16:18]), binary.LittleEndian.Uint16(header[18:20])
 }
 
 // DecodeKeys fills dst from a response body.

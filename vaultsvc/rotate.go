@@ -52,6 +52,21 @@ type RotateOptions struct {
 	// concurrently. Section 11's pattern: partition by token range, no shared
 	// state.
 	Workers int
+
+	// Settled is asked before the first row and after the last: whether a commit is
+	// confirmed by a standby that will still have it after a failover. It is required. A
+	// failover to another one would bring rows back under the DEK that is about to go.
+	Settled func(context.Context) error
+}
+
+func (o RotateOptions) settled(ctx context.Context) error {
+	if o.Settled == nil {
+		return errors.New("vaultsvc: nothing says whether the standby can be trusted (RotateOptions.Settled)")
+	}
+	if err := o.Settled(ctx); err != nil {
+		return fmt.Errorf("vaultsvc: DEK rotation: %w", err)
+	}
+	return nil
 }
 
 // RotateStats reports what a rotation did.
@@ -91,6 +106,9 @@ func (v *Vault) Rotate(ctx context.Context, principal string, opts RotateOptions
 		opts.Workers = runtime.GOMAXPROCS(0)
 	}
 
+	if err := opts.settled(ctx); err != nil {
+		return stats, err
+	}
 	target, err := v.ks.aead(opts.To)
 	if err != nil {
 		return stats, err
@@ -203,6 +221,9 @@ func (v *Vault) Rotate(ctx context.Context, principal string, opts RotateOptions
 	// this rather than assuming completion matters because section 10.1 warns
 	// that dropping a version the oldest backup still needs makes that backup
 	// genuinely unrecoverable rather than merely slow to recover.
+	if err := opts.settled(ctx); err != nil {
+		return stats, err
+	}
 	counts, err := v.store.CountByDEKVersion(ctx)
 	if err != nil {
 		return stats, err

@@ -201,6 +201,7 @@ func newRotator(t *testing.T, pool *pgxpool.Pool, shardDir string) (*rotatesvc.R
 	k2 := loadKey(t, keys.PurposeIndex, 2, 0x90)
 
 	r, err := rotatesvc.New(rotatesvc.Config{
+		Settled:    settled,
 		Partitions: partitions,
 		Workers:    4,
 		BatchSize:  64,
@@ -630,7 +631,7 @@ func TestSwapRollback(t *testing.T) {
 
 	// A generation begun with one k_index is not continued with another, before
 	// a swap or after a rollback.
-	other, err := rotatesvc.New(rotatesvc.Config{Partitions: partitions, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))},
+	other, err := rotatesvc.New(rotatesvc.Config{Settled: settled, Partitions: partitions, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))},
 		pool, mustKeyset(t), loadKey(t, keys.PurposeIndex, 3, 0x33))
 	if err != nil {
 		t.Fatal(err)
@@ -739,7 +740,7 @@ func TestRotatorRefusesDEKAsK2(t *testing.T) {
 	wrong := loadKey(t, keys.PurposeDEK, 2, 0x50)
 	defer wrong.Destroy()
 
-	if _, err := rotatesvc.New(rotatesvc.Config{Partitions: partitions}, nil, ks, wrong); err == nil {
+	if _, err := rotatesvc.New(rotatesvc.Config{Settled: settled, Partitions: partitions}, nil, ks, wrong); err == nil {
 		t.Error("New accepted a DEK as k2")
 	}
 }
@@ -754,7 +755,7 @@ func TestDestroyZeroizesBothKeys(t *testing.T) {
 	}
 	k2 := loadKey(t, keys.PurposeIndex, 2, 0x90)
 
-	r, err := rotatesvc.New(rotatesvc.Config{Partitions: partitions},
+	r, err := rotatesvc.New(rotatesvc.Config{Settled: settled, Partitions: partitions},
 		&pgxpool.Pool{}, ks, k2)
 	if err != nil {
 		t.Fatal(err)
@@ -774,3 +775,6 @@ func TestDestroyZeroizesBothKeys(t *testing.T) {
 		}()
 	}
 }
+
+// settled is a standby that confirms commits and will have them after a failover.
+func settled(context.Context) error { return nil }

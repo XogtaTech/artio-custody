@@ -38,6 +38,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/netproxy"
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/keycustody"
+	"github.com/xogtatech/artio-custody/tokenizesvc/pgstore"
 	"github.com/xogtatech/artio-custody/vaultsvc"
 	"github.com/xogtatech/artio-custody/vaultsvc/revealstate"
 	"github.com/xogtatech/artio-custody/vaultsvc/vaultstore"
@@ -94,9 +95,11 @@ func run() error {
 		keyFile = flag.String("key-file", "",
 			"development key file; prefer Vault")
 		dekVersions = flag.String("dek-versions", "",
-			"comma-separated DEK versions to load for decryption, e.g. 1,2; defaults to the newest alone")
+			"comma-separated DEK versions to load for decryption, e.g. 1,2; the newest is loaded as well. "+
+				"Defaults to every one in a -key-set, and to the newest alone otherwise")
 		currentDEK = flag.Int("current-dek", 0,
-			"DEK version new writes use; defaults to the newest loaded")
+			"DEK version new writes use; defaults to the newest of -dek-versions, "+
+				"and with a -key-set and no versions named to the newest that was used before")
 		principalsFile = flag.String("principals", "",
 			"JSON file mapping credential to principal")
 		devUnprotected = flag.Bool("dev-allow-unprotected-memory", false,
@@ -155,6 +158,8 @@ func run() error {
 		rotateVerify = flag.Int("rotate-verify", 1000,
 			"with -rotate-dek: rows under the current DEK to open after the pass")
 	)
+	allowUnreplicated := flag.Bool("dev-allow-unreplicated", false,
+		"with -rotate-dek: rewrite rows without a confirmed synchronous standby — development and tests only")
 	custody := keycustody.Register(flag.CommandLine, keys.PurposeDEK)
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -287,7 +292,14 @@ func run() error {
 		log.Info("DEKs zeroized")
 	}()
 
-	for _, v := range parseVersions(*dekVersions) {
+	versions := parseVersions(*dekVersions)
+	named := len(versions) > 0 || !custody.Enabled()
+	if !named {
+		if versions, err = keycustody.Versions(ctx, provider, keys.PurposeDEK); err != nil {
+			return err
+		}
+	}
+	for _, v := range versions {
 		if v == newestVersion {
 			continue
 		}
@@ -309,10 +321,6 @@ func run() error {
 		}
 	}
 	closeCustody() // nothing below asks for a key
-	log.Info("DEKs loaded",
-		"versions", keyset.Versions(),
-		"current", keyset.Current(),
-		"locked", newest.Locked())
 
 	store, err := vaultstore.New(pool, "vault")
 	if err != nil {
@@ -324,23 +332,58 @@ func run() error {
 		return err
 	}
 
+	if err := vault.CompareDEKs(ctx); err != nil {
+		return err
+	}
+	if !named && *currentDEK == 0 {
+		if err := vault.UseNewestUsed(ctx); err != nil {
+			return err
+		}
+	}
+	log.Info("DEKs loaded",
+		"versions", keyset.Versions(),
+		"current", keyset.Current(),
+		"locked", newest.Locked())
+	if err := vault.MissingDEKs(ctx, !named); err != nil {
+		if !named {
+			return fmt.Errorf("%w. Put the key set back that has it (an earlier one stays in the key directory until `tok-keys set tidy` "+
+				"finds it is not needed), or name the versions to start without it with -dek-versions", err)
+		}
+		log.Error("some cards cannot be opened", "error", err.Error())
+	}
+
 	// Under every custody: a wrong key is as wrong in Vault's KV as in a file.
 	checks, err := vault.CheckDEKs(ctx)
 	reportDEKChecks(log, checks)
 	if err != nil {
 		return err
 	}
+	if err := vault.RecordDEKs(ctx); err != nil {
+		return err
+	}
 
 	if *rotateDEK {
-		return rotate(ctx, log, vault, keyset, rotateRun{
-			from: *rotateFrom, operator: *rotateOperator,
+		gate, err := pgstore.New(pool, pgstore.Config{Partitions: 1})
+		if err != nil {
+			return err
+		}
+		if *allowUnreplicated {
+			log.Warn("replication gate disabled — a failover can bring rows back under the DEK this moves away from")
+			gate = gate.AllowUnreplicated()
+		}
+		// Not under the deadline of the start: this takes as long as the vault is large.
+		return rotate(context.Background(), log, vault, keyset, rotateRun{
+			settled: gate.RequireSynchronousReplication,
+			from:    *rotateFrom, operator: *rotateOperator,
 			workers: *rotateWorkers, batch: *rotateBatch, verify: *rotateVerify,
 		})
 	}
 
 	serving, stopServing := context.WithCancel(context.Background())
 	defer stopServing()
-	db.followOnHangup(serving, hangup, log, func() (string, error) {
+	db.followOnHangup(serving, hangup, log, func(ctx context.Context) error {
+		return errors.Join(vault.CompareDEKs(ctx), vault.MissingDEKs(ctx, false))
+	}, func() (string, error) {
 		if *dsnFile == "" {
 			return "", errors.New("the DSN did not come from a file (-dsn-file), and only a file can be read again")
 		}
@@ -384,11 +427,11 @@ func run() error {
 	// report names components, not versions — which DEK generations are
 	// held is still not something to say on an unauthenticated path.
 	rt.Ready.Add("database", func(ctx context.Context) error { return pool.Ping(ctx) })
-	rt.Ready.Add("dek", func(context.Context) error {
+	rt.Ready.Add("dek", func(ctx context.Context) error {
 		if len(keyset.Versions()) == 0 {
 			return errors.New("no DEK loaded")
 		}
-		return nil
+		return vault.MaySeal(ctx)
 	})
 	if err := rt.ServeAdmin(); err != nil {
 		return fmt.Errorf("admin listener: %w", err)
@@ -447,6 +490,7 @@ func run() error {
 type rotateRun struct {
 	from, workers, batch, verify int
 	operator                     string
+	settled                      func(context.Context) error
 }
 
 // rotate is -rotate-dek: section 10's online re-encrypt, run once by an
@@ -476,7 +520,7 @@ func rotate(ctx context.Context, log *slog.Logger, vault *vaultsvc.Vault, keyset
 	log.Info("DEK rotation", "to", to, "from", r.from, "loaded", keyset.Versions(), "operator", r.operator)
 
 	stats, err := vault.Rotate(ctx, principal, vaultsvc.RotateOptions{
-		From: r.from, To: to, BatchSize: r.batch, Workers: r.workers,
+		From: r.from, To: to, BatchSize: r.batch, Workers: r.workers, Settled: r.settled,
 	})
 	if err != nil {
 		return fmt.Errorf("re-encrypting under DEK v%d: %w (safe to run again: it resumes)", to, err)

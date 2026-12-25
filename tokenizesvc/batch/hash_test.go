@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xogtatech/artio-custody/core/hmacwire"
 	"github.com/xogtatech/artio-custody/core/index"
 )
 
@@ -128,6 +129,16 @@ func TestHashAllSmallBatch(t *testing.T) {
 	for i, p := range pans {
 		if keys[i] != fakeKey("", p) {
 			t.Fatalf("keys[%d] wrong", i)
+		}
+	}
+}
+
+// A request has a slot that is not a caller's, so no chunk is a whole request.
+func TestAChunkLeavesASlotForTheCheck(t *testing.T) {
+	for _, size := range []int{0, hmacwire.MaxPANs, hmacwire.MaxBatch, hmacwire.MaxBatch + 1} {
+		cfg := Config{Partitions: 1, HMACBatchSize: size}
+		if err := cfg.setDefaults(); err != nil || cfg.HMACBatchSize != hmacwire.MaxPANs {
+			t.Errorf("%d: %d, %v", size, cfg.HMACBatchSize, err)
 		}
 	}
 }

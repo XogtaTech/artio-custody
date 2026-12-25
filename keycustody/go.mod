@@ -5,13 +5,18 @@ go 1.26.0
 toolchain go1.26.12
 
 require (
-	github.com/xogtatech/artio-custody/core v1.6.5-0.20261225040859-81c357638fbf
+	github.com/jackc/pgx/v5 v5.12.0
+	github.com/xogtatech/artio-custody/core v1.6.5-0.20261225084306-b94711f83ca1
+	github.com/xogtatech/artio-custody/tokenizesvc v1.6.6-0.20261225084306-b94711f83ca1
 	github.com/xogtatech/artio-keyring/core v1.6.4
-	github.com/xogtatech/artio-keyring/kms v0.0.0-20261224234223-628343dbfe74
+	github.com/xogtatech/artio-keyring/kms v0.0.0-20261225090249-3a9f1443e466
 )
 
 require (
 	github.com/hashicorp/go-uuid v1.0.3 // indirect
+	github.com/jackc/pgpassfile v1.0.0 // indirect
+	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
+	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/jcmturner/aescts/v2 v2.0.0 // indirect
 	github.com/jcmturner/dnsutils/v2 v2.0.0 // indirect
 	github.com/jcmturner/gofork v1.7.6 // indirect
@@ -21,5 +26,7 @@ require (
 	github.com/xogtatech/artio-ingest/artio-secrets v1.6.0 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )

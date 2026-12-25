@@ -108,7 +108,7 @@ Three key values, three completely different lifecycles (section 10):
 | `pan_hmac` / `k_index` | expensively | full recompute, dual-write both generations (section 10.1) |
 
 Keys live in HashiCorp Vault (KV v2), one AppRole per service, unless
-`-key-custody` puts them in a KMS ([ADR 0001](adr/0001-keys-wrapped-by-a-kms.md)):
+`-key-set` puts them in a KMS ([ADR 0001](adr/0001-keys-wrapped-by-a-kms.md)):
 
 - `hmacsvc` AppRole → read `k_index` only.
 - `vaultsvc` AppRole → read the DEK only.
@@ -345,11 +345,19 @@ runbooks. `runall.sh` runs the whole sequence.
   logs). Run after every `up.sh`.
 
 ### DEK rotation (online, section 10)
-- `vaultsvc.Vault.Rotate` re-encrypts the vault table from one DEK version to
-  another, online and resumable, with vaultsvc run as `-dek-versions 1,2
-  -current-dek 2` (`TestDEKRotation`, `TestRotationIsResumable`). It is a
-  library call: no command, route or testenv script drives it yet. Tokens and
-  the index do not move.
+- **From the first install on, name the DEK** once there is more than one: `-dek-versions 1,2
+  -current-dek 1`. Without that, `vaultsvc` on Vault's KV takes the newest when it is
+  started again. With a key set it holds every version and seals under the newest that was
+  used before.
+- Write the next DEK, and start `vaultsvc` again **at every site** with both, still sealing
+  under the old one. One that does not hold the new DEK cannot open the rows that move.
+- `vaultsvc -rotate-dek -current-dek 2 -rotate-operator <who>` with the same flags: online,
+  and it can be stopped and run again. It refuses without a synchronous standby
+  (`-dev-allow-unreplicated` for a test). Then start `vaultsvc` with `-current-dek 2`, and
+  run it once more for what was sealed meanwhile. Tokens and the index do not move.
+- `tok-keys set remove -key dek.1` retires the old one. **Before that, every `vaultsvc` has
+  to seal under the new one, and no unit may still say `-current-dek 1`**: one that does
+  refuses every new card from then on, and its `/ready` says so. The command says it too.
 
 ### `k_index` recompute (section 10.1)
 - The expensive rotation, run with the `rotate` tool (`rotatesvc/cmd/rotate`):
@@ -359,6 +367,18 @@ runbooks. `runall.sh` runs the whole sequence.
   rows, plus a sampled round trip); `swap` (B4), which runs that again and compares
   what was written since, with writes stopped; `smoke` (B5); `rollback`;
   `drop-v1` (C4). Destroying `k1` (C5) is done in Vault.
+- **Run `hmacsvc` with `-key-version` and the live version from the first install on**, and
+  keep it there until the swap. Without it, on Vault's KV, a restart after the next version
+  was written serves that one alone. `tokenize` asks for the version its index was built
+  with by number, which the database knows, so it is then refused and not ready, and goes on
+  when `hmacsvc` has the right one again. If `hmacsvc` has two versions and the database
+  does not know yet which is the live one, name it once: `tokenize -key-version 1`.
+- `rotate` and `vaultsvc -rotate-dek` refuse to start a step, and to drop anything, without
+  a synchronous standby that has this database's history.
+- **To give a rotation up before its swap** (or after a rollback): start `tokenize` without
+  the dual-write flags, then `rotate abandon` with `-shard-dir`. The next one takes a new
+  `k_index` and a next index of a new name (`tok-schemagen -suffix _v3`, `-v2-table
+  pan_index_v3`, `-dual-write-table pan_index_v3`), as every further rotation does.
 - The tokenize service may be stopped and restarted at any step, with the flags it
   has. A stop compacts; it does not touch the generation being built, nor the one
   that replaced its own. After `swap` it and `hmacsvc` start on the new `k_index`,
@@ -382,12 +402,70 @@ runbooks. `runall.sh` runs the whole sequence.
 - `rotate.sh` rehearses A1–B5 against the test environment, and
   `rotation-stops.sh` a stop at each step.
 
+### After a dump and restore, and once on an upgrade: `rotate prove`
+- The database keeps what the live `k_index` makes of a number that is no card, by the
+  index table's oid. `pg_dump` and `pg_restore` make tables with other oids, and a
+  database from before v1.7.0 has none. `tokenize` then refuses to start. A physical copy
+  (`pg_basebackup`, a standby) keeps the oids and needs nothing.
+- Start `hmacsvc` with the live `k_index`, then
+  `rotate prove -hmac-socket /run/tokenization/hmac.sock` with the DEK's custody, then
+  `tokenize`. It compares a sample of the cards and says of how many. A key that passes is
+  the right one. A few cards under another key are not excluded by a sample: `-all`
+  compares every card, and takes as long as `build`.
+
+### When `rotate prove` finds two keys
+Some release before v1.6.6 ran with another `k_index` for a while (its CHANGELOG entry says
+how). Every known card that came in that time got a second token. Both tokens still open to
+the card; joins on the token miss each other. There is no command that repairs this.
+
+1. Leave `tokenize` stopped; detokenizing goes on. Neither key is right for every row, and each start on one of
+   them would give the cards under the other one more token.
+2. Find which key has the most rows: `rotate prove -all -misplaced > <file>` once with
+   each `k_index` version in `hmacsvc`. The one with few misplaced rows is the live one.
+3. That file has a line for each row the other key wrote: `token_id`, `created_at` and
+   token, and in the last three columns the same for the row its card has under the live
+   key. A line with them is **a card with two tokens**. One without is a card that was new
+   then, and has one token, under the wrong key.
+4. **Which token a file or a table in the lake has** follows from when it was written: the
+   row with the later `created_at` was given out from that time until `hmacsvc` had the
+   live key again, and the other one before and after. The printed first and last times
+   bound it. To be certain, join the table's token column with the two token columns of the
+   file: a value in the third column is the token the wrong key gave.
+5. The file has tokens and no card numbers. Keep it as you keep tokens. Which token stays,
+   and changing the lake to it, is a decision for the data's owner; ask for help before
+   changing a row of the vault or the index.
+
 ### DR — failover to the standby site
 - `drdrill.sh` — stand up a warm second site (B) against the read-only standby,
   lose site A entirely, promote B's database, confirm B serves both directions.
   Note the "trap": after promotion B has no synchronous standby, so writes stay
   blocked until a new standby exists or the risk is explicitly accepted
   (`-dev-allow-unreplicated`). The runbook, not the code, decides which.
+
+- **`tokenize` has to start again after every failover, and it sees to that itself.** If
+  the new primary lacks rows that the old one had, the shards and the memory of this
+  service still have them, and their tokens are in no vault. Each second, and before each
+  compaction, it asks whether the server is the one it began with. If not it ends with an
+  error, for systemd to start it. **Every restart of PostgreSQL costs one restart of
+  `tokenize`.** Its unit needs `Restart=on-failure` with `RestartSec=5s`, as the estate's
+  has: systemd's limit of five starts in ten seconds is then never met. A unit of your own
+  with a shorter pause needs `StartLimitIntervalSec=0`.
+- At its start it compares the shards with the database, and refuses those of another
+  history. The shards are then made anew. On an estate:
+
+  ```
+  systemctl stop xogta-tok-tokenize
+  mv /var/lib/tokenization/shards /var/lib/tokenization/shards.of-another-history
+  install -d -o tok -g tok -m 0700 /var/lib/tokenization/shards
+  sudo -u tok <install directory>/current/bin/tok-shardinit -dir /var/lib/tokenization/shards -partitions 64
+  sudo -u tok touch /var/lib/tokenization/shards/.initialised   # for the installer: they are there
+  systemctl start xogta-tok-tokenize
+  ```
+
+  `-partitions` is the number the unit has. This start reads the whole index into memory:
+  about 4 GB for each 100 million cards, and 6 GB while the first compaction runs (measured
+  with 50 million). Give the unit that much, or the start fails. The files that were moved
+  away have no card numbers; delete them when the service runs.
 
 ### Failback to the primary site
 - `failback.sh` — `pg_rewind` the old primary against the promoted node and bring

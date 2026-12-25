@@ -67,10 +67,12 @@ func NewPool(clients ...*Client) (*Pool, error) {
 		all:  append([]*Client(nil), clients...),
 		done: make(chan struct{}),
 	}
+	held := &heldKeys{}
 	for _, c := range clients {
 		if c == nil {
 			return nil, errors.New("hmacwire: nil client in pool")
 		}
+		c.held = held // one service, whichever connection
 		p.free <- c
 	}
 	return p, nil
@@ -116,6 +118,29 @@ func (p *Pool) SumBatchVersions(dstA, dstB []index.Key, pans [][]byte, keyA, key
 	}
 	defer p.put(c)
 	return c.SumBatchVersions(dstA, dstB, pans, keyA, keyB)
+}
+
+// Use names the k_index version that every request from now on is for which names none.
+func (p *Pool) Use(version uint16) { p.all[0].held.use(version) }
+
+// Version is the k_index version the service last answered with.
+func (p *Pool) Version() uint16 {
+	h := p.all[0].held
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.served
+}
+
+// Check asks the service which k_index it has, as every request does, and nothing else:
+// the one in use, and the version named, unless that is zero. Called first, it is what all
+// that comes after is held to. The error is ErrOtherKey from the first mismatch on.
+func (p *Pool) Check(version uint16) error {
+	c, err := p.get()
+	if err != nil {
+		return err
+	}
+	defer p.put(c)
+	return c.sum(nil, nil, nil, 0, version)
 }
 
 // Close closes every connection. Every later call returns ErrPoolClosed;

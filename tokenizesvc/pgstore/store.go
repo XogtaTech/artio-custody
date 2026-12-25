@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -36,6 +37,11 @@ type Store struct {
 	// replication.go for why it is not a Config field: it should be visible at
 	// the call site that accepts the risk, not buried in a struct literal.
 	skipReplicationGate bool
+
+	// began is the server this process read its rows from (Begin), or nil.
+	began *server
+
+	standbys *standbyProofs // see standby.go
 }
 
 // ReplicationGateEnabled reports whether the assignment path will require a
@@ -64,7 +70,7 @@ func New(pool *pgxpool.Pool, cfg Config) (*Store, error) {
 	if err := pg.CheckIdentifier("hot table", cfg.Table); err != nil {
 		return nil, fmt.Errorf("pgstore: %w", err)
 	}
-	return &Store{pool: pool, partitions: cfg.Partitions, table: cfg.Table}, nil
+	return &Store{pool: pool, partitions: cfg.Partitions, table: cfg.Table, standbys: &standbyProofs{}}, nil
 }
 
 // Pool exposes the underlying pool for the caller's own health checks.
@@ -294,14 +300,24 @@ func (s *Store) Watermark(ctx context.Context) (int64, error) {
 // one that moves forward past what the shards actually contain silently drops
 // mappings out of the lookup structure entirely, and the next appearance of
 // those PANs mints duplicates.
+//
+// And only on the server the rows came from. Recorded on the one after a failover, it would
+// say of rows that are lost that they are there, and no later start would look.
 func (s *Store) AdvanceWatermark(ctx context.Context, w int64) error {
+	var began *time.Time
+	if s.began != nil {
+		began = &s.began.started
+	}
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE delta_watermark SET token_id = $1, compacted_at = now()
-		 WHERE id AND token_id <= $1`, w)
+		 WHERE id AND token_id <= $1 AND ($2::timestamptz IS NULL OR $2 = pg_postmaster_start_time())`, w, began)
 	if err != nil {
 		return fmt.Errorf("pgstore: advancing watermark to %d: %w", w, err)
 	}
 	if tag.RowsAffected() == 0 {
+		if err := s.Still(ctx); err != nil {
+			return err
+		}
 		current, _ := s.Watermark(ctx)
 		return fmt.Errorf("pgstore: refusing to move the watermark from %d back to %d", current, w)
 	}

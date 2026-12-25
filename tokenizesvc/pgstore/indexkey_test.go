@@ -53,10 +53,18 @@ func TestCheckIndexKey(t *testing.T) {
 			t.Errorf("%s: %q, %v; want %q, %v", what, got, err, want, wantErr)
 		}
 	}
-	check("a database from before the check", "pan_index", k1, IndexKeyUnknown, nil)
+	run("INSERT INTO pan_index VALUES (1)")
+	check("cards, in a database from before the check", "pan_index", k1, "", ErrIndexKeyUnproved)
 	run(pg.KeyCustodySchema)
+	check("cards, and no check yet", "pan_index", k1, "", ErrIndexKeyUnproved)
+	if _, err := s.CheckIndexKey(ctx, "pan_index", k2); !errors.Is(err, ErrIndexKeyUnproved) {
+		t.Errorf("the first look recorded its key: %v", err)
+	}
+	run("TRUNCATE pan_index")
 	check("the first start", "pan_index", k1, IndexKeyRecorded, nil)
 	check("the next", "pan_index", k1, IndexKeyMatches, nil)
+	run("INSERT INTO pan_index VALUES (1)")
+	check("with cards", "pan_index", k1, IndexKeyMatches, nil)
 	check("another key", "pan_index", k2, "", ErrIndexKey)
 	check("the new generation's key", "pan_index_v2", k2, IndexKeyRecorded, nil)
 
@@ -68,7 +76,7 @@ func TestCheckIndexKey(t *testing.T) {
 	// Nor can a role that may only read the table, which is what a service
 	// needs once the check is there.
 	run("DROP ROLE IF EXISTS test_check_index_reader; CREATE ROLE test_check_index_reader LOGIN PASSWORD 'x'")
-	run("GRANT USAGE ON SCHEMA " + schema + " TO test_check_index_reader; GRANT SELECT ON index_key_check TO test_check_index_reader")
+	run("GRANT USAGE ON SCHEMA " + schema + " TO test_check_index_reader; GRANT SELECT ON index_key_check, pan_index TO test_check_index_reader")
 	reader := cfg.Copy()
 	reader.ConnConfig.User, reader.ConnConfig.Password = "test_check_index_reader", "x"
 	readerPool, err := pgxpool.NewWithConfig(ctx, reader)
@@ -82,7 +90,12 @@ func TestCheckIndexKey(t *testing.T) {
 	check("recorded, read by a role that may only read", "pan_index", k2, IndexKeyMatches, nil)
 	check("another key, by that role", "pan_index", k1, "", ErrIndexKey)
 	run("TRUNCATE index_key_check")
-	check("nothing recorded, by that role", "pan_index", k2, IndexKeyUnknown, nil)
+	if _, err := s.CheckIndexKey(ctx, "pan_index", k2); err == nil {
+		t.Error("an empty index whose key could not be recorded was taken")
+	}
+	run("INSERT INTO pan_index VALUES (1)")
+	check("cards and nothing recorded, by that role", "pan_index", k2, "", ErrIndexKeyUnproved)
+	run("TRUNCATE pan_index")
 	readerPool.Close()
 	run("DROP OWNED BY test_check_index_reader; DROP ROLE test_check_index_reader")
 	s = owner
@@ -99,5 +112,7 @@ func TestCheckIndexKey(t *testing.T) {
 	if s, err = New(roPool, Config{Partitions: 8}); err != nil {
 		t.Fatal(err)
 	}
-	check("nothing recorded, on a standby", "pan_index", k2, IndexKeyUnknown, nil)
+	check("empty, on a standby", "pan_index", k2, IndexKeyUnknown, nil)
+	run("INSERT INTO pan_index VALUES (1)")
+	check("cards and nothing recorded, on a standby", "pan_index", k2, "", ErrIndexKeyUnproved)
 }

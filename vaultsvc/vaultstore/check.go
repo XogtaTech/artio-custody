@@ -67,6 +67,22 @@ func (s *Store) bounded(ctx context.Context, f func(pgx.Tx) error) (ok bool, err
 	return err == nil, err
 }
 
+// UnderAny is one of the versions that a row is recorded under, or zero. ok is false when it
+// could not tell in the time it has.
+func (s *Store) UnderAny(ctx context.Context, versions []int) (version int, ok bool, err error) {
+	ok, err = s.bounded(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT dek_version FROM %s WHERE dek_version = ANY($1) LIMIT 1`, s.table), versions).Scan(&version)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("vaultstore: looking for rows under DEKs that are not here: %w", err)
+	}
+	return version, ok, nil
+}
+
 // SampleVersion reads up to five rows recorded under a DEK version. ok is false
 // when it could not in the time it has.
 func (s *Store) SampleVersion(ctx context.Context, version int) (rows []Row, ok bool, err error) {

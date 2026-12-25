@@ -10,6 +10,7 @@ on:
     paths:
       - "keycustody/**"
       - "deploy/testenv/kms.sh"
+      - "tokenizesvc/keyversions/**"
       - ".github/workflows/ranger-kms.yml"
   schedule:
     - cron: "41 4 * * 3"
@@ -26,7 +27,7 @@ jobs:
   ranger:
     name: Ranger KMS (make test-ranger)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +45,14 @@ jobs:
         run: |
           sudo prlimit --pid $$ --memlock=unlimited:unlimited
           make test-ranger
+
+      # A vault moved between it and a real Vault, both ways, every card read back at each
+      # step. Ranger's archives are on this machine by now.
+      - name: make test-kms-switch
+        run: |
+          sudo prlimit --pid $$ --memlock=unlimited:unlimited
+          make dr-up test-kms-switch FROM=vault TO=ranger-kms
+          make dr-up test-kms-switch FROM=ranger-kms TO=vault
 
       - name: Container logs on failure
         if: failure()

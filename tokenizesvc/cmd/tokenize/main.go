@@ -46,6 +46,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/tokenizesvc/api"
 	"github.com/xogtatech/artio-custody/tokenizesvc/batch"
+	"github.com/xogtatech/artio-custody/tokenizesvc/keyversions"
 	"github.com/xogtatech/artio-custody/tokenizesvc/pgstore"
 	"github.com/xogtatech/artio-custody/tokenizesvc/vaultclient"
 	"github.com/xogtatech/artio-ingest/artio-obs"
@@ -106,6 +107,9 @@ func run() error {
 		dualWriteTable = flag.String("dual-write-table", "",
 			"during a rotation, also record assignments in this generation "+
 				"(design section 10.1 step A2)")
+		keyVersion = flag.Int("key-version", 0,
+			"k_index version of the live index; 0 means the one the database has for it, "+
+				"or, until it knows, the only one the HMAC service has")
 		dualWriteKeyVersion = flag.Int("dual-write-key-version", 0,
 			"k_index version for the generation being built; the HMAC service "+
 				"must have it loaded")
@@ -176,6 +180,9 @@ func run() error {
 			math.MaxUint16, *dualWriteKeyVersion)
 	}
 	dualWriteVersion := uint16(*dualWriteKeyVersion)
+	if *keyVersion < 0 || *keyVersion > math.MaxUint16 {
+		return fmt.Errorf("-key-version must be between 0 and %d, got %d", math.MaxUint16, *keyVersion)
+	}
 
 	dbDSN, warn, err := keys.ResolveDSN(keys.TokenizeDSNSource, *dsn, *dsnFile, strict)
 	if err != nil {
@@ -249,6 +256,10 @@ func run() error {
 		return err
 	}
 
+	// Which server this is, before the first row is read from it.
+	if err := store.Begin(ctx); err != nil {
+		return err
+	}
 	watermark, err := store.Watermark(ctx)
 	if err != nil {
 		return err
@@ -261,6 +272,15 @@ func run() error {
 		return fmt.Errorf("opening shards in %s: %w", *shardDir, err)
 	}
 	defer shards.Close()
+
+	// Before one is answered from them, and while nothing but the files is looked at.
+	if err := store.CheckHistory(ctx, shards); err != nil {
+		if errors.Is(err, pgstore.ErrOtherHistory) {
+			return fmt.Errorf("refusing to start: %w. Move the files in %s away, run `tok-shardinit` for that directory, and start again: "+
+				"the index is then read from the database", err, *shardDir)
+		}
+		return err
+	}
 
 	if missing := shards.MissingPartitions(); len(missing) > 0 {
 		log.Warn("some partitions have no shard file; "+
@@ -300,9 +320,24 @@ func run() error {
 		return fmt.Errorf("connecting to the HMAC service: %w", err)
 	}
 	defer hmacClient.Close()
+	// The live index's k_index by its number, and what the service has now for it is what
+	// every answer from here on is held to.
+	liveVersion, err := liveKeyVersion(ctx, pool, uint16(*keyVersion))
+	if err != nil {
+		return err
+	}
+	hmacClient.Use(liveVersion)
+	if err := hmacClient.Check(dualWriteVersion); err != nil {
+		if liveVersion == 0 && errors.Is(err, hmacwire.StatusError{Status: hmacwire.StatusVersion}) {
+			return fmt.Errorf("the HMAC service has more than one k_index, and this database does not know yet which one its index was built with: name it with -key-version: %w", err)
+		}
+		return fmt.Errorf("asking the HMAC service which k_index it holds: %w", err)
+	}
+	liveVersion = hmacClient.Version()
+	hmacClient.Use(liveVersion)
 
 	// Before a card is looked up: the wrong k_index finds none of them.
-	if err := checkIndexKeys(ctx, log, store, hmacClient, *dualWriteTable, dualWriteVersion); err != nil {
+	if err := checkIndexKeys(ctx, log, store, hmacClient, liveVersion, *dualWriteTable, dualWriteVersion); err != nil {
 		return err
 	}
 
@@ -350,9 +385,9 @@ func run() error {
 	}
 	defer apiServer.Close()
 
-	// Readiness: the database and the vault upstream. The HMAC service has
-	// no probe on its socket protocol; a failed hash surfaces on the first
-	// request, and the error metric shows it.
+	// Readiness: the HMAC service, with the k_index it had when this process
+	// began, the database and the vault upstream.
+	rt.Ready.Add("k_index", func(context.Context) error { return hmacClient.Check(dualWriteVersion) })
 	rt.Ready.Add("database", func(ctx context.Context) error { return pool.Ping(ctx) })
 	// Through the vault client, so the probe presents the same estate CA and
 	// client certificate as the traffic it is vouching for. Built by hand with
@@ -433,6 +468,23 @@ func run() error {
 		}
 	}()
 
+	go func() {
+		for {
+			select {
+			case <-compactCtx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+			ctx, cancel := context.WithTimeout(compactCtx, 5*time.Second)
+			err := store.Still(ctx)
+			cancel()
+			if errors.Is(err, pgstore.ErrFailedOver) {
+				errCh <- fmt.Errorf("%w. Started again, it compares its shards with the database there is now", err)
+				return
+			}
+		}
+	}()
+
 	select {
 	case sig := <-stop:
 		log.Info("shutting down", "signal", sig.String())
@@ -458,6 +510,22 @@ func run() error {
 	return shutdownErr
 }
 
+// liveKeyVersion is the k_index version to ask for: the one named, or the one the database
+// has for the live index. Both have to agree if both are there.
+func liveKeyVersion(ctx context.Context, pool *pgxpool.Pool, named uint16) (uint16, error) {
+	known, err := keyversions.OfIndex(ctx, pool, "pan_index")
+	if err != nil {
+		return 0, err
+	}
+	if known == 0 {
+		return named, nil
+	}
+	if named != 0 && int(named) != known {
+		return 0, fmt.Errorf("-key-version is %d, and the live index was built with k_index v%d", named, known)
+	}
+	return uint16(known), nil // #nosec G115 -- recorded from a request, which has 16 bits for it
+}
+
 // hasher is the part of the HMAC client checkIndexKeys uses.
 type hasher interface {
 	SumBatchVersions(dstA, dstB []index.Key, pans [][]byte, keyA, keyB uint16) error
@@ -466,26 +534,36 @@ type hasher interface {
 // checkIndexKeys refuses a k_index the index was not built with, whatever
 // custody it came from: the live index's, and in a rotation the new
 // generation's as well.
-func checkIndexKeys(ctx context.Context, log *slog.Logger, store *pgstore.Store, h hasher, dualTable string, dualVersion uint16) error {
+func checkIndexKeys(ctx context.Context, log *slog.Logger, store *pgstore.Store, h hasher, liveVersion uint16, dualTable string, dualVersion uint16) error {
 	live, dual := make([]index.Key, 1), []index.Key(nil)
 	if dualTable != "" {
 		dual = make([]index.Key, 1)
 	}
-	if err := h.SumBatchVersions(live, dual, [][]byte{index.CheckPAN}, 0, dualVersion); err != nil {
+	if err := h.SumBatchVersions(live, dual, [][]byte{index.CheckPAN}, liveVersion, dualVersion); err != nil {
 		return fmt.Errorf("asking the HMAC service which k_index it holds: %w", err)
 	}
 	for table, value := range map[string][]index.Key{"pan_index": live, dualTable: dual} {
 		if value == nil {
 			continue
 		}
+		version := liveVersion
+		if table != "pan_index" {
+			version = dualVersion
+		}
+		if err := keyversions.Compare(ctx, store.Pool(), keyversions.Index, int(version), value[0][:], true); err != nil {
+			return err
+		}
 		did, err := store.CheckIndexKey(ctx, table, value[0])
 		if err != nil {
 			return err
 		}
-		args := []any{"kind", "k_index", "index", table, "result", string(did)}
+		// It is the index's key. Its number is its own from here on, before any use.
+		if err := keyversions.Record(ctx, store.Pool(), keyversions.Index, int(version), value[0][:], true); err != nil {
+			return err
+		}
+		args := []any{"kind", "k_index", "version", version, "index", table, "result", string(did)}
 		if did == pgstore.IndexKeyUnknown {
-			log.Warn("key check: NOT CHECKED, nothing is recorded to check k_index by; "+
-				"on a primary, apply `tok-schemagen -key-custody` and restart", args...)
+			log.Warn("key check: NOT CHECKED, the index is empty and this is a standby", args...)
 			continue
 		}
 		log.Info("key check: k_index", args...)
@@ -532,6 +610,14 @@ func (c *compactor) watch(ctx context.Context, interval time.Duration) {
 func (c *compactor) run(ctx context.Context, reason string) {
 	n := c.shards.Delta().Len()
 	if n == 0 {
+		return
+	}
+	// The delta is of the server this process began with. Compacted and recorded on another
+	// one, its rows could not be told from that one's any more. AdvanceWatermark has the same
+	// condition, for one that fails over from here on.
+	if err := c.store.Still(ctx); err != nil {
+		c.log.Warn("not compacted. Nothing is lost: the next start reads these mappings from the database, if it has them",
+			"reason", reason, "mappings", n, "detail", err)
 		return
 	}
 	start := time.Now()

@@ -208,6 +208,9 @@ jobs:
           sudo prlimit --pid $$ --memlock=unlimited:unlimited
           make dr-up test-kms
 
+      - name: make test-older-image
+        run: make test-older-image
+
       - name: Container logs on failure
         if: failure()
         run: |
