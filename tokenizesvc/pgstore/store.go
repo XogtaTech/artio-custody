@@ -29,6 +29,9 @@ type Store struct {
 	partitions int
 	table      string
 
+	// indexOID is the index table this store is pinned to, or 0 (PinIndex).
+	indexOID int64
+
 	// skipReplicationGate is set only through AllowUnreplicated. See
 	// replication.go for why it is not a Config field: it should be visible at
 	// the call site that accepts the risk, not buried in a struct literal.
@@ -124,17 +127,22 @@ func (s *Store) Assign(ctx context.Context, batchID int64, assignments []Assignm
 
 	// One statement for the whole batch. unnest turns the arrays into rows, so
 	// this is a single round trip regardless of batch size.
+	//
+	// The comparison of the table with the pinned one is in the statement and not
+	// before it: the insert has the table locked by then, and a rotation's rename
+	// waits for that lock.
 	insertSQL := fmt.Sprintf(`
 		INSERT INTO %s (pan_hmac, token, batch_id)
 		SELECT k, t, $3
 		FROM unnest($1::bytea[], $2::bytea[]) AS a(k, t)
+		WHERE $4::bigint IN (0, '%s'::regclass::oid::bigint)
 		ON CONFLICT (pan_hmac) DO NOTHING
-		RETURNING token_id, pan_hmac, token`, s.table)
+		RETURNING token_id, pan_hmac, token`, s.table, s.table)
 
 	results := make([]Result, 0, len(assignments))
 	seen := make(map[index.Key]struct{}, len(assignments))
 
-	rows, err := s.pool.Query(ctx, insertSQL, keys, tokens, batchID)
+	rows, err := s.pool.Query(ctx, insertSQL, keys, tokens, batchID, s.indexOID)
 	if err != nil {
 		return nil, fmt.Errorf("pgstore: insert batch of %d: %w", len(assignments), err)
 	}
@@ -209,6 +217,9 @@ func (s *Store) Assign(ctx context.Context, batchID int64, assignments []Assignm
 	// — so treat it as corruption rather than as a miss, which would mint a
 	// duplicate token on the retry.
 	if found != len(missing) {
+		if err := s.replacedIndex(ctx); err != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("pgstore: %d keys neither inserted nor found on re-select; "+
 			"the hot table is not behaving as append-only", len(missing)-found)
 	}

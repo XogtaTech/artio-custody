@@ -296,6 +296,11 @@ func (r *Rotator) Build(ctx context.Context, watermark int64) (BuildStats, error
 		}
 		defer shards.abort() // no-op once finish succeeds
 		stats.ShardsPath = r.cfg.ShardDir
+		// What an earlier run loaded is skipped below, and belongs in the shards
+		// all the same. On a first run there is none.
+		if err := r.addLoaded(ctx, watermark, shards); err != nil {
+			return stats, err
+		}
 	}
 
 	var (
@@ -344,6 +349,16 @@ func (r *Rotator) Build(ctx context.Context, watermark int64) (BuildStats, error
 	}
 
 	if shards != nil {
+		// A shard that lacks a row says its card is unknown.
+		var loaded int64
+		if err := r.pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE token_id <= $1`, r.cfg.V2Table), watermark).
+			Scan(&loaded); err != nil {
+			return stats, fmt.Errorf("rotatesvc: counting %s: %w", r.cfg.V2Table, err)
+		}
+		if n := shards.count(); n != loaded {
+			return stats, fmt.Errorf("rotatesvc: the new shards would hold %d mappings and %s has %d up to token_id %d: "+
+				"rows arrived during the pass; run build again", n, r.cfg.V2Table, loaded, watermark)
+		}
 		if err := shards.finish(); err != nil {
 			return stats, err
 		}
@@ -352,6 +367,30 @@ func (r *Rotator) Build(ctx context.Context, watermark int64) (BuildStats, error
 	r.log.Info("phase A: crypto pass complete",
 		"rows", stats.Rows, "duration", stats.Duration)
 	return stats, nil
+}
+
+// addLoaded puts the rows an earlier run loaded into the shards.
+func (r *Rotator) addLoaded(ctx context.Context, watermark int64, shards *shardBuilder) error {
+	rows, err := r.pool.Query(ctx, fmt.Sprintf(`SELECT pan_hmac, token FROM %s WHERE token_id <= $1`, r.cfg.V2Table), watermark)
+	if err != nil {
+		return fmt.Errorf("rotatesvc: reading what was loaded: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rawKey, rawTok []byte
+		if err := rows.Scan(&rawKey, &rawTok); err != nil {
+			return fmt.Errorf("rotatesvc: reading what was loaded: %w", err)
+		}
+		var k index.Key
+		var t token.Token
+		if len(rawKey) != len(k) || len(rawTok) != len(t) {
+			return fmt.Errorf("rotatesvc: a row of %s is not the shape the schema gives it", r.cfg.V2Table)
+		}
+		copy(k[:], rawKey)
+		copy(t[:], rawTok)
+		shards.add(k, t)
+	}
+	return rows.Err()
 }
 
 // buildRange processes one half-open token_id range.

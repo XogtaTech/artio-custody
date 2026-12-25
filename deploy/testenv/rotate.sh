@@ -88,6 +88,9 @@ printf 'K_INDEX_KEYS="%s %s"\n' "${K_INDEX_KEYS:-$K_INDEX_KEY}" "$k2" >> .testen
 ok "k_index now has 2 versions; the live service is still pinned to v1"
 
 say "A2: enable dual-write"
+# A clean stop, as an operator's: tokenize compacts on the way out, which is safe
+# at any step of a rotation (rotation-stops.sh).
+docker stop tok-tokenize >/dev/null
 docker rm -f tok-hmac tok-tokenize >/dev/null
 docker run -d --name tok-hmac "${CA_MOUNT[@]}" --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \
@@ -147,6 +150,7 @@ rotate_net smoke "${VAULT_ARGS[@]}" -k2-version 2 -sample 50 2>&1 \
   | grep -E 'SMOKE' | sed 's/^/   /' || true
 
 say "restart the live stack under k2 alone — as after C5 destroys k1"
+docker stop tok-tokenize >/dev/null
 docker rm -f tok-hmac tok-tokenize >/dev/null
 docker run -d --name tok-hmac "${CA_MOUNT[@]}" --network tok-secrets \
   --cap-add IPC_LOCK --ulimit memlock=-1 -v tok-run:/run/tok -v tok-cred-hmac:/run/secrets:ro \
