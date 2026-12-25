@@ -199,6 +199,12 @@ Authorization: Bearer <workload identity token>
   and nothing is fetched. Gateway replicas need synchronised clocks for
   identity-token expiry; the counters themselves are kept on vaultsvc's
   database clock.
+- **Charges and export approvals are not behind the replication gate** that new
+  cards are behind. Their commits wait for the synchronous standby as PostgreSQL is
+  set up to, and nobody checks that this standby follows. They guard a read, and no
+  card or token is lost with one. A failover can lose the latest: a grant can then
+  reveal that many values again within its window, and an approval that was used can
+  be used once more until it expires.
 - **Refusals** name the term that failed, in `reason`, and the closest grant
   in `grant`: `identity` (401), `no-grant`, `purpose`, `column`, `class`,
   `expired`, `request-limit`, `volume`, `bulk`, `recipient`, `approval`,

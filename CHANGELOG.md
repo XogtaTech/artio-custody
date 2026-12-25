@@ -8,11 +8,9 @@ Earlier releases are described on the GitHub releases page.
 - A vault whose primary was brought back from an older image went on taking cards.
   PostgreSQL confirms a commit once the standby has flushed that far, and a standby with
   newer rows had, so it confirmed tokens that it never records. A synchronous standby now
-  counts once it has replayed up to a position of the primary read after it connected, and
-  not at all if it is ahead. Without one, known cards are still answered and new ones are refused,
-  as they are without a standby, and the reason names the cause. On PostgreSQL 16 the
-  first new card after a restart of the primary can be refused for up to 15 seconds
-  longer than on 17.
+  counts once it has replayed something written after it connected, and not at all if it is
+  ahead. Without one, known cards are still answered and new ones are refused,
+  as they are without a standby, and the reason names the cause.
 - A clean stop of the tokenize service during a `k_index` rotation damaged the
   new generation. Such a stop compacts the delta into the shard files, and:
   - after `rotate build`, it wrote over the shards `rotate swap` was to put in

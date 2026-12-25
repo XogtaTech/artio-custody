@@ -200,9 +200,8 @@ jobs:
       - name: make test-dr
         run: make test-dr
 
-      # On a new pair, as test-dr leaves none.
       - name: make test-older-image
-        run: make dr-down dr-up test-older-image
+        run: make test-older-image
 
       - name: Container logs on failure
         if: failure()
