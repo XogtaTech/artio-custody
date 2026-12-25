@@ -9,7 +9,7 @@ require (
 	github.com/xogtatech/artio-custody/core v1.6.5-0.20261225084306-b94711f83ca1
 	github.com/xogtatech/artio-custody/tokenizesvc v1.6.6-0.20261225084306-b94711f83ca1
 	github.com/xogtatech/artio-keyring/core v1.6.4
-	github.com/xogtatech/artio-keyring/kms v0.0.0-20261225090249-3a9f1443e466
+	github.com/xogtatech/artio-keyring/kms v0.0.0-20261225120022-a4353b616175
 )
 
 require (
