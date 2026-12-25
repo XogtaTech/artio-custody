@@ -611,7 +611,7 @@ func TestSwapRollback(t *testing.T) {
 	if err := r.Swap(ctx, 2*time.Second, 30*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Rollback(ctx, 2*time.Second); err != nil {
+	if err := r.Rollback(ctx, 2*time.Second, nil); err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
 

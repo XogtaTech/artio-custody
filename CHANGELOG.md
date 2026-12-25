@@ -36,6 +36,13 @@ Earlier releases are described on the GitHub releases page.
 - `rotate build`, run again after an interruption, wrote shards with only the rows
   of its last run. They hold every row of the generation, which it now counts.
 
+- **`rotate rollback` gave a card first seen since the swap a second token.** Its
+  row was in the new index alone, so to the old one it was a new card. Rollback now
+  takes those rows back under the old key, in the transaction that renames the tables:
+  give `-k1-version`. Without it, and with such cards, it refuses and changes nothing.
+  A failed rollback leaves the shards and the tables as they were. After one, run
+  `build` again, with a new watermark, before another `swap`.
+
 ### Changed
 - A rotation under way when this is installed has shards under the old name. Run
   `rotate build` again before `rotate swap`, which otherwise refuses.

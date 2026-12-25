@@ -583,11 +583,11 @@ Any of these means no swap, or roll back if already swapped:
 | Unique violation during build | abort in Phase A |
 | DR replication lag above threshold at window open | postpone the window |
 | Rename cannot acquire lock after 5 minutes of retries | roll back pointer flip, abort |
-| Smoke test failure | flip pointer back, rename back |
+| Smoke test failure | flip pointer back, rename back, and take the cards first seen since the swap back under `k1` |
 
 **Rollback deadline: T+50.** Decide by then to leave 10 minutes to reverse inside the window.
 
-Rollback is instant up to Phase C because dual-write keeps v1 complete and current throughout. That is what makes this safe to attempt.
+Rollback is instant up to the swap because dual-write keeps v1 complete and current. After it, new cards go under `k2` alone, so a rollback re-keys those and takes as long as they are many. That is what makes this safe to attempt.
 
 ### Phase C — soak and cleanup
 

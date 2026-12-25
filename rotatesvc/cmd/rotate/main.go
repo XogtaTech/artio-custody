@@ -9,7 +9,7 @@
 //	verify     B3  the gate — counts, checksums, sampled round-trip
 //	swap       B4  promote v2 shards, then rename the tables
 //	smoke      B5  confirm the live generation answers under k2
-//	rollback   abort — put v1 back
+//	rollback   abort — put v1 back, with the cards first seen since the swap
 //	drop-v1    C4  release the retired generation
 //
 // # This process holds both keys
@@ -106,7 +106,9 @@ func run() error {
 		batchSize  = fs.Int("batch-size", 5000, "rows per read and write")
 		shardDir   = fs.String("shard-dir", "", "where to emit the v2 shard generation")
 
-		k2Version   = fs.Int("k2-version", 0, "k_index version to build under; required")
+		k2Version = fs.Int("k2-version", 0, "k_index version to build under; required")
+		k1Version = fs.Int("k1-version", 0,
+			"with rollback: the retired k_index version, to take back under it the cards first seen since the swap")
 		dekVersions = fs.String("dek-versions", "", "comma-separated DEK versions to load for decryption")
 
 		watermark  = fs.Int64("watermark", 0, "token_id boundary from phase A1")
@@ -297,6 +299,19 @@ func run() error {
 		return err
 	}
 
+	// For a rollback alone, and only when there is something to take back.
+	var k1 *keys.Key
+	if phase == "rollback" && *k1Version != 0 {
+		material, err := provider.FetchVersion(ctx, keys.PurposeIndex, *k1Version)
+		if err != nil {
+			return fmt.Errorf("fetching k_index v%d: %w", *k1Version, err)
+		}
+		if k1, err = indexRing.Load(keys.PurposeIndex, *k1Version, material); err != nil {
+			return err
+		}
+		defer k1.Destroy()
+	}
+
 	r, err := rotatesvc.New(cfg, pool, keyset, k2)
 	if err != nil {
 		return err
@@ -387,6 +402,14 @@ func run() error {
 		if !*yes && !confirm("roll back to v1") {
 			return errors.New("aborted")
 		}
+		given, err := r.GivenSinceSwap(ctx)
+		if err != nil {
+			return err
+		}
+		if given > 0 && k1 == nil {
+			return fmt.Errorf("%d cards were first seen since the swap, and their tokens have to go back with them: "+
+				"give -k1-version, the k_index the old index was built with. Nothing has been changed", given)
+		}
 		if *shardDir != "" {
 			release, err := shard.LockGeneration(*shardDir)
 			if err != nil {
@@ -394,10 +417,19 @@ func run() error {
 			}
 			defer release()
 			if err := rotatesvc.RollbackShards(*shardDir, *partitions); err != nil {
-				log.Error("shard rollback failed", "error", err)
+				return fmt.Errorf("shard rollback failed, and the tables were not touched: %w", err)
 			}
 		}
-		return r.Rollback(ctx, *lockTimeout)
+		if err := r.Rollback(ctx, *lockTimeout, k1); err != nil {
+			if *shardDir != "" {
+				log.Warn("putting the new generation's shards back, as the tables stay")
+				if perr := rotatesvc.PromoteShards(*shardDir, *partitions); perr != nil {
+					log.Error("shard promotion failed", "error", perr)
+				}
+			}
+			return err
+		}
+		return nil
 
 	case "drop-v1":
 		// Section 10.1 is emphatic that this is the wrong place to save space.

@@ -152,11 +152,21 @@ after_rollback() {
   build && verify; card; swap || return 0; stop quiet
   must rollback -yes; serve "${K1[@]}"; all_known "rolled back"
   restart; verify && swap && k2; }
+rolled_back_after_use() { # the new key has taken cards of its own by then
+  build && verify; swap || return 0; stop quiet
+  hmac -key-version 2; serve; card; card; stop
+  rotate rollback -yes && bad "rolled back without the key the new cards need"
+  grep -q 'k1-version' "$W/rotate.log" || bad "refused without saying what it needs"
+  serve; all_known "after a refused rollback"; stop quiet
+  must rollback -yes -k1-version 1 || return 0
+  hmac -key-version 1 -dual-write-versions 2; serve "${K1[@]}"; all_known "rolled back"
+  restart; MARK=$("$W/bin/rotate" watermark -dsn-file "$W/dsn" -partitions "$PARTITIONS" 2>/dev/null)
+  build && verify && swap && k2; }
 built_twice() { # an operator runs build again, after a stop or a refused swap
   build; restart; build && verify && swap && k2; }
 
 SCENARIOS=("$@")
-[ $# -gt 0 ] || SCENARIOS=(no_stop before_build during_build after_build after_verify during_swap after_swap after_swap_new_card restarted_on_k1_after_swap after_rollback built_twice)
+[ $# -gt 0 ] || SCENARIOS=(no_stop before_build during_build after_build after_verify during_swap after_swap after_swap_new_card restarted_on_k1_after_swap after_rollback rolled_back_after_use built_twice)
 for s in "${SCENARIOS[@]}"; do
   echo "== $s"; begin; "$s" || true
   [ "$SCENARIO_BAD" = 1 ] || echo "   ok: $NEXT cards, each with its token"
