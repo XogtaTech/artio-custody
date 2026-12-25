@@ -8,10 +8,11 @@ Earlier releases are described on the GitHub releases page.
 - **After a failover that lost rows, or an older database put back, a card could be given
   a token that no vault opens.** The shard files on the tokenize service's machine still
   had the lost rows, and answered from them. `tokenize` now compares the shards with the
-  database when it starts, and refuses shards of another history or another index. Restart
-  it after every failover; one that is running ends by itself within about a second of
-  reaching another primary, for its supervisor to start it. If it refuses, move the shard files away, run `tok-shardinit`
-  and start it: it reads the index from the database.
+  database when it starts, and refuses shards of another history or another index. One
+  that is running asks each second, and before each compaction, whether the server is the
+  one it began with, and ends if not, for systemd to start it: a restart of PostgreSQL
+  costs one restart of `tokenize`. If it refuses the shards, they are made anew
+  ([guide](docs/implementation-guide.md#dr--failover-to-the-standby-site)).
 - A vault whose primary was brought back from an older image went on taking cards.
   PostgreSQL confirms a commit once the standby has flushed that far, and a standby with
   newer rows had, so it confirmed tokens that it never records. A synchronous standby now

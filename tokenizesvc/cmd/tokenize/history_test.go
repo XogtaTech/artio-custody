@@ -92,26 +92,34 @@ func TestShardsAheadOfTheRecordAreTaken(t *testing.T) {
 	}
 }
 
-// A service whose database fails over behind the same address ends, and does not go on
-// answering from rows that can be lost. Here the primary's position in its log goes back,
-// as an older copy's does; a promotion is told by its timeline in the same way.
-func TestARunningServiceSeesAnotherPrimary(t *testing.T) {
-	e := newEstate(t)
-	if _, err := e.pool.Exec(t.Context(), `CREATE TABLE position (at pg_lsn); INSERT INTO position SELECT pg_current_wal_flush_lsn() + 1000000000::numeric;
-		CREATE FUNCTION pg_current_wal_flush_lsn() RETURNS pg_lsn LANGUAGE sql AS 'SELECT at FROM position'`); err != nil {
-		t.Fatal(err)
+// anotherServer makes the estate's database able to say that it was started again.
+func (e *estate) anotherServer() (again func()) {
+	e.t.Helper()
+	sql := func(s string) {
+		e.t.Helper()
+		if _, err := e.pool.Exec(e.t.Context(), s); err != nil {
+			e.t.Fatal(err)
+		}
 	}
+	sql(`CREATE TABLE server_start (at timestamptz); INSERT INTO server_start SELECT pg_catalog.pg_postmaster_start_time();
+		CREATE FUNCTION pg_postmaster_start_time() RETURNS timestamptz LANGUAGE sql AS 'SELECT at FROM server_start'`)
 	e.file("dsn", e.dsn+",pg_catalog") // so that the function is found before PostgreSQL's own
+	return func() { sql("UPDATE server_start SET at = at + interval '1 second'") }
+}
+
+// A service whose database fails over behind the same address ends, and does not go on
+// answering from rows that can be lost.
+func TestARunningServiceSeesAnotherServer(t *testing.T) {
+	e := newEstate(t)
+	again := e.anotherServer()
 	e.hmacsvc()
 	e.vaultsvc()
 	e.start("tokenize", "tokenize service listening", onShards(e, "shards")...)
 	time.Sleep(2500 * time.Millisecond)
 	if _, status := e.ask("/v1/tokenize", "4000000000000002"); status != http.StatusOK {
-		t.Fatalf("it did not stay on the primary it began with:\n%s", e.log("tokenize"))
+		t.Fatalf("it did not stay on the server it began with:\n%s", e.log("tokenize"))
 	}
-	if _, err := e.pool.Exec(t.Context(), "UPDATE position SET at = at - 1000::numeric"); err != nil {
-		t.Fatal(err)
-	}
+	again()
 	ended := make(chan error, 1)
 	cmd := e.up["tokenize"]
 	go func() { ended <- cmd.Wait() }()
@@ -123,5 +131,33 @@ func TestARunningServiceSeesAnotherPrimary(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Errorf("it goes on:\n%s", e.log("tokenize"))
+	}
+}
+
+// Lost rows must not be hidden for good: compacted together with rows that came after the
+// failover, and recorded on the new server, they would pass for its own.
+func TestLostRowsAreNotCompacted(t *testing.T) {
+	e := newEstate(t)
+	again := e.anotherServer()
+	e.hmacsvc()
+	e.vaultsvc()
+	e.start("tokenize", "tokenize service listening", onShards(e, "shards")...)
+	lost, _ := e.ask("/v1/tokenize", "4000000000000002")
+	if _, err := e.pool.Exec(t.Context(), "TRUNCATE pan_index, vault"); err != nil {
+		t.Fatal(err)
+	}
+	again()
+	// In the second it has: a card that the new server has, and a stop, which compacts.
+	if _, status := e.ask("/v1/tokenize", "4000000000000010"); status != http.StatusOK {
+		t.Fatal(e.log("tokenize"))
+	}
+	e.stop("tokenize")
+	var recorded int64
+	if err := e.pool.QueryRow(t.Context(), "SELECT token_id FROM delta_watermark").Scan(&recorded); err != nil || recorded != 0 {
+		t.Errorf("a compaction up to %d was recorded, %v", recorded, err)
+	}
+	e.start("tokenize", "tokenize service listening", onShards(e, "shards")...)
+	if got, status := e.ask("/v1/tokenize", "4000000000000002"); status != http.StatusOK || got[0] == lost[0] {
+		t.Errorf("%d: the card has the token %v again, which no vault has", status, got)
 	}
 }

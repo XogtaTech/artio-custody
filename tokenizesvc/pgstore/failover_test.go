@@ -1,23 +1,26 @@
 package pgstore
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
-func TestAnotherPrimary(t *testing.T) {
-	at := func(timeline string, flushed int64) place { return place{timeline, flushed} }
+func TestAnotherServer(t *testing.T) {
+	noon := time.Now()
+	at := func(after time.Duration, timeline string) server { return server{noon.Add(after), timeline} }
 	for _, c := range []struct {
 		name     string
-		was, now place
-		moved    bool
+		was, now server
+		same     bool
 	}{
-		{"the same", at("00000001", 5), at("00000001", 5), false},
-		{"further on", at("00000001", 5), at("00000001", 9), false},
-		{"promoted", at("00000001", 5), at("00000002", 9), true},
-		{"promoted from behind", at("00000001", 5), at("00000002", 4), true},
-		{"an older copy", at("00000001", 5), at("00000001", 4), true},
-		{"a standby, for now", at("00000001", 5), at("", 0), false},
-		{"a standby that was promoted", at("", 0), at("00000002", 9), false},
+		{"the same", at(0, "00000001"), at(0, "00000001"), true},
+		{"started again", at(0, "00000001"), at(time.Microsecond, "00000001"), false},
+		{"another host, promoted", at(0, "00000001"), at(-time.Hour, "00000002"), false},
+		{"promoted, and by chance started with it", at(0, "00000001"), at(0, "00000002"), false},
+		{"a standby that was promoted under its reader", at(0, ""), at(0, "00000002"), true},
+		{"a standby that was started again", at(0, ""), at(time.Second, ""), false},
 	} {
-		if got := c.was.moved(c.now); got != c.moved {
+		if got := c.now.is(c.was); got != c.same {
 			t.Errorf("%s: %v", c.name, got)
 		}
 	}

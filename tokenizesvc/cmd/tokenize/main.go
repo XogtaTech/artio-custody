@@ -248,8 +248,8 @@ func run() error {
 		return err
 	}
 
-	still, err := store.Follow(ctx)
-	if err != nil {
+	// Which server this is, before the first row is read from it.
+	if err := store.Begin(ctx); err != nil {
 		return err
 	}
 	watermark, err := store.Watermark(ctx)
@@ -452,7 +452,7 @@ func run() error {
 			case <-time.After(time.Second):
 			}
 			ctx, cancel := context.WithTimeout(compactCtx, 5*time.Second)
-			err := still(ctx)
+			err := store.Still(ctx)
 			cancel()
 			if errors.Is(err, pgstore.ErrFailedOver) {
 				errCh <- fmt.Errorf("%w. Started again, it compares its shards with the database there is now", err)
@@ -525,6 +525,14 @@ func (c *compactor) watch(ctx context.Context, interval time.Duration) {
 func (c *compactor) run(ctx context.Context, reason string) {
 	n := c.shards.Delta().Len()
 	if n == 0 {
+		return
+	}
+	// The delta is of the server this process began with. Compacted and recorded on another
+	// one, its rows could not be told from that one's any more. AdvanceWatermark has the same
+	// condition, for one that fails over from here on.
+	if err := c.store.Still(ctx); err != nil {
+		c.log.Warn("not compacted. Nothing is lost: the next start reads these mappings from the database, if it has them",
+			"reason", reason, "mappings", n, "detail", err)
 		return
 	}
 	start := time.Now()
