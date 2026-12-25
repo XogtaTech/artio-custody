@@ -62,7 +62,8 @@ func (s *Store) CheckIndexKey(ctx context.Context, table string, value index.Key
 		return "", fmt.Errorf("%w: %s. Run `rotate prove`, which compares the key of the running hmacsvc with cards and records it "+
 			"(after `tok-schemagen -key-custody`, for a database from before it)", ErrIndexKeyUnproved, table)
 	}
-	_, err = s.pool.Exec(ctx, `INSERT INTO index_key_check (generation, check_hmac) VALUES ($1::regclass::oid, $2) ON CONFLICT DO NOTHING`, table, value[:])
+	_, err = s.pool.Exec(ctx, `INSERT INTO index_key_check (generation, check_hmac) SELECT $1::regclass::oid, $2
+		WHERE NOT EXISTS (SELECT 1 FROM key_version k WHERE k.kind = 'k_index' AND k.check_value = $2 AND k.retired) ON CONFLICT DO NOTHING`, table, value[:])
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "25006" { // read_only_sql_transaction, a standby
 		return IndexKeyUnknown, nil

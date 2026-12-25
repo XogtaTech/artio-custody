@@ -78,26 +78,30 @@ func TestAPoolIsHeldToTheKeysItBeganWith(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		dual   bool
+		before []version
+		named  uint16
 		after  []version
 		refuse bool
 	}{
-		{"the same", false, []version{live, next}, false},
-		{"the same, and one more", false, []version{live, next, {3, 30}}, false},
-		{"another primary", false, []version{next, live}, true},
-		{"another key of the same number", false, []version{{1, 99}, next}, true},
-		{"the next one is another, and is not asked for", false, []version{live, {2, 99}}, false},
-		{"dual: the same", true, []version{live, next}, false},
-		{"dual: another primary", true, []version{next, live}, true},
-		{"dual: the next one is another", true, []version{live, {2, 99}}, true},
+		{"the same", false, []version{live, next}, 1, []version{live, next}, false},
+		{"the same, and one more", false, []version{live, next}, 1, []version{live, next, {3, 30}}, false},
+		{"in another order", false, []version{live, next}, 1, []version{next, live}, false},
+		{"the only one, and another now", false, []version{live}, 0, []version{next}, true},
+		{"another key of the same number", false, []version{live, next}, 1, []version{{1, 99}, next}, true},
+		{"the next one is another, and is not asked for", false, []version{live, next}, 1, []version{live, {2, 99}}, false},
+		{"dual: the same", true, []version{live, next}, 1, []version{live, next}, false},
+		{"dual: in another order", true, []version{live, next}, 1, []version{next, live}, false},
+		{"dual: the next one is another", true, []version{live, next}, 1, []version{live, {2, 99}}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			socket := shortSocket(t)
-			stop := serve(t, socket, live, next)
+			stop := serve(t, socket, c.before...)
 			p, err := hmacwire.DialPool(socket, 3, 5*time.Second)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer p.Close()
+			p.Use(c.named)
 			second := uint16(0)
 			if c.dual {
 				second = 2
@@ -133,7 +137,7 @@ func TestAPoolIsHeldToTheKeysItBeganWith(t *testing.T) {
 			}
 			// The right keys again are not enough: this process has to be started again.
 			stop()
-			stop = serve(t, socket, live, next)
+			stop = serve(t, socket, c.before...)
 			defer stop()
 			if _, _, err := ask(); (err != nil) != c.refuse {
 				t.Errorf("with the first keys again: err = %v", err)
@@ -163,5 +167,31 @@ func TestTheLargestRequest(t *testing.T) {
 	}
 	if err := c.SumBatch(make([]index.Key, len(pans)), pans); !errors.Is(err, hmacwire.ErrTooLarge) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// Of two keys the caller has to say which: a guess would be a second token for every card.
+func TestTwoKeysAndNoneNamed(t *testing.T) {
+	socket := shortSocket(t)
+	defer serve(t, socket, version{4, 10}, version{7, 20})()
+	p, err := hmacwire.DialPool(socket, 1, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	card, dst := [][]byte{[]byte("4111111111111111")}, make([]index.Key, 1)
+	want := hmacwire.StatusError{Status: hmacwire.StatusVersion}
+	for _, v := range []uint16{0, 5} {
+		if err := p.SumBatchVersions(dst, nil, card, v, 0); !errors.Is(err, want) || dst[0] != (index.Key{}) {
+			t.Errorf("v%d: err = %v, %x", v, err, dst[0])
+		}
+	}
+	p.Use(7)
+	if err := p.SumBatch(dst, card); err != nil || p.Version() != 7 {
+		t.Errorf("err = %v, answered by v%d", err, p.Version())
+	}
+	seven := dst[0]
+	if err := p.SumBatchVersions(dst, nil, card, 4, 0); err != nil || dst[0] == seven {
+		t.Errorf("err = %v, or v4 answers as v7 does", err)
 	}
 }

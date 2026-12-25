@@ -80,7 +80,7 @@ func NewClient(conn net.Conn, timeout time.Duration) *Client {
 }
 
 // SumBatch sends a batch of PANs and fills dst with their pan_hmac values under
-// whichever k_index version the service currently considers primary.
+// the k_index version that the pool was told to use, or the only one the service has.
 //
 // dst and pans must be the same length. The PANs are zeroed out of the client's
 // own request buffer before returning; the caller's slices are its own to
@@ -126,6 +126,9 @@ func (c *Client) sum(dstA, dstB []index.Key, pans [][]byte, keyA, keyB uint16) e
 	}
 	if err := c.held.failed(); err != nil {
 		return err
+	}
+	if keyA == 0 {
+		keyA = c.held.version()
 	}
 
 	c.mu.Lock()
@@ -200,6 +203,9 @@ func (c *Client) exchange(dstA, dstB []index.Key, req []byte, keyA, keyB uint16)
 	if err != nil {
 		return err
 	}
+	if status == StatusVersion {
+		return fmt.Errorf("%w: v%d for the index, v%d for the next one, and 0 is none", StatusError{Status: status}, keyA, keyB)
+	}
 	if status != StatusOK {
 		return StatusError{Status: status}
 	}
@@ -213,6 +219,12 @@ func (c *Client) exchange(dstA, dstB []index.Key, req []byte, keyA, keyB uint16)
 	if blocks != wantBlocks {
 		return fmt.Errorf("hmacwire: service returned %d key blocks, want %d", blocks, wantBlocks)
 	}
+
+	gotA, gotB := ResponseVersions(header[:])
+	if gotA == 0 || (keyA != 0 && gotA != keyA) || gotB != keyB {
+		return fmt.Errorf("hmacwire: service answered with k_index v%d and v%d, and was asked for v%d and v%d", gotA, gotB, keyA, keyB)
+	}
+	c.held.answered(gotA)
 
 	need := gotCount * index.Len * blocks
 	if cap(c.respBuf) < need {

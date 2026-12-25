@@ -257,15 +257,20 @@ func TestAnHMACServiceStartedAgainWithAnotherKeyGivesNoSecondToken(t *testing.T)
 		name string
 		// tokenize and hmacsvc as they run before, and hmacsvc as it is started again.
 		tokenize, before, after []string
+		// number1 is the key that has the live one's number then, if it is another.
+		number1 string
+		// has is whether it has the live key then, whichever it calls its own: it answers.
+		has bool
 	}{
 		// A rotation begins by writing the next k_index where the first one is. "The
 		// newest" is then another key for whoever starts.
 		{name: "the newest, once the next version is written"},
 		{name: "a version that is not the live one", before: []string{"-key-version", "1"}, after: []string{"-key-version", "2"}},
 		{name: "in a rotation, without its flags",
-			tokenize: []string{"-dual-write-table", "pan_index_v2", "-dual-write-key-version", "2"},
+			tokenize: []string{"-key-version", "1", "-dual-write-table", "pan_index_v2", "-dual-write-key-version", "2"},
 			before:   []string{"-key-version", "1", "-dual-write-versions", "2"},
-			after:    []string{"-dual-write-versions", "1"}},
+			after:    []string{"-dual-write-versions", "1"}, has: true},
+		{name: "another key of the same number", after: []string{"-key-version", "1"}, number1: strings.Repeat("7", 64)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEstate(t)
@@ -281,7 +286,11 @@ func TestAnHMACServiceStartedAgainWithAnotherKeyGivesNoSecondToken(t *testing.T)
 			}
 			before := e.rows("pan_index")
 
-			e.keys("k_index:1:"+k1, "k_index:2:"+k2, "dek:1:"+dek)
+			first := k1
+			if c.number1 != "" {
+				first = c.number1
+			}
+			e.keys("k_index:1:"+first, "k_index:2:"+k2, "dek:1:"+dek)
 			e.hmacsvc(c.after...)
 			for _, path := range []string{"/v1/tokenize", "/v1/batch/tokenize", "/v1/lookup"} {
 				for range 4 { // more than there are connections
@@ -289,8 +298,8 @@ func TestAnHMACServiceStartedAgainWithAnotherKeyGivesNoSecondToken(t *testing.T)
 					if status == http.StatusOK && !slices.Equal(got, want) {
 						t.Fatalf("%s: the cards had the tokens %v, and now %v", path, want, got)
 					}
-					if status == http.StatusOK {
-						t.Errorf("%s: answered with another k_index", path)
+					if (status == http.StatusOK) != c.has {
+						t.Errorf("%s: %d", path, status)
 					}
 				}
 			}
@@ -298,22 +307,30 @@ func TestAnHMACServiceStartedAgainWithAnotherKeyGivesNoSecondToken(t *testing.T)
 				t.Errorf("%d rows in the index, and there were %d", n, before)
 			}
 
-			// It says so, and goes on saying so when hmacsvc has the right key again: which
-			// key is right is for whoever starts it to have settled.
+			// It says so. When hmacsvc has the live key again this service goes on by itself,
+			// unless it was told another key was the live one: which of the two is right is
+			// then for whoever starts it to have settled.
 			for range 2 {
-				if status, said := e.ready(); status == http.StatusOK || !strings.Contains(said, "k_index") {
+				if status, said := e.ready(); (status == http.StatusOK) != c.has || !strings.Contains(said, "k_index") {
 					t.Errorf("ready: %d %s", status, said)
 				}
+				if c.number1 == "" {
+					break
+				}
+				e.keys("k_index:1:"+k1, "k_index:2:"+k2, "dek:1:"+dek)
 				e.hmacsvc("-key-version", "1", "-dual-write-versions", "2")
 				if got, status := e.ask("/v1/tokenize", cards...); status == http.StatusOK {
 					t.Errorf("answered %v before it was started again", got)
 				}
 			}
-			if !strings.Contains(e.log("tokenize"), "started again with another k_index") {
-				t.Errorf("the log does not say why:\n%s", e.log("tokenize"))
+			if c.number1 != "" {
+				if !strings.Contains(e.log("tokenize"), "started again with another k_index") {
+					t.Errorf("the log does not say why:\n%s", e.log("tokenize"))
+				}
+				e.stop("tokenize")
+				e.tokenize(c.tokenize...)
 			}
-			e.stop("tokenize")
-			e.tokenize(c.tokenize...)
+			e.hmacsvc("-key-version", "1", "-dual-write-versions", "2")
 			if status, said := e.ready(); status != http.StatusOK {
 				t.Errorf("ready: %d %s", status, said)
 			}
@@ -332,7 +349,7 @@ func TestAnotherNextKeyUnderTheSameVersionIsRefused(t *testing.T) {
 	e.keys("k_index:1:"+k1, "k_index:2:"+k2, "dek:1:"+dek)
 	e.hmacsvc("-key-version", "1", "-dual-write-versions", "2")
 	e.vaultsvc()
-	e.tokenize("-dual-write-table", "pan_index_v2", "-dual-write-key-version", "2")
+	e.tokenize("-key-version", "1", "-dual-write-table", "pan_index_v2", "-dual-write-key-version", "2")
 	if _, status := e.ask("/v1/tokenize", "4000000000000002"); status != http.StatusOK {
 		t.Fatalf("%d\n%s", status, e.log("tokenize"))
 	}
@@ -394,7 +411,7 @@ func TestAnInstalledVaultIsProvedAndGoesOn(t *testing.T) {
 		}
 	}
 	prove := func(also ...string) (string, error) {
-		out, err := program(filepath.Join(e.bin, "rotate"), append([]string{"prove", "-dsn-file", filepath.Join(e.dir, "dsn"), "-partitions", "8",
+		out, err := program(filepath.Join(e.bin, "rotate"), append([]string{"prove", "-dev-allow-unreplicated", "-dsn-file", filepath.Join(e.dir, "dsn"), "-partitions", "8",
 			"-key-file", e.file("dek-alone", "dek:1:"+dek+"\n"), "-hmac-socket", filepath.Join(e.dir, "h.sock"), "-dev-allow-unprotected-memory"}, also...)...).CombinedOutput()
 		return string(out), err
 	}
@@ -424,5 +441,5 @@ func TestAnInstalledVaultIsProvedAndGoesOn(t *testing.T) {
 	}
 	e.stop("tokenize")
 	e.hmacsvc("-key-version", "2")
-	refused("not the k_index the index was built with")
+	refused("does not have the k_index version asked for")
 }

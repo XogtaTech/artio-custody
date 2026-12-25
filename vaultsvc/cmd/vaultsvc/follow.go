@@ -84,8 +84,10 @@ func catchHangup() <-chan os.Signal {
 }
 
 // followOnHangup re-reads the DSN file on SIGHUP and moves to the database it
-// names, with the DEKs this process holds. readDSN reads the file.
-func (d *database) followOnHangup(ctx context.Context, hangup <-chan os.Signal, log *slog.Logger, readDSN func() (string, error)) {
+// names, with the DEKs this process holds. readDSN reads the file. compare looks at those
+// DEKs on the new database: a failover that lost rows can bring back ones whose DEK was
+// removed since. It is moved to all the same, and says so.
+func (d *database) followOnHangup(ctx context.Context, hangup <-chan os.Signal, log *slog.Logger, compare func(context.Context) error, readDSN func() (string, error)) {
 	var id string
 	var standby bool
 	unknown := d.pool.QueryRow(ctx, whichDatabase).Scan(&id, &standby)
@@ -110,6 +112,9 @@ func (d *database) followOnHangup(ctx context.Context, hangup <-chan os.Signal, 
 			if err != nil {
 				log.Error("SIGHUP: still on the database there was", "error", err.Error())
 				continue
+			}
+			if err := compare(ctx); err != nil {
+				log.Error("SIGHUP: the DEKs held here are not those of the database there is now", "error", err.Error())
 			}
 			at := d.at.Load()
 			log.Info("SIGHUP: on the database the DSN file names now, with the DEKs this process holds", "host", at.Host, "port", at.Port)

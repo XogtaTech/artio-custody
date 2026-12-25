@@ -9,6 +9,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/index"
 	"github.com/xogtatech/artio-custody/core/keys"
 	"github.com/xogtatech/artio-custody/rotatesvc"
+	"github.com/xogtatech/artio-custody/tokenizesvc/keyversions"
 )
 
 // with is a Hash under a key that is somewhere else.
@@ -37,10 +38,10 @@ func TestProve(t *testing.T) {
 		}
 		return n
 	}
-	if _, err := r.Prove(ctx, "pan_index", 500, with(t, 0x31)); !errors.Is(err, rotatesvc.ErrOtherIndexKey) || recorded() != 0 {
+	if _, err := r.Prove(ctx, "pan_index", 500, with(t, 0x31), one); !errors.Is(err, rotatesvc.ErrOtherIndexKey) || recorded() != 0 {
 		t.Fatalf("another key: %v, %d recorded", err, recorded())
 	}
-	p, err := r.Prove(ctx, "pan_index", 500, with(t, 0x30))
+	p, err := r.Prove(ctx, "pan_index", 500, with(t, 0x30), one)
 	if err != nil || recorded() != 1 || p.Cards < 400 || p.Same != p.Cards {
 		t.Fatalf("%+v, %v, %d recorded", p, err, recorded())
 	}
@@ -48,10 +49,10 @@ func TestProve(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE index_key_check SET check_hmac = '\x000000000000000000000000'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Prove(ctx, "pan_index", 500, with(t, 0x31)); err == nil {
+	if _, err := r.Prove(ctx, "pan_index", 500, with(t, 0x31), one); err == nil {
 		t.Error("another key was proved")
 	}
-	if _, err := r.Prove(ctx, "pan_index", 500, with(t, 0x30)); err != nil {
+	if _, err := r.Prove(ctx, "pan_index", 500, with(t, 0x30), one); err != nil {
 		t.Error(err)
 	}
 	// One card that a service on another key took last: both keys are refused.
@@ -64,11 +65,11 @@ func TestProve(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, fill := range []byte{0x30, 0x31} {
-		if p, err := r.Prove(ctx, "pan_index", 500, with(t, fill)); !errors.Is(err, rotatesvc.ErrOtherIndexKey) {
+		if p, err := r.Prove(ctx, "pan_index", 500, with(t, fill), one); !errors.Is(err, rotatesvc.ErrOtherIndexKey) {
 			t.Errorf("an index of two keys: %+v, %v", p, err)
 		}
 	}
-	if _, err := r.Prove(ctx, "vault", 5, with(t, 0x30)); err == nil {
+	if _, err := r.Prove(ctx, "vault", 5, with(t, 0x30), one); err == nil {
 		t.Error("proved a table that is no index")
 	}
 }
@@ -76,7 +77,7 @@ func TestProve(t *testing.T) {
 // Of an empty index any key is the right one, and it is recorded.
 func TestProveAnEmptyIndex(t *testing.T) {
 	r, _ := newRotator(t, newPool(t), "")
-	if p, err := r.Prove(context.Background(), "pan_index", 10, with(t, 1)); err != nil || p.Cards != 0 {
+	if p, err := r.Prove(context.Background(), "pan_index", 10, with(t, 1), one); err != nil || p.Cards != 0 {
 		t.Errorf("%+v, %v", p, err)
 	}
 }
@@ -103,8 +104,14 @@ func TestBuildProvesWhatIsThere(t *testing.T) {
 	if _, err := pool.Exec(ctx, "TRUNCATE index_key_check"); err != nil {
 		t.Fatal(err)
 	}
-	other, err := rotatesvc.New(rotatesvc.Config{Partitions: partitions}, pool, mustKeyset(t), loadKey(t, keys.PurposeIndex, 2, 0x91))
+	other, err := rotatesvc.New(rotatesvc.Config{Settled: settled, Partitions: partitions}, pool, mustKeyset(t), loadKey(t, keys.PurposeIndex, 2, 0x91))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Build(ctx, w); !errors.Is(err, keyversions.ErrOtherKey) {
+		t.Errorf("another key of this number: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "TRUNCATE key_version"); err != nil { // a database from before it
 		t.Fatal(err)
 	}
 	if _, err := other.Build(ctx, w); !errors.Is(err, rotatesvc.ErrOtherIndexKey) {
@@ -120,7 +127,7 @@ func TestDropTakesTheCheckAlong(t *testing.T) {
 	if _, err := pool.Exec(ctx, "ALTER TABLE pan_index RENAME TO pan_index_v1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Prove(ctx, "pan_index_v1", 10, with(t, 1)); err != nil {
+	if _, err := r.Prove(ctx, "pan_index_v1", 10, with(t, 1), one); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.DropRetiredTable(ctx); err != nil {
@@ -161,7 +168,7 @@ func TestProveMeetsARun(t *testing.T) {
 		}
 	}
 	all := func() (p rotatesvc.Proof, found []rotatesvc.Misplaced, err error) {
-		p, err = r.ProveAll(ctx, "pan_index", right, func(m rotatesvc.Misplaced) error { found = append(found, m); return nil })
+		p, err = r.ProveAll(ctx, "pan_index", right, one, func(m rotatesvc.Misplaced) error { found = append(found, m); return nil })
 		return p, found, err
 	}
 	if p, found, err := all(); err != nil || p.Cards != cards || p.Same != cards || len(found) != 0 {
@@ -170,7 +177,7 @@ func TestProveMeetsARun(t *testing.T) {
 
 	move(1201, cards/rotatesvc.AlongIDs+2)
 	// With no luck from the other two samples: each is one card.
-	if p, err := r.Prove(ctx, "pan_index", 1, right); !errors.Is(err, rotatesvc.ErrOtherIndexKey) {
+	if p, err := r.Prove(ctx, "pan_index", 1, right, one); !errors.Is(err, rotatesvc.ErrOtherIndexKey) {
 		t.Errorf("a run was not met: %+v, %v", p, err)
 	}
 	// One of these cards came again under the right key: it has two tokens.
@@ -189,3 +196,6 @@ func TestProveMeetsARun(t *testing.T) {
 		}
 	}
 }
+
+// one is the number of the key of with.
+func one() int { return 1 }

@@ -495,7 +495,8 @@ func TestDEKRotation(t *testing.T) {
 	}
 
 	stats, err := v.Rotate(ctx, "rotation-operator", vaultsvc.RotateOptions{
-		From: 1, To: 2, BatchSize: 128, Workers: 4,
+		Settled: settled,
+		From:    1, To: 2, BatchSize: 128, Workers: 4,
 	})
 	if err != nil {
 		t.Fatalf("Rotate: %v", err)
@@ -539,14 +540,16 @@ func TestRotationIsResumable(t *testing.T) {
 
 	// First pass over one quarter of the token space.
 	if _, err := v.Rotate(ctx, "op", vaultsvc.RotateOptions{
-		From: 1, To: 2, BatchSize: 32, Workers: 1,
+		Settled: settled,
+		From:    1, To: 2, BatchSize: 32, Workers: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// Second pass finds nothing left under v1 and must be a no-op, not an
 	// error and not a double re-encrypt.
 	stats, err := v.Rotate(ctx, "op", vaultsvc.RotateOptions{
-		From: 1, To: 2, BatchSize: 32, Workers: 2,
+		Settled: settled,
+		From:    1, To: 2, BatchSize: 32, Workers: 2,
 	})
 	if err != nil {
 		t.Fatalf("second pass: %v", err)
@@ -575,7 +578,7 @@ func TestVerifyVersionAfterRotation(t *testing.T) {
 	ctx := context.Background()
 	tokens, _ := storeN(t, v, 200)
 
-	if _, err := v.Rotate(ctx, "op", vaultsvc.RotateOptions{From: 1, To: 2, BatchSize: 64, Workers: 2}); err != nil {
+	if _, err := v.Rotate(ctx, "op", vaultsvc.RotateOptions{Settled: settled, From: 1, To: 2, BatchSize: 64, Workers: 2}); err != nil {
 		t.Fatal(err)
 	}
 	n, err := v.VerifyVersion(ctx, "op", 2, 50)
@@ -602,7 +605,7 @@ func TestVerifyVersionAfterRotation(t *testing.T) {
 	bad := rows[0]
 	bad.CT = append([]byte(nil), bad.CT...)
 	bad.CT[0] ^= 0xff
-	if err := store.Rewrite(ctx, []vaultstore.Row{bad}); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE vault SET pan_ct = $1 WHERE token = $2`, bad.CT, bad.Token[:]); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := v.VerifyVersion(ctx, "op", 2, 1000); err == nil {
@@ -1420,3 +1423,6 @@ func TestBulkExportCeilingIsMaxRowsBulk(t *testing.T) {
 		t.Errorf("no capability: %v", err)
 	}
 }
+
+// settled is a standby that confirms commits and will have them after a failover.
+func settled(context.Context) error { return nil }

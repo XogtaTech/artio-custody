@@ -228,10 +228,18 @@ func moveShards(dir string, partitions int, from, aside string, done bool) error
 // files are rebuildable from Postgres in about 20 minutes if that turns out to
 // have been premature.
 func DropRetainedShards(dir string, partitions int) error {
-	for p := 0; p < partitions; p++ {
-		old := shard.ShardPath(dir, p, partitions) + oldSuffix
-		if err := os.Remove(old); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("rotatesvc: dropping retained v1 shard %d: %w", p, err)
+	return dropShards(dir, partitions, oldSuffix)
+}
+
+// DropNextShards removes what a build wrote, for a rotation that is abandoned.
+func DropNextShards(dir string, partitions int) error {
+	return dropShards(dir, partitions, nextSuffix)
+}
+
+func dropShards(dir string, partitions int, suffix string) error {
+	for p := range partitions {
+		if err := os.Remove(shard.ShardPath(dir, p, partitions) + suffix); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("rotatesvc: dropping shard %d%s: %w", p, suffix, err)
 		}
 	}
 	return nil

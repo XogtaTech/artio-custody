@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -76,7 +77,6 @@ type Server struct {
 	cfg     Config
 	keys    map[int]*keys.Key
 	hashers map[int]*index.Hasher
-	primary int
 	log     *slog.Logger
 
 	listener net.Listener
@@ -95,9 +95,8 @@ type Server struct {
 // them after applying memory hygiene, and destroys them on shutdown, which is
 // what makes the short key window in section 11 visible in one place.
 //
-// The first key is the primary — the version a request
-// that names no version is hashed under. Any others are additional generations
-// for rotation dual-write.
+// A request that names no version is answered only while there is one key. With another
+// one, for a rotation or in a key set, the caller has to say which.
 func New(cfg Config, keyList ...*keys.Key) (*Server, error) {
 	cfg.setDefaults()
 
@@ -112,7 +111,6 @@ func New(cfg Config, keyList ...*keys.Key) (*Server, error) {
 		cfg:     cfg,
 		keys:    make(map[int]*keys.Key, len(keyList)),
 		hashers: make(map[int]*index.Hasher, len(keyList)),
-		primary: keyList[0].Version(),
 		log:     cfg.Logger,
 		sem:     make(chan struct{}, cfg.MaxConnections),
 		conns:   make(map[net.Conn]struct{}),
@@ -124,6 +122,9 @@ func New(cfg Config, keyList ...*keys.Key) (*Server, error) {
 		if key.Purpose() != keys.PurposeIndex {
 			return nil, fmt.Errorf("hmacsvc: needs %q, was given %q",
 				keys.PurposeIndex, key.Purpose())
+		}
+		if key.Version() < 1 || key.Version() > math.MaxUint16 {
+			return nil, fmt.Errorf("hmacsvc: k_index v%d does not fit a request, which has 16 bits for it", key.Version())
 		}
 		if _, dup := s.keys[key.Version()]; dup {
 			return nil, fmt.Errorf("hmacsvc: k_index v%d supplied twice", key.Version())
@@ -148,14 +149,16 @@ func (s *Server) Versions() []int {
 	return out
 }
 
-// hasherFor resolves a requested version, treating zero as the primary.
-func (s *Server) hasherFor(version uint16) (*index.Hasher, bool) {
-	if version == 0 {
-		h, ok := s.hashers[s.primary]
-		return h, ok
+// versionFor is the version a request is answered under, or zero for none: zero stands
+// for the only one there is.
+func (s *Server) versionFor(version uint16) uint16 {
+	if version == 0 && len(s.hashers) == 1 {
+		return uint16(s.Versions()[0]) // #nosec G115 -- New refuses a version that does not fit
 	}
-	h, ok := s.hashers[int(version)]
-	return h, ok
+	if s.hashers[int(version)] == nil {
+		return 0
+	}
+	return version
 }
 
 // Listen binds the unix socket.
@@ -198,8 +201,7 @@ func (s *Server) Listen() error {
 	s.log.Info("hmac service listening",
 		"socket", s.cfg.SocketPath,
 		"k_index_versions", s.Versions(),
-		"primary_version", s.primary,
-		"key_locked", s.keys[s.primary].Locked())
+		"key_locked", s.keys[s.Versions()[0]].Locked())
 	return nil
 }
 
@@ -274,15 +276,6 @@ func (s *Server) handle(conn net.Conn) {
 	for v, h := range s.hashers {
 		clones[v] = h.Clone()
 	}
-	hasherFor := func(version uint16) (*index.Hasher, bool) {
-		if version == 0 {
-			h, ok := clones[s.primary]
-			return h, ok
-		}
-		h, ok := clones[int(version)]
-		return h, ok
-	}
-
 	var (
 		header  [hmacwire.RequestHeaderLen]byte
 		reqBuf  []byte
@@ -340,26 +333,19 @@ func (s *Server) handle(conn net.Conn) {
 			continue
 		}
 
-		hasherA, okA := hasherFor(keyA)
-		if !okA {
-			s.log.Warn("request named an unloaded k_index version", "version", keyA)
+		askedA := keyA
+		keyA = s.versionFor(keyA)
+		if keyA == 0 || (keyB != 0 && s.versionFor(keyB) == 0) {
+			s.log.Warn("no such k_index version here, or none named where there are more than one", "asked", askedA, "second", keyB, "here", s.Versions())
 			clear(reqBuf)
-			if !s.respond(conn, respBuf, hmacwire.StatusBadRequest) {
+			if !s.respond(conn, respBuf, hmacwire.StatusVersion) {
 				return
 			}
 			continue
 		}
-		var hasherB *index.Hasher
+		hasherA, hasherB := clones[int(keyA)], (*index.Hasher)(nil)
 		if keyB != 0 {
-			var okB bool
-			if hasherB, okB = hasherFor(keyB); !okB {
-				s.log.Warn("request named an unloaded k_index version", "version", keyB)
-				clear(reqBuf)
-				if !s.respond(conn, respBuf, hmacwire.StatusBadRequest) {
-					return
-				}
-				continue
-			}
+			hasherB = clones[int(keyB)]
 		}
 
 		if cap(keyBuf) < count {
@@ -388,9 +374,9 @@ func (s *Server) handle(conn net.Conn) {
 		pans = pans[:0]
 
 		if hasherB != nil {
-			respBuf = hmacwire.EncodeResponse(respBuf, hmacwire.StatusOK, keyBuf, keyBufB)
+			respBuf = hmacwire.EncodeResponse(respBuf, hmacwire.StatusOK, keyA, keyB, keyBuf, keyBufB)
 		} else {
-			respBuf = hmacwire.EncodeResponse(respBuf, hmacwire.StatusOK, keyBuf)
+			respBuf = hmacwire.EncodeResponse(respBuf, hmacwire.StatusOK, keyA, 0, keyBuf)
 		}
 		if err := hmacwire.WriteFrame(conn, respBuf); err != nil {
 			s.log.Debug("write response", "error", err)
@@ -401,7 +387,7 @@ func (s *Server) handle(conn net.Conn) {
 
 // respond writes a status-only frame. Returns false if the write failed.
 func (s *Server) respond(conn net.Conn, buf []byte, status uint32) bool {
-	frame := hmacwire.EncodeResponse(buf, status)
+	frame := hmacwire.EncodeResponse(buf, status, 0, 0)
 	return hmacwire.WriteFrame(conn, frame) == nil
 }
 

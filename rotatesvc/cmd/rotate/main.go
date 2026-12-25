@@ -50,6 +50,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/tlsconf"
 	"github.com/xogtatech/artio-custody/keycustody"
 	"github.com/xogtatech/artio-custody/rotatesvc"
+	"github.com/xogtatech/artio-custody/tokenizesvc/pgstore"
 	"github.com/xogtatech/artio-keyring/core/hygiene"
 )
 
@@ -79,6 +80,7 @@ phases:
   smoke       B5  confirm the live generation answers under k2
   rollback        abort a swap and put v1 back
   drop-v1     C4  drop the retired generation
+  abandon         give up a rotation before its swap: drop the next generation
   prove           compare the k_index of the running hmacsvc with cards, and record it
                   for an index that has none (-hmac-socket); it holds the DEK alone
 
@@ -116,7 +118,8 @@ func run() error {
 
 		k2Version = fs.Int("k2-version", 0, "k_index version to build under; required")
 		k1Version = fs.Int("k1-version", 0,
-			"with rollback: the retired k_index version, to take back under it the cards first seen since the swap")
+			"with rollback: the retired k_index version, to take back under it the cards first seen since the swap; "+
+				"with prove: the live index's, if the hmacsvc has more than one")
 		dekVersions = fs.String("dek-versions", "", "comma-separated DEK versions to load for decryption")
 
 		watermark  = fs.Int64("watermark", 0, "token_id boundary from phase A1")
@@ -160,7 +163,13 @@ func run() error {
 		allowLoopbackHTTP = fs.Bool(tlsconf.AllowLoopbackHTTPFlag, false, tlsconf.AllowLoopbackHTTPUsage)
 		yes               = fs.Bool("yes", false, "skip the confirmation prompt for destructive phases")
 	)
-	custody := keycustody.Register(fs, keys.PurposeIndex, keys.PurposeDEK)
+	allowUnreplicated := fs.Bool("dev-allow-unreplicated", false,
+		"change the index without a confirmed synchronous standby — development and tests only")
+	purposes := []keys.Purpose{keys.PurposeIndex, keys.PurposeDEK}
+	if phase == "prove" { // it asks hmacsvc for what k_index makes of a card, and never has it
+		purposes = []keys.Purpose{keys.PurposeDEK}
+	}
+	custody := keycustody.Register(fs, purposes...)
 	fs.Parse(os.Args[2:])
 	// Refused before anything is opened: Vault's certificate is always verified.
 	if err := keys.CheckVaultSkipVerifyEnv(); err != nil {
@@ -202,7 +211,16 @@ func run() error {
 	}
 	defer pool.Close()
 
+	gate, err := pgstore.New(pool, pgstore.Config{Partitions: *partitions})
+	if err != nil {
+		return err
+	}
+	if *allowUnreplicated {
+		log.Warn("replication gate disabled — a failover can undo any step of this rotation")
+		gate = gate.AllowUnreplicated()
+	}
 	cfg := rotatesvc.Config{
+		Settled: gate.RequireSynchronousReplication,
 		V1Table: *v1Table, V2Table: *v2Table, VaultTable: *vaultTable,
 		Partitions: *partitions, Workers: *workers, BatchSize: *batchSize,
 		ShardDir: *shardDir, Logger: log,
@@ -226,6 +244,36 @@ func run() error {
 		log.Info("A1: watermark recorded — everything above this must be covered "+
 			"by dual-write until the final catch-up", "watermark", w)
 		return nil
+	case "abandon":
+		r, err := rotatesvc.New(cfg, pool, mustDummyKeyset(), mustDummyK2())
+		if err != nil {
+			return err
+		}
+		defer r.Destroy()
+		if err := r.CanAbandon(ctx); err != nil {
+			return err
+		}
+		if err := cfg.Settled(ctx); err != nil {
+			return err
+		}
+		if !*yes && !confirm("drop the next generation, "+*v2Table) {
+			return errors.New("aborted")
+		}
+		// The shards first: without them a swap is refused, and this can be run again.
+		if *shardDir != "" {
+			release, err := shard.LockGeneration(*shardDir)
+			if err != nil {
+				return err
+			}
+			defer release()
+			if err := shard.CheckSettled(*shardDir); err != nil {
+				return fmt.Errorf("nothing has been dropped: %w", err)
+			}
+			if err := rotatesvc.DropNextShards(*shardDir, *partitions); err != nil {
+				return err
+			}
+		}
+		return r.Abandon(ctx, *lockTimeout)
 	}
 
 	// Everything below needs real keys.
@@ -283,6 +331,12 @@ func run() error {
 	var dekKeys []*keys.Key
 	versions := parseVersions(*dekVersions)
 	if len(versions) == 0 {
+		// Every one in a key set: a row can be under any of them.
+		if versions, err = keycustody.Versions(keysCtx, provider, keys.PurposeDEK); err != nil {
+			return err
+		}
+	}
+	if len(versions) == 0 {
 		v, material, err := provider.Fetch(keysCtx, keys.PurposeDEK)
 		if err != nil {
 			return fmt.Errorf("fetching DEK: %w", err)
@@ -311,7 +365,7 @@ func run() error {
 
 	if phase == "prove" {
 		closeCustody()
-		return prove(ctx, log, cfg, pool, keyset, *hmacSocket, *k2Version, *sampleSize, *proveAll, *list)
+		return prove(ctx, log, cfg, pool, keyset, *hmacSocket, *k1Version, *k2Version, *sampleSize, *proveAll, *list)
 	}
 
 	indexRing, err := keys.NewRing(keys.PurposeIndex, report.Supported)
@@ -373,6 +427,9 @@ func run() error {
 				return nil
 			}
 			return change()
+		}
+		if err := cfg.Settled(ctx); err != nil {
+			return fmt.Errorf("nothing has been changed: %w", err)
 		}
 		if *shardDir == "" {
 			return tables()
@@ -529,6 +586,9 @@ func run() error {
 			if err := shard.CheckSettled(*shardDir); err != nil {
 				return fmt.Errorf("nothing has been dropped: %w", err)
 			}
+			if err := cfg.Settled(ctx); err != nil {
+				return fmt.Errorf("nothing has been dropped: %w", err)
+			}
 			if err := rotatesvc.DropRetainedShards(*shardDir, *partitions); err != nil {
 				return err
 			}
@@ -543,40 +603,41 @@ func run() error {
 
 // prove has the running hmacsvc's k_index compared with cards of the live index, or with
 // those of the next one for a version that is named. This process never has that key.
-func prove(ctx context.Context, log *slog.Logger, cfg rotatesvc.Config, pool *pgxpool.Pool, dek *rotatesvc.Keyset, socket string, version, n int, all, list bool) error {
+func prove(ctx context.Context, log *slog.Logger, cfg rotatesvc.Config, pool *pgxpool.Pool, dek *rotatesvc.Keyset, socket string, live, next, n int, all, list bool) error {
 	if socket == "" {
 		return errors.New("-hmac-socket is required: it is the running hmacsvc's key that is proved")
 	}
 	if list && !all {
 		return errors.New("-misplaced is for prove -all, which reads every card")
 	}
+	version, table := live, cfg.V1Table
+	if next != 0 {
+		version, table = next, cfg.V2Table
+	}
 	if version < 0 || version > math.MaxUint16 {
-		return errors.New("-k2-version is not a version")
+		return errors.New("-k1-version or -k2-version is not a version")
 	}
 	r, err := rotatesvc.New(cfg, pool, dek, mustDummyK2())
 	if err != nil {
 		return err
 	}
 	defer func() { _ = r.Destroy() }()
-	c, err := hmacwire.Dial(socket, 30*time.Second)
+	c, err := hmacwire.DialPool(socket, 1, 30*time.Second)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-	table := cfg.V1Table
-	if version != 0 {
-		table = cfg.V2Table
-	}
 	hash := func(pans [][]byte) ([]index.Key, error) {
 		out := make([]index.Key, len(pans))
 		return out, c.SumBatchVersions(out, nil, pans, uint16(version), 0) // #nosec G115 -- checked above
 	}
+	used := func() int { return int(c.Version()) }
 	var rows int64
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM "+table).Scan(&rows); err != nil {
 		return err
 	}
 	if !all {
-		p, err := r.Prove(ctx, table, n, hash)
+		p, err := r.Prove(ctx, table, n, hash, used)
 		if err != nil {
 			return err
 		}
@@ -588,12 +649,12 @@ func prove(ctx context.Context, log *slog.Logger, cfg rotatesvc.Config, pool *pg
 		}
 		return nil
 	}
-	return proveAll(ctx, log, r, table, hash, list)
+	return proveAll(ctx, log, r, table, hash, used, list)
 }
 
 // proveAll compares every card, and says what is under another key: how much, from which
 // row to which, and how many cards have a token under each.
-func proveAll(ctx context.Context, log *slog.Logger, r *rotatesvc.Rotator, table string, hash rotatesvc.Hash, list bool) error {
+func proveAll(ctx context.Context, log *slog.Logger, r *rotatesvc.Rotator, table string, hash rotatesvc.Hash, used rotatesvc.Version, list bool) error {
 	rows, said := io.Discard, io.Writer(os.Stdout)
 	if list {
 		rows, said = os.Stdout, os.Stderr // what is printed can be kept in a file
@@ -601,7 +662,7 @@ func proveAll(ctx context.Context, log *slog.Logger, r *rotatesvc.Rotator, table
 	}
 	var first, last rotatesvc.Row
 	misplaced, twice := 0, 0
-	p, err := r.ProveAll(ctx, table, hash, func(m rotatesvc.Misplaced) error {
+	p, err := r.ProveAll(ctx, table, hash, used, func(m rotatesvc.Misplaced) error {
 		if misplaced++; misplaced == 1 {
 			first = m.Row
 		}

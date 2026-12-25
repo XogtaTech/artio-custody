@@ -9,6 +9,7 @@ import (
 	"github.com/xogtatech/artio-custody/core/index"
 	"github.com/xogtatech/artio-custody/core/pan"
 	"github.com/xogtatech/artio-custody/core/token"
+	"github.com/xogtatech/artio-custody/tokenizesvc/keyversions"
 )
 
 // ErrOtherIndexKey means cards in an index are not where the k_index would put them.
@@ -25,6 +26,9 @@ type Proof struct{ Cards, Same int }
 // many of all ids is always met.
 const AlongIDs = 512
 
+// Version is the number of the key that a Hash used, asked for after it.
+type Version func() int
+
 // Prove compares a k_index with cards of an index, and records its check value once all
 // of them are where it puts them. It is how a database gets the check that has cards and
 // none: one from before the check, or one that was dumped and restored, whose tables have
@@ -36,7 +40,7 @@ const AlongIDs = 512
 // other card is under another key it does not show: fewer than a sample meets can be, and
 // ProveAll reads them all. Some that are right and some that are not is an index of two
 // keys: it can have cards with two tokens, and nothing is recorded.
-func (r *Rotator) Prove(ctx context.Context, table string, n int, hash Hash) (Proof, error) {
+func (r *Rotator) Prove(ctx context.Context, table string, n int, hash Hash, version Version) (Proof, error) {
 	var p Proof
 	if err := r.isIndex(table); err != nil {
 		return p, err
@@ -62,7 +66,7 @@ func (r *Rotator) Prove(ctx context.Context, table string, n int, hash Hash) (Pr
 	if err != nil {
 		return p, err
 	}
-	return p, r.record(ctx, table, p, check)
+	return p, r.record(ctx, table, p, version(), check)
 }
 
 // Misplaced is a row that is not where the k_index puts its card: it was written under
@@ -81,7 +85,7 @@ type Row struct {
 
 // ProveAll is Prove with every card there is. found is called with each that is misplaced,
 // in the order they were written. It reads the vault too, and takes as long as a build.
-func (r *Rotator) ProveAll(ctx context.Context, table string, hash Hash, found func(Misplaced) error) (Proof, error) {
+func (r *Rotator) ProveAll(ctx context.Context, table string, hash Hash, version Version, found func(Misplaced) error) (Proof, error) {
 	var p Proof
 	if err := r.isIndex(table); err != nil {
 		return p, err
@@ -105,7 +109,7 @@ func (r *Rotator) ProveAll(ctx context.Context, table string, hash Hash, found f
 			return p, err
 		}
 	}
-	return p, r.record(ctx, table, p, check)
+	return p, r.record(ctx, table, p, version(), check)
 }
 
 func (r *Rotator) isIndex(table string) error {
@@ -225,8 +229,8 @@ func (r *Rotator) report(ctx context.Context, table string, wrong []misplaced, f
 	return rows.Err()
 }
 
-// record writes the check of a key that is proved.
-func (r *Rotator) record(ctx context.Context, table string, p Proof, check index.Key) error {
+// record writes the check of a key that is proved, and that its number is this key's.
+func (r *Rotator) record(ctx context.Context, table string, p Proof, version int, check index.Key) error {
 	switch {
 	case p.Same == p.Cards:
 	case p.Same == 0:
@@ -235,9 +239,20 @@ func (r *Rotator) record(ctx context.Context, table string, p Proof, check index
 		return fmt.Errorf("%w alone: it puts %d of %d cards of %s elsewhere. The index has cards under two keys, and such a card can have two tokens",
 			ErrOtherIndexKey, p.Cards-p.Same, p.Cards, table)
 	}
-	if _, err := r.pool.Exec(ctx, `INSERT INTO index_key_check (generation, check_hmac) VALUES ($1::regclass::oid, $2)
-		ON CONFLICT (generation) DO UPDATE SET check_hmac = EXCLUDED.check_hmac, recorded_at = now()`, table, check[:]); err != nil {
+	if err := r.settled(ctx); err != nil {
+		return err
+	}
+	if err := keyversions.Record(ctx, r.pool, keyversions.Index, version, check[:], true); err != nil {
+		return err
+	}
+	tag, err := r.pool.Exec(ctx, `INSERT INTO index_key_check (generation, check_hmac) SELECT $1::regclass::oid, $2
+		WHERE NOT EXISTS (SELECT 1 FROM key_version k WHERE k.kind = 'k_index' AND k.check_value = $2 AND k.retired)
+		ON CONFLICT (generation) DO UPDATE SET check_hmac = EXCLUDED.check_hmac, recorded_at = now()`, table, check[:])
+	if err != nil {
 		return fmt.Errorf("rotatesvc: recording the check (a database from before it needs `tok-schemagen -key-custody`): %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: the k_index of %s", keyversions.ErrRetired, table)
 	}
 	return nil
 }
