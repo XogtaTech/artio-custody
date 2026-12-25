@@ -175,7 +175,7 @@ func TestLargeBatch(t *testing.T) {
 	}
 	defer c.Close()
 
-	const n = hmacwire.MaxBatch
+	const n = hmacwire.MaxPANs
 	pans := make([][]byte, n)
 	for i := range pans {
 		pans[i] = []byte(fmt.Sprintf("4%015d", i))

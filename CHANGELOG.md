@@ -11,6 +11,20 @@ Earlier releases are described on the GitHub releases page.
   counts once it has replayed something written after it connected, and not at all if it is
   ahead. Without one, known cards are still answered and new ones are refused,
   as they are without a standby, and the reason names the cause.
+- **A card could get a second token when `hmacsvc` was started again under a running
+  `tokenize`.** `hmacsvc` without `-key-version` serves the newest `k_index`. Once a
+  rotation had written the next version, any restart of it served that one, and the
+  tokenize service, which reconnects by itself, was not told: every known card looked
+  new and got another token. The same happened with a `-key-version` other than the
+  live one. Each request now carries a number that is no card, and the answer is taken
+  only if `hmacsvc` has the keys it had when the tokenize service began, both of them in
+  a dual write. On a mismatch nothing is looked up or tokenized, `/ready` names
+  `k_index`, and the tokenize service has to be started again.
+  **On v1.6.5 and before, start `hmacsvc` with `-key-version` and the live version,
+  before the next one is written to Vault** (its log has it as `primary_version`; 1 if
+  `k_index` was never rotated). It is right to do so on every version: a tokenize
+  service that starts when `hmacsvc` has the wrong key already cannot know it.
+  `rotate build` stops at a card that has two tokens.
 - A clean stop of the tokenize service during a `k_index` rotation damaged the
   new generation. Such a stop compacts the delta into the shard files, and:
   - after `rotate build`, it wrote over the shards `rotate swap` was to put in
