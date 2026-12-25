@@ -292,7 +292,8 @@ func run() error {
 	}
 
 	if *rotateDEK {
-		return rotate(ctx, log, vault, keyset, rotateRun{
+		// Not under the deadline of the start: this takes as long as the vault is large.
+		return rotate(context.Background(), log, vault, keyset, rotateRun{
 			from: *rotateFrom, operator: *rotateOperator,
 			workers: *rotateWorkers, batch: *rotateBatch, verify: *rotateVerify,
 		})
