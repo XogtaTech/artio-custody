@@ -59,29 +59,31 @@ func run(dir string, partitions int, watermark int64) error {
 	if partitions < 1 {
 		return fmt.Errorf("-partitions must be at least 1, got %d", partitions)
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("creating %s: %w", dir, err)
+	d, err := shard.MakeDir(dir)
+	if err != nil {
+		return err
 	}
+	defer func() { _ = d.Close() }()
 
-	if err := shard.CheckSettled(dir); err != nil {
+	if err := d.CheckSettled(); err != nil {
 		return err
 	}
 
 	created, skipped := 0, 0
 	for p := 0; p < partitions; p++ {
-		path := shard.ShardPath(dir, p, partitions)
+		name := shard.ShardName(p, partitions)
 
 		// Never overwrite. A populated shard replaced by an empty one loses
 		// every mapping it held, and the delta will not cover them — the
 		// watermark says they were already compacted.
-		if _, err := os.Stat(path); err == nil {
+		if there, err := d.Has(name); err != nil {
+			return err
+		} else if there {
 			skipped++
 			continue
-		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("checking %s: %w", path, err)
 		}
 
-		w, err := shard.Create(path, shard.CreateOptions{
+		w, err := d.Create(name, shard.CreateOptions{
 			Partition:  p,
 			Partitions: partitions,
 			Watermark:  watermark,

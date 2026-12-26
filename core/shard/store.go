@@ -121,7 +121,12 @@ func OpenStore(dir string, delta *Delta) (*Store, error) {
 
 // ShardPath returns the conventional filename for a partition.
 func ShardPath(dir string, partition, partitions int) string {
-	return filepath.Join(dir, fmt.Sprintf("shard-%03d-of-%03d.dat", partition, partitions))
+	return filepath.Join(dir, ShardName(partition, partitions))
+}
+
+// ShardName is that name without the directory.
+func ShardName(partition, partitions int) string {
+	return fmt.Sprintf("shard-%03d-of-%03d.dat", partition, partitions)
 }
 
 // Partitions reports the partition count the store is built for.

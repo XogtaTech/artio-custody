@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 // ErrReplaced means the shard files are not the ones this store was opened from:
@@ -25,6 +24,18 @@ var ErrLocked = errors.New("shard: a rotation has the shard directory")
 // however it ends. release may be called again.
 func LockGeneration(dir string) (release func(), err error) { return lockDir(dir, true) }
 
+// LockGeneration is that for a directory that is open.
+func (d *Dir) LockGeneration() (release func(), err error) { return d.lock(true) }
+
+// lockDir locks a directory for as long as release is not called.
+func lockDir(dir string, wait bool) (release func(), err error) {
+	err = with(dir, func(d *Dir) error {
+		release, err = d.lock(wait)
+		return err
+	})
+	return release, err
+}
+
 // movingFile is in the shard directory while its files and the index table may be of
 // different generations. Unlike the lock it outlives a rotation that was killed.
 const movingFile = "generation.moving"
@@ -38,27 +49,33 @@ var ErrMoving = errors.New("shard: a swap or a rollback was cut short, and the s
 // MarkMoving records that the files are about to move, Settled that files and table
 // belong together again, and CheckSettled returns ErrMoving in between. Their callers
 // hold LockGeneration.
-func MarkMoving(dir string) error {
-	f, err := os.OpenFile(filepath.Join(dir, movingFile), os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- the operator's shard directory
+func (d *Dir) MarkMoving() error {
+	if there, err := d.Has(movingFile); err != nil || there {
+		return errors.Join(err, d.sync())
+	}
+	f, err := d.newFile(movingFile)
 	if err != nil {
 		return err
 	}
-	return errors.Join(f.Sync(), f.Close(), syncDir(dir))
+	return errors.Join(f.Sync(), f.Close(), d.sync())
 }
 
 // Settled ends what MarkMoving began.
-func Settled(dir string) error {
-	if err := os.Remove(filepath.Join(dir, movingFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+func (d *Dir) Settled() error { return d.Remove(movingFile) }
+
+// CheckSettled is described at MarkMoving.
+func (d *Dir) CheckSettled() error {
+	if there, err := d.Has(movingFile); err != nil {
 		return err
+	} else if there {
+		return ErrMoving
 	}
 	return nil
 }
 
-// CheckSettled is described at MarkMoving.
+// CheckSettled is that for a directory that is not open. One that is not there is settled.
 func CheckSettled(dir string) error {
-	if _, err := os.Stat(filepath.Join(dir, movingFile)); err == nil {
-		return ErrMoving
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := with(dir, (*Dir).CheckSettled); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
