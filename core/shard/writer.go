@@ -2,6 +2,7 @@ package shard
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,7 +26,9 @@ import (
 type Writer struct {
 	f      *os.File
 	w      *bufio.Writer
-	final  string
+	dir    *Dir
+	own    bool   // dir is this writer's to close
+	final  string // both by name, in dir
 	tmp    string
 	hdr    header
 	sparse []byte
@@ -57,6 +60,20 @@ type CreateOptions struct {
 
 // Create opens a Writer for path.
 func Create(path string, opts CreateOptions) (*Writer, error) {
+	d, err := OpenDir(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	w, err := d.Create(filepath.Base(path), opts)
+	if err != nil {
+		return nil, errors.Join(err, d.Close())
+	}
+	w.own = true
+	return w, nil
+}
+
+// Create opens a Writer for a name in the directory, which has to stay open until it is closed.
+func (d *Dir) Create(name string, opts CreateOptions) (*Writer, error) {
 	if opts.Partitions < 1 {
 		return nil, fmt.Errorf("shard: partitions must be at least 1, got %d", opts.Partitions)
 	}
@@ -65,8 +82,12 @@ func Create(path string, opts CreateOptions) (*Writer, error) {
 			opts.Partition, opts.Partitions-1)
 	}
 
-	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".building")
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- a temporary beside the ShardPath that shardinit or the rotation builder computed under the configured shard directory
+	// A new file, whatever a build that was killed has left under that name.
+	tmp := "." + name + ".building"
+	if err := d.Remove(tmp); err != nil {
+		return nil, fmt.Errorf("shard: create %s: %w", tmp, err)
+	}
+	f, err := d.newFile(tmp)
 	if err != nil {
 		return nil, fmt.Errorf("shard: create %s: %w", tmp, err)
 	}
@@ -74,7 +95,8 @@ func Create(path string, opts CreateOptions) (*Writer, error) {
 	w := &Writer{
 		f:     f,
 		w:     bufio.NewWriterSize(f, 1<<20),
-		final: path,
+		dir:   d,
+		final: name,
 		tmp:   tmp,
 		hdr: header{
 			Version:      FormatVersion,
@@ -95,7 +117,7 @@ func Create(path string, opts CreateOptions) (*Writer, error) {
 	// The header is rewritten on Close once count and offsets are known.
 	if _, err := w.w.Write(make([]byte, HeaderLen)); err != nil {
 		f.Close()
-		os.Remove(tmp)
+		_ = d.Remove(tmp)
 		return nil, fmt.Errorf("shard: reserve header: %w", err)
 	}
 	return w, nil
@@ -150,10 +172,13 @@ func (w *Writer) Close() error {
 		return nil
 	}
 	w.closed = true
+	if w.own {
+		defer func() { _ = w.dir.Close() }()
+	}
 
 	if w.aborted {
 		w.f.Close()
-		return os.Remove(w.tmp)
+		return w.dir.Remove(w.tmp)
 	}
 
 	w.hdr.Count = w.count
@@ -180,11 +205,11 @@ func (w *Writer) Close() error {
 	}
 
 	// Rename last: a shard is visible only once it is complete.
-	if err := os.Rename(w.tmp, w.final); err != nil {
-		os.Remove(w.tmp)
+	if err := w.dir.Rename(w.tmp, w.final); err != nil {
+		_ = w.dir.Remove(w.tmp)
 		return fmt.Errorf("shard: rename into place: %w", err)
 	}
-	return syncDir(filepath.Dir(w.final))
+	return w.dir.sync()
 }
 
 // Abort discards the partial file. Safe to defer alongside Close.
@@ -198,20 +223,6 @@ func (w *Writer) Abort() error {
 
 func (w *Writer) failed(err error) error {
 	w.f.Close()
-	os.Remove(w.tmp)
+	_ = w.dir.Remove(w.tmp)
 	return err
-}
-
-// syncDir makes the rename itself durable. Without it a crash can leave the
-// directory entry missing even though the file's contents reached disk.
-func syncDir(dir string) error {
-	d, err := os.Open(dir) // #nosec G304 -- the directory of the shard just written, to fsync the rename
-	if err != nil {
-		return fmt.Errorf("shard: open dir for sync: %w", err)
-	}
-	defer d.Close()
-	if err := d.Sync(); err != nil {
-		return fmt.Errorf("shard: sync dir: %w", err)
-	}
-	return nil
 }

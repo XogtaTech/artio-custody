@@ -5,16 +5,15 @@ package shard
 import (
 	"errors"
 	"fmt"
-	"os"
 	"syscall"
 )
 
-// lockDir locks the directory itself, so there is no lock file for two users to
+// lock locks the directory itself, so there is no lock file for two users to
 // disagree about the owner of.
-func lockDir(dir string, wait bool) (release func(), err error) {
-	f, err := os.Open(dir) // #nosec G304 -- the configured shard directory
+func (d *Dir) lock(wait bool) (release func(), err error) {
+	f, err := d.root.Open(".")
 	if err != nil {
-		return nil, fmt.Errorf("shard: locking %s: %w", dir, err)
+		return nil, fmt.Errorf("shard: locking %s: %w", d.path, err)
 	}
 	how := syscall.LOCK_EX
 	if !wait {
@@ -31,7 +30,7 @@ func lockDir(dir string, wait bool) (release func(), err error) {
 	}
 	if err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("shard: locking %s: %w", dir, err)
+		return nil, fmt.Errorf("shard: locking %s: %w", d.path, err)
 	}
 	return func() { _ = f.Close() }, nil
 }

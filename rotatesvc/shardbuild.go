@@ -2,7 +2,6 @@ package rotatesvc
 
 import (
 	"fmt"
-	"os"
 	"slices"
 	"sync"
 
@@ -30,7 +29,7 @@ import (
 // rows × 20 bytes and nothing else accumulates. If a future corpus makes that
 // uncomfortable, the fix is a spill-to-disk merge here, not a second pass.
 type shardBuilder struct {
-	dir        string
+	dir        *shard.Dir // open for as long as the pass takes
 	partitions int
 	watermark  int64
 
@@ -42,11 +41,12 @@ type shardBuilder struct {
 }
 
 func newShardBuilder(dir string, partitions int, watermark int64) (*shardBuilder, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	d, err := shard.MakeDir(dir)
+	if err != nil {
 		return nil, fmt.Errorf("rotatesvc: creating shard directory: %w", err)
 	}
 	return &shardBuilder{
-		dir:        dir,
+		dir:        d,
 		partitions: partitions,
 		watermark:  watermark,
 		buckets:    make([][]shard.Entry, partitions),
@@ -91,12 +91,12 @@ func (b *shardBuilder) finish() error {
 	}
 	// In the middle of a swap or a rollback the suffix these files get is on ones that
 	// are still to be moved.
-	release, err := shard.LockGeneration(b.dir)
+	release, err := b.dir.LockGeneration()
 	if err != nil {
 		return err
 	}
 	defer release()
-	if err := shard.CheckSettled(b.dir); err != nil {
+	if err := b.dir.CheckSettled(); err != nil {
 		return err
 	}
 
@@ -104,8 +104,8 @@ func (b *shardBuilder) finish() error {
 		entries := b.buckets[p]
 		slices.SortFunc(entries, func(x, y shard.Entry) int { return x.Key.Compare(y.Key) })
 
-		path := shard.ShardPath(b.dir, p, b.partitions) + nextSuffix
-		w, err := shard.Create(path, shard.CreateOptions{
+		name := shard.ShardName(p, b.partitions) + nextSuffix
+		w, err := b.dir.Create(name, shard.CreateOptions{
 			Partition:  p,
 			Partitions: b.partitions,
 			Watermark:  b.watermark,
@@ -127,7 +127,7 @@ func (b *shardBuilder) finish() error {
 			return err
 		}
 
-		b.written = append(b.written, path)
+		b.written = append(b.written, name)
 		b.buckets[p] = nil // release as we go
 	}
 
@@ -139,11 +139,12 @@ func (b *shardBuilder) finish() error {
 func (b *shardBuilder) abort() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	defer func() { _ = b.dir.Close() }()
 	if b.done {
 		return
 	}
 	for _, p := range b.written {
-		os.Remove(p)
+		_ = b.dir.Remove(p)
 	}
 	b.written = nil
 	b.buckets = nil
@@ -159,7 +160,7 @@ const nextSuffix = ".v2"
 const oldSuffix = ".v1"
 
 // rename is a variable for the test, which stops a change at every one.
-var rename = os.Rename
+var rename = func(d *shard.Dir, from, to string) error { return d.Rename(from, to) }
 
 // PromoteShards renames the new generation into place. The caller holds
 // shard.LockGeneration until the tables are renamed as well, or this is undone, and
@@ -171,7 +172,7 @@ var rename = os.Rename
 //
 // done says that the tables are of that generation already, so that a partition with
 // its live file alone has been moved, and the one before dropped.
-func PromoteShards(dir string, partitions int, done bool) error {
+func PromoteShards(dir *shard.Dir, partitions int, done bool) error {
 	return moveShards(dir, partitions, nextSuffix, oldSuffix, done)
 }
 
@@ -179,7 +180,7 @@ func PromoteShards(dir string, partitions int, done bool) error {
 //
 // Section 10.1's abort criteria: "Smoke test failure — flip pointer back,
 // rename back." This is that flip, under the same lock.
-func RollbackShards(dir string, partitions int, done bool) error {
+func RollbackShards(dir *shard.Dir, partitions int, done bool) error {
 	return moveShards(dir, partitions, oldSuffix, nextSuffix, done)
 }
 
@@ -187,35 +188,51 @@ func RollbackShards(dir string, partitions int, done bool) error {
 // the other. It finishes a move, either way, that was killed: a partition whose file
 // has the other suffix already, and none with the first, has been moved. The caller
 // calls shard.Settled when the tables are of the same generation.
-func moveShards(dir string, partitions int, from, aside string, done bool) error {
-	has := func(path string) bool { _, err := os.Stat(path); return err == nil }
+func moveShards(dir *shard.Dir, partitions int, from, aside string, done bool) error {
 	// The whole generation has to be there before any of it moves. A shard set of two
 	// answers "not found" for the cards of the other one rather than raising an error.
-	for p := range partitions {
-		live := shard.ShardPath(dir, p, partitions)
-		if has(live) && has(live+from) && has(live+aside) {
-			return fmt.Errorf("rotatesvc: %s is there in three generations (%s and %s beside it), and moving one would write over another; "+
-				"nothing was moved", live, from, aside)
+	has := func(name string) (there [3]bool, err error) {
+		for i, suffix := range []string{"", from, aside} {
+			if there[i], err = dir.Has(name + suffix); err != nil {
+				return there, fmt.Errorf("rotatesvc: %w", err)
+			}
 		}
-		if !has(live+from) && !(has(live) && (done || has(live+aside))) {
+		return there, nil
+	}
+	for p := range partitions {
+		name := shard.ShardName(p, partitions)
+		there, err := has(name)
+		if err != nil {
+			return fmt.Errorf("%w. This run has moved nothing", err)
+		}
+		live, next, was := there[0], there[1], there[2]
+		if live && next && was {
+			return fmt.Errorf("rotatesvc: %s is there in three generations (%s and %s beside it), and moving one would write over another; "+
+				"this run has moved nothing", name, from, aside)
+		}
+		if !next && !(live && (done || was)) {
 			return fmt.Errorf("rotatesvc: %s is missing, so the shards were left as they are; "+
-				"it would need a rebuild from Postgres", live+from)
+				"it would need a rebuild from Postgres", name+from)
 		}
 	}
-	if err := shard.MarkMoving(dir); err != nil {
+	if err := dir.MarkMoving(); err != nil {
 		return fmt.Errorf("rotatesvc: %w", err)
 	}
 	for p := range partitions {
-		live := shard.ShardPath(dir, p, partitions)
-		if !has(live + from) {
+		name := shard.ShardName(p, partitions)
+		there, err := has(name)
+		if err != nil {
+			return fmt.Errorf("%w. The shards before number %d are moved, and that one and the ones after it are not: see to it, and run this again", err, p)
+		}
+		if !there[1] {
 			continue
 		}
-		if has(live) {
-			if err := rename(live, live+aside); err != nil {
+		if there[0] {
+			if err := rename(dir, name, name+aside); err != nil {
 				return fmt.Errorf("rotatesvc: setting aside shard %d: %w", p, err)
 			}
 		}
-		if err := rename(live+from, live); err != nil {
+		if err := rename(dir, name+from, name); err != nil {
 			return fmt.Errorf("rotatesvc: moving shard %d into place: %w", p, err)
 		}
 	}
@@ -227,18 +244,18 @@ func moveShards(dir string, partitions int, from, aside string, done bool) error
 // Section 10.1 step C1, after the smoke test passes. It frees 10 GB, and the
 // files are rebuildable from Postgres in about 20 minutes if that turns out to
 // have been premature.
-func DropRetainedShards(dir string, partitions int) error {
+func DropRetainedShards(dir *shard.Dir, partitions int) error {
 	return dropShards(dir, partitions, oldSuffix)
 }
 
 // DropNextShards removes what a build wrote, for a rotation that is abandoned.
-func DropNextShards(dir string, partitions int) error {
+func DropNextShards(dir *shard.Dir, partitions int) error {
 	return dropShards(dir, partitions, nextSuffix)
 }
 
-func dropShards(dir string, partitions int, suffix string) error {
+func dropShards(dir *shard.Dir, partitions int, suffix string) error {
 	for p := range partitions {
-		if err := os.Remove(shard.ShardPath(dir, p, partitions) + suffix); err != nil && !os.IsNotExist(err) {
+		if err := dir.Remove(shard.ShardName(p, partitions) + suffix); err != nil {
 			return fmt.Errorf("rotatesvc: dropping shard %d%s: %w", p, suffix, err)
 		}
 	}

@@ -2,6 +2,13 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## v1.7.1
+
+### Fixed
+- `rotate` and `shardinit` open the shard directory once and work in it by name alone. New shard files belong to
+  the account that has the directory, also when `rotate` runs as root, so nobody has to give them to it.
+  A link, or anything else that is no plain file, under a shard's name is refused, and named.
+
 ## v1.7.0
 
 ### Fixed

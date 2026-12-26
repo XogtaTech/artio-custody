@@ -302,7 +302,7 @@ func TestRotationPreservesEveryMapping(t *testing.T) {
 	}
 
 	// And the v2 shard generation must agree with the table.
-	if err := rotatesvc.PromoteShards(shardDir, partitions, false); err != nil {
+	if err := rotatesvc.PromoteShards(openedDir(t, shardDir), partitions, false); err != nil {
 		t.Fatal(err)
 	}
 	store, err := shard.OpenStore(shardDir, shard.NewDelta(watermark))
@@ -515,7 +515,7 @@ func TestBuildIsResumable(t *testing.T) {
 
 	// The shards are written anew by every pass, and have to hold what an earlier
 	// one loaded: a card they lack is answered "unknown".
-	if err := rotatesvc.PromoteShards(shardDir, partitions, false); err != nil {
+	if err := rotatesvc.PromoteShards(openedDir(t, shardDir), partitions, false); err != nil {
 		t.Fatal(err)
 	}
 	store, err := shard.OpenStore(shardDir, shard.NewDelta(watermark))
@@ -714,7 +714,7 @@ func TestShardPromotionRefusesAPartialGeneration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := rotatesvc.PromoteShards(dir, partitions, false); err == nil {
+	if err := rotatesvc.PromoteShards(openedDir(t, dir), partitions, false); err == nil {
 		t.Error("promoted a generation missing a partition")
 	}
 }
@@ -778,3 +778,13 @@ func TestDestroyZeroizesBothKeys(t *testing.T) {
 
 // settled is a standby that confirms commits and will have them after a failover.
 func settled(context.Context) error { return nil }
+
+func openedDir(t *testing.T, dir string) *shard.Dir {
+	t.Helper()
+	d, err := shard.OpenDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	return d
+}
