@@ -5,7 +5,7 @@ go 1.26.0
 toolchain go1.26.12
 
 require (
-	github.com/xogtatech/artio-custody/core v1.7.1
+	github.com/xogtatech/artio-custody/core v1.7.2
 	github.com/xogtatech/artio-ingest/artio-obs v1.3.1
 )
 

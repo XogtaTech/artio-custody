@@ -620,6 +620,14 @@ func (c *compactor) run(ctx context.Context, reason string) {
 			"reason", reason, "mappings", n, "detail", err)
 		return
 	}
+	// The database records how far a compaction went, and nobody asked for that commit. On a primary that has lost its place to
+	// its standby, which it does not know, one commit is enough that it is ahead of the new one and cannot follow it again.
+	// So it has the gate that a new token has.
+	if err := c.store.RequireSynchronousReplication(ctx); err != nil {
+		c.log.Warn("not compacted, as no standby confirms what the database would record. Nothing is lost: the next start reads these mappings from the database",
+			"reason", reason, "mappings", n, "detail", err)
+		return
+	}
 	start := time.Now()
 	c.log.Info("compacting delta into shards", "reason", reason, "mappings", n, "dir", c.dir)
 	// The Postgres write gets its own context: the compaction itself may

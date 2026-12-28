@@ -17,6 +17,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 PRIMARY=${PRIMARY:-tok-pg-dr-primary}
+STANDBY=${STANDBY:-tok-pg-dr-standby}
 PORT=${PORT:-55543}
 VS=${VS:-18681} TOK=${TOK:-18683}
 PARTITIONS=8
@@ -206,8 +207,31 @@ rollback_killed() { # the same, with cards that the new key took
 built_twice() { # an operator runs build again, after a stop or a refused swap
   build; restart; build && verify && swap && k2; }
 
+# A primary that lost its place to its standby does not know that. It has no standby, and one commit puts it ahead of the new
+# primary, so that it cannot follow it any more. So the services write nothing there that nobody asked for: left alone,
+# stopped, and started again.
+without_a_standby() {
+  local at; card; docker stop "$STANDBY" >/dev/null
+  for _ in $(seq 1 100); do [ "$(sql -c 'SELECT count(*) FROM pg_stat_replication')" = 0 ] && break; sleep 0.2; done
+  sql -c 'ALTER SYSTEM SET autovacuum = off' -c 'SELECT pg_reload_conf()' >/dev/null; sleep 2; at=$(sql -c 'SELECT pg_current_wal_insert_lsn()')
+  [ "$(pans 0 "$NEXT" | post lookup)" = "$WANT" ] || bad "a known card is not answered"; sleep 12
+  kill -TERM "$TOKPID"; for _ in $(seq 1 150); do kill -0 "$TOKPID" 2>/dev/null || break; sleep 0.2; done
+  ! kill -9 "$TOKPID" 2>/dev/null || bad "it does not stop: it waits for a standby to confirm what it wrote"; wait "$TOKPID" 2>/dev/null || true; TOKPID=''
+  grep -q "not compacted, as no standby confirms" "$W/tok.log" || bad "it does not say why it did not compact: $(tail -n 1 "$W/tok.log")"
+  refused "refusing to start" "${K1[@]}"; halt "$VAULT"; : > "$W/vault.log"
+  "$W/bin/vaultsvc" -addr "127.0.0.1:$VS" -dsn-file "$W/dsn" -principals "$W/principals.json" "${KEY[@]}" -dev-allow-plaintext > "$W/vault.log" 2>&1 & VAULT=$!
+  up "$W/vault.log" "$VAULT" "listening" || bad "vaultsvc does not start: $(tail -n 1 "$W/vault.log")"; sleep 3; halt "$VAULT"; VAULT=''
+  commits() { sql -c 'SELECT pg_switch_wal()' >/dev/null; docker exec -u postgres "$PRIMARY" sh -c "pg_waldump -p \"\$PGDATA/pg_wal\" -s $at 2>/dev/null | grep 'rmgr: Transaction' | grep COMMIT" || true; }
+  [ -z "$(commits)" ] || bad "something was written: $(commits)"
+  sql -c 'SET synchronous_commit = local' -c "SELECT pg_logical_emit_message(true, 'test', 'x')" >/dev/null
+  [ "$(commits | wc -l)" -eq 1 ] || bad "a commit is not seen: this shows nothing"
+  sql -c 'ALTER SYSTEM RESET autovacuum' -c 'SELECT pg_reload_conf()' >/dev/null; docker start "$STANDBY" >/dev/null
+  for _ in $(seq 1 300); do [ "$(sql -c "SELECT count(*) FROM pg_stat_replication WHERE sync_state = 'sync'")" = 1 ] && break; sleep 0.2; done
+  "$W/bin/vaultsvc" -addr "127.0.0.1:$VS" -dsn-file "$W/dsn" -principals "$W/principals.json" "${KEY[@]}" -dev-allow-plaintext > "$W/vault.log" 2>&1 & VAULT=$!
+  serve "${K1[@]}"; all_known "with the standby again"; stop; grep -q "compaction complete" "$W/tok.log" || bad "it does not compact any more: $(tail -n 1 "$W/tok.log")"; }
+
 SCENARIOS=("$@")
-[ $# -gt 0 ] || SCENARIOS=(no_stop before_build during_build after_build after_verify during_swap after_swap after_swap_new_card restarted_on_k1_after_swap after_rollback rolled_back_after_use while_it_asks swap_killed rollback_killed built_twice)
+[ $# -gt 0 ] || SCENARIOS=(no_stop before_build during_build after_build after_verify during_swap after_swap after_swap_new_card restarted_on_k1_after_swap after_rollback rolled_back_after_use while_it_asks swap_killed rollback_killed built_twice without_a_standby)
 for s in "${SCENARIOS[@]}"; do
   echo "== $s"; begin; "$s" || true
   [ "$SCENARIO_BAD" = 1 ] || echo "   ok: $NEXT cards, each with its token"

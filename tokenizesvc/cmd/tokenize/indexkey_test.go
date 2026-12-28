@@ -90,7 +90,10 @@ func newEstate(t *testing.T) *estate {
 	}
 
 	for name, pkg := range map[string]string{"hmacsvc": "hmacsvc", "vaultsvc": "vaultsvc", "tokenize": "tokenizesvc", "shardinit": "core", "rotate": "rotatesvc"} {
-		out, err := program("go", "build", "-o", filepath.Join(e.bin, name), "github.com/xogtatech/artio-custody/"+pkg+"/cmd/"+name).CombinedOutput()
+		// From the workspace, as a program of another service is no part of this module (ci/standalone.sh has GOWORK=off).
+		build := program("go", "build", "-o", filepath.Join(e.bin, name), "github.com/xogtatech/artio-custody/"+pkg+"/cmd/"+name)
+		build.Env = append(os.Environ(), "GOWORK=")
+		out, err := build.CombinedOutput()
 		if err != nil {
 			t.Fatalf("building %s: %v\n%s", name, err, out)
 		}
