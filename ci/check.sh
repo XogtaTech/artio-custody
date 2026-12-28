@@ -49,6 +49,9 @@ for m in $modules; do
 	)
 done
 
+echo "== each module by itself, with GOWORK=off"
+sh ci/standalone.sh
+
 echo "== shared proxy rule vectors"
 # core/netproxy/testdata/proxy-conformance.json is a copy of artio-ingest's
 # docs/proxy-conformance.json, the test vectors of the estate's one outbound

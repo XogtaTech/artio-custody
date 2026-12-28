@@ -35,7 +35,7 @@ func main() {
 			"tablespace for vault partitions")
 	)
 	keyCustody := flag.Bool("key-custody", false,
-		"print only the tables a database made before them lacks (custody_vault, index_key_check); safe to apply again")
+		"print only the tables that a database made by an earlier release may lack: those of the reveal counters, of export approvals and of key custody; safe to apply again")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -44,7 +44,7 @@ func main() {
 	}
 
 	if *keyCustody {
-		fmt.Print(pg.KeyCustodySchema)
+		fmt.Print(pg.LaterTables)
 		return
 	}
 

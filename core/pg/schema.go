@@ -106,9 +106,7 @@ func Schema(c Config) string {
 	writeWatermark(&b, c)
 	if c.Suffix == "" {
 		// One set of counters and approvals per vault, not per generation.
-		b.WriteString(RevealStateSchema)
-		b.WriteString(ExportApprovalSchema)
-		b.WriteString(KeyCustodySchema)
+		b.WriteString(LaterTables)
 	}
 
 	return b.String()
@@ -173,6 +171,10 @@ CREATE TABLE IF NOT EXISTS export_approval (
 );
 CREATE INDEX IF NOT EXISTS export_approval_expires_idx ON export_approval (expires_at);
 `
+
+// LaterTables are all that came after the first release, for a database that was made before one of them. They may be applied
+// to one that has them.
+const LaterTables = RevealStateSchema + ExportApprovalSchema + KeyCustodySchema
 
 // KeyCustodySchema is what the database knows of the keys, none of which it
 // holds. It may be applied to a database that has it already.

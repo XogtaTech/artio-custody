@@ -2,6 +2,45 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## v1.7.2
+
+### Upgrade notes
+- **A database made by v1.6.2 or before gets the tables of the reveal counters and of export approvals that it lacks**, from
+  `tok-schemagen -key-custody`, before the new `vaultsvc` starts. Until this version that command left them out, and every
+  `vaultsvc` since v1.6.3 refuses to start on such a database: "table reveal_grant_span is missing". What was counted in
+  tables that are there stays. Artio's installer runs the command in each install on the host that has the database. After a
+  failover the database is on the other host: go back first, or run the command there. The table `reveal_grant_window` of
+  v1.5 goes, so stop a `vaultsvc` of that release first. The statements wait for a long transaction on these tables, and
+  reveals wait behind them: end such a one before.
+- **From v1.6.3 or before: put the new gateway and the new `vaultsvc` in place together. If that cannot be, the gateway
+  first.** Since v1.6.4 the two name the slot that was charged (`slot_len`), and each refuses a field that it does not know.
+  With the new `vaultsvc` and an older gateway no card number is revealed, and each try is still charged to its grant. With
+  the new gateway and an older `vaultsvc` card numbers are revealed, and each refund is refused: a request that failed stays
+  charged to its grant until its window is over, and a token with no card behind it does not count toward the grant's ceiling
+  for failures. The gateway logs "the grant stays charged".
+- **For a vault whose keys are in a KMS:** `tok-keys set activate` and `tok-keys set tidy` compare the keys now, and not
+  their names (artio-keyring v1.8.1). Until this version is in place, activate a set right after it was prepared, keep a copy
+  of the key directory until the services have restarted on it and `tok-keys set check` opens every key, and only then tidy.
+- **Where root gives the `tok-keys set` commands, the key directory has to be root's** with the service's group, and every
+  directory above it root's too (`chown -R root:<group> $B; chmod -R u=rX,g=rX,o= $B`). The commands refuse one that another
+  account can change. A login file may stay the service's own, of mode 0400, but not a credential file of Google's of the type
+  `external_account`, which names another file: that one is root's then too. Where the service's own account gives the
+  commands, nothing changes. Artio's installer sees to it with the platform release that brings this version; the one of
+  1.0.0.105 leaves Google's file to the service. To go back to v1.7.1, every login of mode 0440 has to be the service's own
+  again, of mode 0400.
+
+### Fixed
+- **A key set goes live only when it opens to the vault's keys, and an earlier one is deleted only when the set in use has
+  the same keys.** A set that was damaged on the disk after it was prepared could go live, and the last good one could be
+  deleted after it. If a KMS does not answer, nothing changes and nothing is deleted; that it is lost for good is stated for
+  one named set, with `-kms-lost`.
+- `tok-schemagen -key-custody` prints every table that a database of an earlier release may lack.
+- `deploy/postgres/schema.sql` has the table `key_version`, as `tok-schemagen` prints it.
+
+### Changed
+- All modules name the same version of `core`. `ci/standalone.sh` builds each by itself, from the released modules that its
+  `go.mod` names, and `ci/check.sh` runs it.
+
 ## v1.7.1
 
 ### Fixed
