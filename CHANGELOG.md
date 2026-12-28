@@ -18,8 +18,15 @@ Earlier releases are described on the GitHub releases page.
   the new gateway and an older `vaultsvc` card numbers are revealed, and each refund is refused: a request that failed stays
   charged to its grant until its window is over, and a token with no card behind it does not count toward the grant's ceiling
   for failures. The gateway logs "the grant stays charged".
+- **For a vault whose keys are in a KMS:** `tok-keys set activate` and `tok-keys set tidy` compare the keys now, and not
+  their names (artio-keyring v1.8.1). Until this version is in place, activate a set right after it was prepared, keep a copy
+  of the key directory until the services have restarted on it and `tok-keys set check` opens every key, and only then tidy.
 
 ### Fixed
+- **A key set goes live only when it opens to the vault's keys, and an earlier one is deleted only when the set in use has
+  the same keys.** A set that was damaged on the disk after it was prepared could go live, and the last good one could be
+  deleted after it. If a KMS does not answer, nothing changes and nothing is deleted; that it is lost for good is stated for
+  one named set, with `-kms-lost`.
 - `tok-schemagen -key-custody` prints every table that a database of an earlier release may lack.
 - `deploy/postgres/schema.sql` has the table `key_version`, as `tok-schemagen` prints it.
 
