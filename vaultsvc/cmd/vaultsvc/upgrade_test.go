@@ -46,6 +46,7 @@ func TestTheProgramOnADatabaseOfEachEarlierRelease(t *testing.T) {
 	}
 	later := pg.LaterTables
 	if schemagen := os.Getenv("CUSTODY_SCHEMAGEN"); schemagen != "" { // ci/standalone.sh: as it is built by itself
+		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- test only: the program that ci/standalone.sh names
 		out, err := exec.Command(schemagen, "-key-custody").Output() // #nosec G204 -- the program under test
 		if err != nil {
 			t.Fatal(err)
@@ -165,6 +166,7 @@ func onDatabaseOf(t *testing.T, dsn, program, schema, later string) {
 	addr := l.Addr().String()
 	_ = l.Close()
 	var said bytes.Buffer
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- test only: the program that this test has built
 	run := exec.CommandContext(ctx, program, "-addr", addr, "-dsn-file", file("dsn", olderDSN), "-key-file", file("keys", "dek:1:"+hex.EncodeToString(material)+"\n"), // #nosec G204 -- the program under test
 		"-principals", file("principals", string(principals)), "-dev-allow-plaintext", "-dev-allow-unprotected-memory")
 	run.Stdout, run.Stderr = &said, &said
