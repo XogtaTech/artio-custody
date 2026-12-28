@@ -48,6 +48,9 @@ echo "== tok-schemagen, by itself"
 go -C core build -o "$w/tok-schemagen" ./cmd/schemagen
 "$w/tok-schemagen" -partitions 64 | diff - deploy/postgres/schema.sql || { echo "deploy/postgres/schema.sql is not what tok-schemagen prints" >&2; exit 1; }
 if [ -n "${TOKENIZATION_TEST_DSN:-}" ]; then
+	# The program locks its memory, as it must with keys in it, and refuses to start where it may not. A runner's limit is low.
+	# Where this cannot be raised, the test says so and fails.
+	[ "$(uname)" != Linux ] || sudo -n prlimit --pid $$ --memlock=unlimited:unlimited 2>/dev/null || true
 	GOWORK="" CUSTODY_SCHEMAGEN="$w/tok-schemagen" go -C vaultsvc test ./cmd/vaultsvc -count=1 -v -run '^TestTheProgramOnADatabaseOfEachEarlierRelease$' >"$w/out" 2>&1 || { cat "$w/out" >&2; exit 1; }
 	grep -- '^ *--- PASS: TestTheProgramOnADatabaseOfEachEarlierRelease' "$w/out" || { cat "$w/out" >&2; echo "it did not run" >&2; exit 1; }
 else

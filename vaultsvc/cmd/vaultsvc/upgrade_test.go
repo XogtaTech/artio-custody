@@ -14,7 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -35,6 +37,7 @@ func TestTheProgramOnADatabaseOfEachEarlierRelease(t *testing.T) {
 	if dsn == "" {
 		t.Skip("TOKENIZATION_TEST_DSN not set")
 	}
+	mayLock(t, os.Getenv("CUSTODY_SCHEMAGEN") != "")
 	files, err := os.ReadDir("testdata/schemas")
 	if err != nil || len(files) < 5 {
 		t.Fatal(files, err)
@@ -242,4 +245,20 @@ func onDatabaseOf(t *testing.T, dsn, program, schema, later string) {
 	if code, out := ask("/v1/export", "exporter", export); code != http.StatusOK {
 		t.Errorf("with two approvals: %d %v", code, out)
 	}
+}
+
+// mayLock is whether the program may lock its memory here, as it does with keys in it: on Linux a user's limit is low. It is
+// skipped then, and not where ci/standalone.sh has called it, which raises the limit first.
+func mayLock(t *testing.T, called bool) {
+	t.Helper()
+	const memlock = 8 // RLIMIT_MEMLOCK
+	var l syscall.Rlimit
+	if runtime.GOOS != "linux" || os.Geteuid() == 0 || syscall.Getrlimit(memlock, &l) != nil || l.Cur > 1<<40 {
+		return
+	}
+	why := fmt.Sprintf("the program locks its memory, and here only %d kB may be locked: sudo prlimit --pid $$ --memlock=unlimited:unlimited", l.Cur/1024)
+	if called {
+		t.Fatal(why)
+	}
+	t.Skip(why + ". ci/standalone.sh does so, and runs this")
 }
