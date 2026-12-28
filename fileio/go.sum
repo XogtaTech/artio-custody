@@ -45,8 +45,8 @@ github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
 github.com/twpayne/go-geom v1.6.1 h1:iLE+Opv0Ihm/ABIcvQFGIiFBXd76oBIar9drAwHFhR4=
 github.com/twpayne/go-geom v1.6.1/go.mod h1:Kr+Nly6BswFsKM5sd31YaoWS5PeDDH2NftJTK7Gd028=
-github.com/xogtatech/artio-custody/core v1.6.0 h1:rtYRKa/zvinMYX9jAfttQlnW5HudA40uXeTOKsbp5YY=
-github.com/xogtatech/artio-custody/core v1.6.0/go.mod h1:ObuY+7RXYp7MPF1iWxufOuchrI9SFlFg/6JQ2vfqtv8=
+github.com/xogtatech/artio-custody/core v1.7.1 h1:gvlg5+Gn64G8ZLAWXVQqSU21MuYAn2c/aaBVfOo72uI=
+github.com/xogtatech/artio-custody/core v1.7.1/go.mod h1:ObuY+7RXYp7MPF1iWxufOuchrI9SFlFg/6JQ2vfqtv8=
 github.com/xogtatech/avro/v2 v2.32.0 h1:z6eso7gvZo2RzzKEd+tgv07nOSiFKxjsl99RRm+05OI=
 github.com/xogtatech/avro/v2 v2.32.0/go.mod h1:zpl41r1KTkYWhPB09MNIAwHDZBnJ+cZy2e1ct0eNYvY=
 github.com/xogtatech/avroguard v0.2.1 h1:JjVp5ZqQD0algUUf6J3JytgOlL1z+On9J5MUOz9cAMs=

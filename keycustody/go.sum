@@ -41,8 +41,8 @@ github.com/stretchr/testify v1.8.0/go.mod h1:yNjHg4UonilssWZ8iaSj1OCr/vHnekPRkoO
 github.com/stretchr/testify v1.8.1/go.mod h1:w2LPCIKwWwSfY2zedu0+kehJoqGctiVI29o6fzry7u4=
 github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
-github.com/xogtatech/artio-custody/core v1.7.0 h1:KyiEipAHwYVH/yRlz2P9EcxO7AP2/H4LCIe1v+moB7s=
-github.com/xogtatech/artio-custody/core v1.7.0/go.mod h1:ObuY+7RXYp7MPF1iWxufOuchrI9SFlFg/6JQ2vfqtv8=
+github.com/xogtatech/artio-custody/core v1.7.1 h1:gvlg5+Gn64G8ZLAWXVQqSU21MuYAn2c/aaBVfOo72uI=
+github.com/xogtatech/artio-custody/core v1.7.1/go.mod h1:ObuY+7RXYp7MPF1iWxufOuchrI9SFlFg/6JQ2vfqtv8=
 github.com/xogtatech/artio-custody/tokenizesvc v1.7.0 h1:ey4Y7rD7IqwDoOV3EpynkN+ZHJOwaUpOrkZTBsFxOeA=
 github.com/xogtatech/artio-custody/tokenizesvc v1.7.0/go.mod h1:FVF3wijiOr9UpiEfMQQEHh1V010vDcZxra9YOygvgTI=
 github.com/xogtatech/artio-ingest/artio-secrets v1.6.0 h1:kXRQA34P/NJtgOY2bpLH2nxM6qMVckE6tJXVqlQd9VE=
