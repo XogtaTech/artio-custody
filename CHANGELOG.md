@@ -34,12 +34,22 @@ Earlier releases are described on the GitHub releases page.
   the same keys.** A set that was damaged on the disk after it was prepared could go live, and the last good one could be
   deleted after it. If a KMS does not answer, nothing changes and nothing is deleted; that it is lost for good is stated for
   one named set, with `-kms-lost`.
+- **A primary that lost its place to its standby stays able to follow the new one.** `tokenize` compacted when it was
+  stopped, or when its delta was large, and recorded that in the database also without a standby. One such commit puts the
+  old primary ahead of the new one, and then it has to be made anew. The service also did not stop by itself then, as it
+  waited for the standby. It does not compact any more while no standby confirms.
+  Nothing is lost: the next start reads those mappings from the database.
 - `tok-schemagen -key-custody` prints every table that a database of an earlier release may lack.
 - `deploy/postgres/schema.sql` has the table `key_version`, as `tok-schemagen` prints it.
 
 ### Changed
 - All modules name the same version of `core`. `ci/standalone.sh` builds each by itself, from the released modules that its
   `go.mod` names, and `ci/check.sh` runs it.
+
+### Known
+- A reveal under a grant is charged in the vault's database also while no standby confirms. If somebody still asks an old
+  primary for one after its standby took its place, that is such a commit, and the grant's ceiling counts on both servers by
+  itself. Keep an old primary from its callers until it follows the new one. Artio's installer cuts it off when it rejoins.
 
 ## v1.7.1
 
