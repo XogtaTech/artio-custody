@@ -3,7 +3,7 @@ module github.com/xogtatech/artio-custody/hmacsvc
 go 1.26.0
 
 require (
-	github.com/xogtatech/artio-custody/core v1.7.1
+	github.com/xogtatech/artio-custody/core v1.7.2
 	github.com/xogtatech/artio-custody/keycustody v1.7.0
 	github.com/xogtatech/artio-keyring/core v1.6.4
 )

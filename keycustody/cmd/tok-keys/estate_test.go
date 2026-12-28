@@ -162,7 +162,10 @@ func built(t testing.TB) string {
 			return
 		}
 		for name, pkg := range map[string]string{"hmacsvc": "hmacsvc", "vaultsvc": "vaultsvc", "tokenize": "tokenizesvc", "shardinit": "core", "rotate": "rotatesvc", "tok-keys": "keycustody"} {
-			out, err := program(context.Background(), "go", "build", "-o", filepath.Join(programs.dir, name), "github.com/xogtatech/artio-custody/"+pkg+"/cmd/"+name).CombinedOutput()
+			// From the workspace, as a program of another service is no part of this module (ci/standalone.sh has GOWORK=off).
+			build := program(context.Background(), "go", "build", "-o", filepath.Join(programs.dir, name), "github.com/xogtatech/artio-custody/"+pkg+"/cmd/"+name)
+			build.Env = append(os.Environ(), "GOWORK=")
+			out, err := build.CombinedOutput()
 			if err != nil {
 				programs.err = fmt.Errorf("building %s: %w\n%s", name, err, out)
 			}

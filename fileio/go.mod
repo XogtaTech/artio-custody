@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/parquet-go/parquet-go v0.30.1
-	github.com/xogtatech/artio-custody/core v1.7.1
+	github.com/xogtatech/artio-custody/core v1.7.2
 	github.com/xogtatech/avro/v2 v2.32.0
 	github.com/xogtatech/avroguard v0.2.1
 )
