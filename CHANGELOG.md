@@ -21,6 +21,13 @@ Earlier releases are described on the GitHub releases page.
 - **For a vault whose keys are in a KMS:** `tok-keys set activate` and `tok-keys set tidy` compare the keys now, and not
   their names (artio-keyring v1.8.1). Until this version is in place, activate a set right after it was prepared, keep a copy
   of the key directory until the services have restarted on it and `tok-keys set check` opens every key, and only then tidy.
+- **Where root gives the `tok-keys set` commands, the key directory has to be root's** with the service's group, and every
+  directory above it root's too (`chown -R root:<group> $B; chmod -R u=rX,g=rX,o= $B`). The commands refuse one that another
+  account can change. A login file may stay the service's own, of mode 0400, but not a credential file of Google's of the type
+  `external_account`, which names another file: that one is root's then too. Where the service's own account gives the
+  commands, nothing changes. Artio's installer sees to it with the platform release that brings this version; the one of
+  1.0.0.105 leaves Google's file to the service. To go back to v1.7.1, every login of mode 0440 has to be the service's own
+  again, of mode 0400.
 
 ### Fixed
 - **A key set goes live only when it opens to the vault's keys, and an earlier one is deleted only when the set in use has
