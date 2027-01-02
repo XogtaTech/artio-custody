@@ -189,6 +189,7 @@ func (f *fakeVault) serveRevealState(t *testing.T, w http.ResponseWriter, r *htt
 		SlotLen        int64     `json:"slot_len"`
 		Failed         int64     `json:"failed"`
 		Now            time.Time `json:"now"`
+		Repeat         string    `json:"repeat"`
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -207,7 +208,7 @@ func (f *fakeVault) serveRevealState(t *testing.T, w http.ResponseWriter, r *htt
 	case "/v1/reveal/state/refund":
 		err := f.state.Refund(r.Context(), reveal.Refund{
 			Grant: req.Grant, Window: win, Slot: req.Slot, SlotLen: req.SlotLen, Rows: req.Rows, Export: req.Export,
-			Run: req.Run, Failed: req.Failed, Now: req.Now,
+			Run: req.Run, Failed: req.Failed, Now: req.Now, Repeat: req.Repeat,
 		})
 		if err != nil {
 			t.Errorf("refund: %v", err)
@@ -221,14 +222,14 @@ func (f *fakeVault) serveRevealState(t *testing.T, w http.ResponseWriter, r *htt
 		Grant: req.Grant, Rows: req.Rows, Max: req.Max, Window: win, Export: req.Export,
 		ClearMax: req.ClearMax, ExportApproved: req.ExportApproved, ExportMax: req.ExportMax,
 		MaxFailed: req.MaxFailed, Rate: req.Rate, Burst: req.Burst,
-		Run: req.Run, RunExpires: req.RunExpires, BulkAbove: req.BulkAbove, Now: req.Now,
+		Run: req.Run, RunExpires: req.RunExpires, BulkAbove: req.BulkAbove, Now: req.Now, Repeat: req.Repeat,
 	})
 	if err != nil {
 		t.Errorf("charge: %v", err)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	json.NewEncoder(w).Encode(map[string]any{"refused": out.Refused, "retry_after_us": out.RetryAfter.Microseconds(), "slot": out.Slot, "slot_len": out.SlotLen})
+	json.NewEncoder(w).Encode(map[string]any{"refused": out.Refused, "retry_after_us": out.RetryAfter.Microseconds(), "slot": out.Slot, "slot_len": out.SlotLen, "repeat": out.Repeat})
 }
 
 type revealSetup struct {

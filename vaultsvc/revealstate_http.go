@@ -56,6 +56,7 @@ type revealChargeJSON struct {
 	RunExpires     time.Time `json:"run_expires"`
 	BulkAbove      int64     `json:"bulk_above"`
 	Now            time.Time `json:"now"`
+	Repeat         string    `json:"repeat"`
 }
 
 type revealRefundJSON struct {
@@ -68,6 +69,7 @@ type revealRefundJSON struct {
 	Run      string    `json:"run"`
 	Failed   int64     `json:"failed"`
 	Now      time.Time `json:"now"`
+	Repeat   string    `json:"repeat"`
 }
 
 type revealUsedJSON struct {
@@ -142,7 +144,7 @@ func (h *Handler) handleRevealCharge(w http.ResponseWriter, r *http.Request) {
 		Grant: req.Grant, Rows: req.Rows, Max: req.Max, Window: win,
 		Export: req.Export, ClearMax: req.ClearMax, ExportApproved: req.ExportApproved, ExportMax: req.ExportMax,
 		MaxFailed: req.MaxFailed, Rate: req.Rate, Burst: req.Burst, Run: req.Run, RunExpires: req.RunExpires,
-		BulkAbove: req.BulkAbove, Now: req.Now,
+		BulkAbove: req.BulkAbove, Now: req.Now, Repeat: req.Repeat,
 	}
 	// A ceiling of zero is never "no ceiling": the store refuses one too.
 	if !validGrantID(req.Grant) || req.Rate < 0 || req.Burst < 0 || req.BulkAbove < 0 || !validRunKey(req.Run) {
@@ -159,10 +161,14 @@ func (h *Handler) handleRevealCharge(w http.ResponseWriter, r *http.Request) {
 		h.respond(w, http.StatusServiceUnavailable, map[string]any{"error": "reveal state unavailable"})
 		return
 	}
-	h.respond(w, http.StatusOK, map[string]any{
+	answer := map[string]any{
 		"refused": out.Refused, "retry_after_us": out.RetryAfter.Microseconds(), "slot": out.Slot,
 		"slot_len": out.SlotLen,
-	})
+	}
+	if req.Repeat != "" { // a gateway of v1.7.2 or before names none, and refuses a field that it does not know
+		answer["repeat"] = out.Repeat
+	}
+	h.respond(w, http.StatusOK, answer)
 }
 
 func (h *Handler) handleRevealRefund(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +185,7 @@ func (h *Handler) handleRevealRefund(w http.ResponseWriter, r *http.Request) {
 	}
 	rf := revealstate.Refund{
 		Grant: req.Grant, Window: win, Slot: req.Slot, SlotLen: req.SlotLen,
-		Rows: req.Rows, Export: req.Export, Run: req.Run, Failed: req.Failed, Now: req.Now,
+		Rows: req.Rows, Export: req.Export, Run: req.Run, Failed: req.Failed, Now: req.Now, Repeat: req.Repeat,
 	}
 	if !validGrantID(req.Grant) || !validRunKey(req.Run) {
 		h.respond(w, http.StatusBadRequest, map[string]any{"error": "malformed refund"})

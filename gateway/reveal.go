@@ -160,6 +160,13 @@ func (g *Gateway) handleReveal(w http.ResponseWriter, r *http.Request) {
 	}
 	ev.Purpose, ev.Column, ev.Class, ev.QueryID = req.Purpose, req.Column, req.Class, req.QueryID
 
+	number, ok := reveal.BatchNumber(r.Header)
+	if !ok {
+		done(http.StatusBadRequest, reveal.OutcomeRefused, reveal.ReasonMalformed)
+		g.revealFail(w, http.StatusBadRequest, reveal.BatchHeaderMessage, reveal.ReasonMalformed)
+		return
+	}
+
 	// Every token must be one before anything is charged: a malformed token is
 	// the caller's mistake and must not spend its grant.
 	// vaultsvc answers in lower case, so the tokens are looked up that way.
@@ -184,15 +191,19 @@ func (g *Gateway) handleReveal(w http.ResponseWriter, r *http.Request) {
 
 	// CountRun holds the run to the policy's bulk_above: beyond it, card
 	// numbers leave only through the sealed export.
-	spend, err := g.cfg.Reveal.AuthorizeSpend(r.Context(), id, reveal.Request{
+	ask := reveal.Request{
 		Purpose: req.Purpose, Column: req.Column, Class: req.Class, Rows: len(req.Tokens),
 		CountRun: true,
-	})
+	}
+	if number != "" {
+		ask.Repeat = reveal.RepeatKey(number, norm)
+	}
+	spend, err := g.cfg.Reveal.AuthorizeSpend(r.Context(), id, ask)
 	if err != nil {
 		a.refused(w, err)
 		return
 	}
-	ev.Grant = spend.Grant
+	ev.Grant, ev.Repeat = spend.Grant, spend.Repeat
 
 	// A request that reveals nothing spends nothing: what failed is
 	// refunded, and a failure the caller's tokens caused counts toward the
