@@ -2,6 +2,21 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## v1.7.3
+
+The gateway and `vaultsvc` have changed, and no other part. No table and no setting changes.
+
+### Upgrade notes
+- **Put the new gateway and the new `vaultsvc` in place together, or `vaultsvc` first.** The new gateway names a numbered request
+  to `vaultsvc`, and one of v1.7.2 refuses a field that it does not know: until it is replaced, reveals of a client that numbers its
+  requests (artio-etl v1.7.6 or later) are refused with 503. Artio's installer replaces both at once.
+
+### Fixed
+- **A reveal whose answer was lost on its way was charged to its grant again when the client asked again.** So a run on a poor
+  network could be refused (`volume` or `bulk`) before it had revealed what its grant allows. It never revealed more than that. A
+  client can number a request now (`X-Reveal-Batch`), and one that is sent again within ten minutes is charged once
+  ([user guide](docs/user-guide.md#reveal--authorised-reads-for-engines)). The audit line has a new field, `repeat`.
+
 ## v1.7.2
 
 ### Upgrade notes

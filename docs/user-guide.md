@@ -184,6 +184,19 @@ Authorization: Bearer <workload identity token>
   `max_rows_per_request`); once the window holds that many, the grant is
   refused **403** `failures` until they age out. A failure on the vault's
   side is refunded without counting.
+- **A request that is sent again is charged once.** When an answer is lost on
+  its way, the grant has been charged for it. So a client may number a
+  request, `X-Reveal-Batch: <a random text of up to 128 bytes>`, and send the
+  same number when it asks again. Within ten minutes of the charge the repeat
+  takes nothing from the grant's window, its `bulk_above` or the run; the
+  rate it does take from. It is the same request only if it has the same tokens in
+  the same order, purpose, column and class, and comes from the same run under
+  the same grant: the number opens nothing else. A request that was
+  refunded is charged at its next try. Where a repeat was let through and the
+  first try fails only then, nothing is given back: charged too much, never
+  too little. The audit line of a repeat has `"repeat": true`, and its
+  values have been revealed once more. Artio ETL numbers its requests from
+  v1.7.6 on, in both engines. A sealed export is not numbered.
 - **Counters are shared and durable.** The grant's window, its rate bucket
   and each run's `bulk_above` count are rows in vaultsvc's Postgres
   (`reveal_grant_span`, `reveal_grant_slot`, `reveal_grant_rate`,
