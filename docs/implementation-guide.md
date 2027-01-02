@@ -545,6 +545,9 @@ Recorded in full in `docs/deviations.md`. The load-bearing ones:
 - File schema is **flat wide tables**; nested/repeated data needs explicit design.
 - The vendored **AES-GCM-SIV** (`core/gcmsiv`) passes the full Wycheproof suite
   but still wants an independent cryptographer's review (§4).
+- One request to `/v1/batch/tokenize` may have a body of **64 MiB**; a file of any size
+  is streamed in such requests. What the code does about the design's other open
+  decisions, and which are still open, is in "The design's open decisions" there.
 - Key material reaches the Go heap via stdlib primitives (§5) — accepted, the
   hardened node is the mitigation.
 - **mTLS** is required by the tokenize service off loopback, and optional on

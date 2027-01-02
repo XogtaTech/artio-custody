@@ -304,21 +304,44 @@ writing it at all.
 
 ---
 
-## Open items from the design that the code has not yet had to decide
+## The design's open decisions, and what the code does
 
-These are section 14's open decisions, listed here because they will become code
-choices:
+Section 14 of the design leaves four questions open. Where the code has come to an
+answer since, this is what it does. It is not a policy: that is the owner's to set,
+and can ask for more than the code does.
 
-1. **Largest single batch** — sets buffer sizing and the sort spill threshold in
-   the file path.
-2. **Vault outage policy** — whether `keys.Key` is destroyed at run end or held
-   for the process lifetime. `Destroy` supports both; nothing has chosen yet.
-3. **30-day retention coverage** — not a code question, but it bounds how long
-   `k1` stays exploitable after rotation.
-4. **Dual control scope** — partly answered: `vaultsvc.ExportPolicy` enforces two
-   distinct approvers above a row threshold for bulk export. Rotation cutover and
-   key provisioning still have no dual-control mechanism, and whether they need
-   one is a policy call.
+1. **Largest single batch.** There is no sort on disk, and no spill threshold. A file
+   is streamed: `filetokenize` and `fileexport` send `-batch` rows at a time, 10,000
+   unless told otherwise, so neither the file's size nor its row count is a limit. One
+   request to `/v1/batch/tokenize` is held and sorted in memory, and its body may have
+   64 MiB. On the way it is cut into 65,535 card numbers for `hmacsvc` and 20,000 for
+   `vaultsvc`.
+2. **Vault outage.** The keys are fetched when a service starts and held until the
+   process ends, which is when `Destroy` is called. So an outage of Vault, or of the
+   KMS, stops nothing that runs, and a service that starts during one does not come up
+   until it is over. `deploy/testenv/failures.sh` checks the first. `rotate` holds its
+   keys for the one command.
+3. **30-day retention of every copy.** Still open, and not a code question: it bounds
+   how long `k1` stays exploitable after a rotation, and only the owner of the backups
+   can answer it.
+4. **Dual control.** More than the operator is needed for:
+   - a bulk export above `DualApprovalAbove` rows, 10,000 by default: two approvers
+     other than the requester, each with a record made with their own credential, for
+     that one export, used once (`POST /v1/export/approvals`). An export under a reveal
+     grant takes the approvers that the reviewed grant file names;
+   - moving the keys from one KMS to another, and giving the earlier one up: the
+     approver's signature, from a machine that is not the vault's (`tok-keys set
+     request-switch`, [ADR 0001](adr/0001-keys-wrapped-by-a-kms.md)).
+
+   One person can do the rest. `rotate swap`, `rollback`, `drop-v1` and `abandon` ask for
+   a typed `yes`, and `-yes` answers it; `vaultsvc -rotate-dek` records the operator's
+   name; and a key is provisioned, added and removed by one person. Whether any of these
+   needs a second person is open. Vault's own DR token is the Vault team's (§17).
+
+Section 9 leaves a fifth one: what happens while there is no standby, as after a
+failover. New tokens are refused until one is in sync, and lookups and detokenization
+go on. `-dev-allow-unreplicated` on `tokenize` goes on without one. It is for the initial
+load and for tests, and logs a warning at each start.
 
 ---
 

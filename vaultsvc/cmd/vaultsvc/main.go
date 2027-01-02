@@ -69,6 +69,9 @@ func reportDEKChecks(log *slog.Logger, checks []vaultsvc.DEKCheck) {
 		case !c.Sampled:
 			log.Warn("key check: NOT CHECKED, the rows recorded under this version could not be sampled in time; "+
 				"keep any other copy of this key until a start has checked it", args...)
+		case c.Rows > 0 && c.Opened == 0:
+			log.Error("key check: opens NONE of the rows sampled under this version, so it is not the key that sealed them; "+
+				"those cards cannot be opened. Put the right key in its place and start the service again", args...)
 		case c.Opened < c.Rows:
 			log.Warn("key check: opens SOME of the rows sampled under this version and not all of them; "+
 				"the others are damaged or under another key of the same number: keep any other copy of this key", args...)

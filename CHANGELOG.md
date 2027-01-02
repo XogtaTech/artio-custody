@@ -2,6 +2,12 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## Unreleased
+
+### Fixed
+- `vaultsvc` said at its start of a DEK that opened none of the rows it was tried on that it "opens SOME of the rows". It
+  ended with the right reason all the same. The line says now that it opens none.
+
 ## v1.7.3
 
 The gateway and `vaultsvc` have changed, and no other part. No table and no setting changes.
