@@ -114,9 +114,11 @@ reads the key. It does mean the mitigation is the hardened platform, not the
   external penetration test and segmentation testing (annually, and every six
   months for service providers), and nothing here substitutes for it.
 - **Formal cryptographic review** of the vendored AEAD diff — finding 3.
-- **Fuzzing.** The parsers that take untrusted input — the HMAC wire format, the
-  shard reader, the envelope format — are bounds-checked and tested against
-  malformed input, but not fuzzed.
+- **Long fuzzing.** The parsers that take untrusted input — the HMAC wire
+  format, the shard reader, the envelope format, tokens, packed card numbers —
+  are bounds-checked, tested against malformed input, and since this audit
+  fuzzed: each for ten seconds in CI, and for as long as one likes with
+  `ci/fuzz.sh`.
 - **Dependency provenance** beyond `go.sum` checksums. No SBOM, no signature
   verification on the module cache.
 - **The deployed configuration.** This reviews source. Vault policies, network
