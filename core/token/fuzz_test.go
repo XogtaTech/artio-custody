@@ -12,13 +12,13 @@ func FuzzParse(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, s string) {
 		tok, err := Parse(s)
+		if (err != nil) != tok.IsZero() {
+			t.Fatalf("%q comes back as %v, %v", s, tok, err)
+		}
 		if err != nil {
-			if !tok.IsZero() {
-				t.Fatalf("%q is refused, and comes back as %v", s, tok)
-			}
 			return
 		}
-		if tok.IsZero() || tok.String() != strings.ToLower(s) {
+		if tok.String() != strings.ToLower(s) {
 			t.Fatalf("%q is read as %v", s, tok)
 		}
 	})
