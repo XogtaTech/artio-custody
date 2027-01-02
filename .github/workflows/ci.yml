@@ -169,6 +169,25 @@ jobs:
           if echo "$out" | grep '^govulncheck:' >/dev/null; then echo "::error::govulncheck could not run"; exit 1; fi
           if echo "$out" | grep '^Vulnerability #' >/dev/null; then echo "::error::reachable vulnerabilities (listed above)"; exit 1; fi
 
+  # Each fuzz test for ten seconds: what reads the HMAC wire, an export, a shard file, a token, a packed number and Vault's
+  # answer, from wrong inputs. A longer run is by hand (ci/fuzz.sh).
+  fuzz:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: Fuzz tests, ten seconds each
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
+
+      - name: ci/fuzz.sh
+        run: ci/fuzz.sh
+
   # Section 9's ordering rule against a primary and a real synchronous
   # standby: no token is emitted before its mapping is on both, the standby
   # going down stops emission, and killing the primary mid-batch strands
@@ -223,7 +242,7 @@ jobs:
   # change was Markdown alone (code=false). Cancelled or failed always fails.
   ci-required:
     name: ci-required
-    needs: [changes, check, govulncheck, dr]
+    needs: [changes, check, govulncheck, fuzz, dr]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
